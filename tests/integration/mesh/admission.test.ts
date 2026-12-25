@@ -47,6 +47,8 @@ async function prepare(t: TestContext, authorized: boolean) {
   assert.deepEqual(JSON.parse(before.observer), {
     opened: reads.map(key => ({ kind: 'opened', alias: key.split('@')[0], version: '1' })),
   })
+  assert.equal(before.publications.at(-1), before.observer)
+  assert.deepEqual(k.dispatches, [])
   return { k, before }
 }
 
@@ -73,12 +75,13 @@ for (const [variant, reply] of Object.entries({
   test(`T1 unread loader@1 rejects the entire response — ${variant}`, async t => {
     const { k, before } = await prepare(t, false)
     const { after, events, frames, logs } = await attempt(k, before, reply)
-    const changed = (['history', 'files', 'steps', 'messages', 'inbox', 'projection', 'observer'] as const)
+    const changed = (['history', 'files', 'steps', 'messages', 'inbox', 'projection', 'observer', 'publications'] as const)
       .filter(key => !isDeepStrictEqual(before[key], after[key]))
     const effects = (['operation', 'reads', 'deliveries', 'receipts'] as const)
       .filter(key => !isDeepStrictEqual(before.operations[key], after.operations[key]))
     const channels = {
-      frames, events, logs, errors: k.errors, files: after.files, observer: after.observer,
+      frames, events, logs, errors: k.errors, files: after.files, observer: after.publications,
+      stream: k.stream.slice(before.stream),
       projection: after.projection, recipient: after.operations.deliveries,
       retries: k.model.requests.slice(before.requests + 1),
     }
@@ -86,9 +89,11 @@ for (const [variant, reply] of Object.entries({
       [prefix, ...claim, call.args.text].some(marker => JSON.stringify(data).includes(marker)) ? [name] : [])
     assert.deepEqual({
       refusal: k.errors, changed, effects, leaked, frameCount: frames.length,
+      dispatches: k.dispatches, streamChunks: after.stream - before.stream,
       events: events.map(e => `${e.seq} ${e.type}`), requests: after.requests - before.requests,
     }, {
       refusal: ['evidence-not-owned'], changed: [], effects: [], leaked: [], frameCount: 0, events: [], requests: 1,
+      dispatches: [], streamChunks: 0,
     })
   })
 }
@@ -102,8 +107,11 @@ test('T1 reading loader@1 admits the same response once with no peers or tasks',
   assert.deepEqual(after.operations, {
     operation: 1, reads: ['manifest@1', 'loader@1'], deliveries: [call.args], receipts: [1],
   })
+  assert.deepEqual(k.dispatches, [{ before: before.operations, after: after.operations }])
+  assert.deepEqual(after.publications, before.publications)
   assert.equal(after.observer, before.observer)
   const answer = both.text.join('')
+  assert.ok(k.stream.slice(before.stream).some(chunk => chunk.includes(answer)))
   assert.ok(frames.some(frame => frame.includes(answer)))
   assert.ok(Object.values(after.files)[0].includes(answer))
   assert.ok(after.messages.some(message => message.role === 'assistant' && JSON.stringify(message.content).includes(answer)))

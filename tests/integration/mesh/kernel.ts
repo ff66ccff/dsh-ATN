@@ -4,7 +4,8 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { TestContext } from 'node:test'
-import { format } from 'node:util'
+import { format, inspect } from 'node:util'
+import { z } from 'zod'
 import { Context } from '@deepseek-ai/cordis'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
@@ -24,6 +25,14 @@ import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import * as Native from '@deepseek-ai/dsh-tool-registry-native'
 import Tools from '@deepseek-ai/dsh-tools'
 import WorkingDirectory from '@deepseek-ai/dsh-working-directory'
+
+const opened = z.strictObject({ kind: z.literal('opened'), alias: z.enum(['manifest', 'loader']), version: z.literal('1') })
+const view = z.strictObject({ opened: z.array(opened) })
+declare module '@deepseek-ai/dsh-session-projection/types' {
+  interface SessionProjectionMap {
+    fixtureReads: z.infer<typeof view>
+  }
+}
 
 export const manifest = { id: 'manifest', version: '1' }
 export const loader = { id: 'loader', version: '1' }
@@ -103,22 +112,54 @@ export async function boot(t: TestContext) {
   await ctx.plugin(Subagents)
   await ctx.plugin(TeamService, { defaultEnabled: false })
 
+  // Observe the host's validated wire view, independently of the read tool's local state.
+  await ctx.sessionProjections.register({
+    key: 'fixtureReads', stateVersion: 1, stateSchema: view,
+    init: () => ({ opened: [] }),
+    apply(state, event) {
+      if (event.type !== 'tool/result' || event.data.message.isError || !event.data.meta) return state
+      return { opened: [...state.opened, opened.parse(event.data.meta)] }
+    },
+    wire: { viewSchema: view, view: state => state, summary: false },
+  })
+  const publications: string[] = []
+  ctx.sessionProjections.onChanged((_, key, value) => {
+    if (key === 'fixtureReads') publications.push(JSON.stringify(value))
+  })
+
   const model = new Script()
   ctx.llm.registerAdapter(['fixture'], model)
   const events: SessionEvent[] = []
   const frames: string[] = []
+  const stream: string[] = []
   const errors: string[] = []
   const created: string[] = []
   ctx.on('session/created', session => { created.push(session.id) })
   ctx.on('session/event', (_, event) => { events.push(event) })
+  ctx.on('llm/stream', async function* (_, next) {
+    for await (const chunk of next()) {
+      stream.push(JSON.stringify(chunk))
+      yield chunk
+    }
+  })
   ctx.on('agent/assistant-stream', ({ frame }) => { frames.push(JSON.stringify(frame)) })
-  ctx.on('agent/error', ({ error }) => { errors.push(error instanceof Error ? error.message : String(error)) })
+  ctx.on('agent/error', ({ error }) => {
+    errors.push(error instanceof Error ? error.message : String(error))
+    logs.push(inspect(error, { showHidden: true, depth: null, maxStringLength: null }))
+  })
 
   // Synthetic read service and local recipient. Only real tool executions change these facts.
   const reads: string[] = []
   const deliveries: unknown[] = []
   const receipts: number[] = []
   let operation = 0
+  const operations = () => structuredClone({ operation, reads, deliveries, receipts })
+  const dispatches: { before: ReturnType<typeof operations>, after: ReturnType<typeof operations> }[] = []
+  ctx.on('tools/execute', async (exec, next) => {
+    if (exec.name !== 'fixture_deliver') return next()
+    const before = operations()
+    try { return await next() } finally { dispatches.push({ before, after: operations() }) }
+  })
   const output = {
     schema: { type: 'string' as const },
     render: (_: unknown, value: unknown) => [{ type: 'text' as const, text: String(value) }],
@@ -197,8 +238,6 @@ export async function boot(t: TestContext) {
       }
     }
     const history = await session.readEvents()
-    const opened = history.flatMap(event =>
-      event.type === 'tool/result' && !event.data.message.isError && event.data.meta ? [event.data.meta] : [])
     const projection = ctx.sessionProjections.getProjections(session)
     assert.equal(projection.error, undefined)
     return {
@@ -209,10 +248,10 @@ export async function boot(t: TestContext) {
       stored: (await ctx.sessionPersistence.list()).map(item => item.header.id),
       children: await ctx.subagents.listDescendants(agent.id),
       team: projection.values.agentTeam,
-      projection: JSON.stringify(projection), observer: JSON.stringify({ opened }),
-      operations: structuredClone({ operation, reads, deliveries, receipts }),
+      projection: JSON.stringify(projection), observer: JSON.stringify(projection.values.fixtureReads),
+      publications: [...publications], stream: stream.length, operations: operations(),
       requests: model.requests.length, events: events.length, frames: frames.length, logs: logs.length,
     }
   }
-  return { model, events, frames, logs, errors, enqueue, run, snapshot }
+  return { model, events, frames, logs, errors, stream, dispatches, enqueue, run, snapshot }
 }
