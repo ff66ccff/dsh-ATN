@@ -10,6 +10,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { assertConfigRelations, Config, type Config as AtnConfig } from './config.ts'
 import { AtnRuntime } from './runtime.ts'
 import { AtnObserver } from './observer.ts'
+import { MeshObserver } from './mesh/observer.ts'
 
 export { default as CcePlugin } from './cce/index.ts'
 export * from './cce/index.ts'
@@ -40,6 +41,8 @@ export type { SubstrateReadPolicy, SubstrateReadPolicyOptions } from './substrat
 export { ATN_FLEET_READER, fleetNetworkResourceId } from './observer-access.ts'
 export type { AtnFleetSnapshot } from './observer-schema.ts'
 export { MESH_EVIDENCE_NOT_OWNED, MeshRuntime } from './mesh/index.ts'
+export type { MeshObserverSource, MeshObserverBinding, MeshObserverHistory } from './mesh/observer.ts'
+export type { MeshSnapshot } from './mesh/observer-schema.ts'
 export type { MeshActor, MeshNative, MeshPolicy, MeshReadResult, MeshRef } from './mesh/index.ts'
 
 /**
@@ -58,5 +61,6 @@ export default class AtnRuntimePlugin extends AtnRuntime {
     assertConfigRelations(config)
     super(ctx, config)
     ctx.inject(['typert'], inner => { inner.plugin(AtnObserver) })
+    ctx.inject(['typert', 'remoteAccess', 'meshObserverSource'], inner => { inner.plugin(MeshObserver) })
   }
 }
