@@ -1,6 +1,9 @@
 # Auto detect text files and perform LF normalization
 * text=auto
 
+# Keep the admission patch applicable to the upstream LF checkout on Windows.
+upstream-patches/dsh-revocation-admission.patch text eol=lf
+
 # These raw validation artifacts have SHA256 identities in the reports.
 # Preserve bytes on Windows checkouts as well as in Git blobs.
 docs/execution-evidence/residual/** -text

@@ -1,8 +1,444 @@
+diff --git a/packages/core/agent-loop/README.md b/packages/core/agent-loop/README.md
+index 405196d199ea33bcd0d3160fab75712daa6b1391..e1bd94a6c2156f874c1b1c3fe5c34b9f1c04de5f 100644
+--- a/packages/core/agent-loop/README.md
++++ b/packages/core/agent-loop/README.md
+@@ -95,6 +95,8 @@ The loop awaits its required registrations before publishing its factory. It cal
+
+ ### Persistence integration
+
++`steerIfActive` requires the Session's [guarded append](../session-store/README.md#append-and-derive). Rejection leaves the queues unchanged and skips the insertion notification and driver wake.
++
+ Fresh creation passes the ID, optional header fields and cancellation signal to `sessionData.create()`. Callers preparing data can supply header metadata and a seed. SQLite shares fork prefixes across segments and JSONL copies the stored prefix. Other constructor history is stored before publication. Setup writes through the live event feed. With persistence, the data holds the writer until teardown drains and closes it. Without a backend, Sessions stay in memory.
+
+ Resume opens the writer through `sessionData.open(id, { mode: 'write' })`, repairs an interrupted turn, constructs the Session in restore mode and flushes the resume marker before initialization. If construction or the marker write fails, the loop attempts to close the acquired data. A close failure produces a warning and leaves the original error intact.
+diff --git a/packages/core/agent-loop/src/agent.ts b/packages/core/agent-loop/src/agent.ts
+index c07836b886c743aa38fff613d7d9e6c8d2535b38..00c95cb42613ce09d368e824fbfaba74cca5f8c5 100644
+--- a/packages/core/agent-loop/src/agent.ts
++++ b/packages/core/agent-loop/src/agent.ts
+@@ -165,12 +165,13 @@ export class ReactLoopAgent implements Agent {
+     }
+   }
+
+-  send(message: UserMessage, target: InboxTarget, wakeup: boolean): void {
++  send(message: UserMessage, target: InboxTarget, wakeup: boolean, signal?: AbortSignal): void {
+     // Waking input cannot join an aborted activity, so it starts the next turn.
+     // Captured before the insertion so a reentrant cancel from a splice observer cannot reclassify it.
+     const wakingAfterAbort = wakeup && this.phase.kind !== 'idle' && this.phase.abort.signal.aborted
+     const resolvedTarget = wakingAfterAbort ? 'next-turn' : target
+-    this.inbox.splice(resolvedTarget, Infinity, 0, [message])
++    const guard = signal === undefined ? undefined : { signal, logger: this.loopCtx.logger }
++    this.inbox.splice(resolvedTarget, Infinity, 0, [message], guard)
+     if (wakeup) this.wakeDriver(wakingAfterAbort)
+   }
+
+@@ -182,6 +183,10 @@ export class ReactLoopAgent implements Agent {
+     this.send(input, 'next-step', true)
+   }
+
++  steerIfActive(input: UserMessage, signal: AbortSignal): void {
++    this.send(input, 'next-step', true, signal)
++  }
++
+   inject(input: UserMessage): void {
+     this.send(input, 'next-step', false)
+   }
+diff --git a/packages/core/agent-loop/src/inbox.ts b/packages/core/agent-loop/src/inbox.ts
+index ea2c6ad78022eabebf1b1bc4be148c4f7614036f..f37647ebfbd4784f91bb0b6f99771f28c4684e29 100644
+--- a/packages/core/agent-loop/src/inbox.ts
++++ b/packages/core/agent-loop/src/inbox.ts
+@@ -4,6 +4,7 @@
+  * @module @deepseek-ai/dsh-agent-loop/inbox
+  */
+
++import type { Context } from '@deepseek-ai/cordis'
+ import type { MessageId } from '@deepseek-ai/dsh-llm'
+ import type { ProjectionDefinition } from '@deepseek-ai/dsh-session-projection'
+ import type { Session, SessionEvent, SessionEventMap, UserMessage } from '@deepseek-ai/dsh-session'
+@@ -41,6 +42,7 @@ const inboxStateSchema = z.object({
+ export type InboxProjectionState = z.infer<typeof inboxStateSchema>
+
+ type InboxSplice = SessionEventMap['agent/inbox/spliced']
++type WriteGuard = { readonly signal: AbortSignal; readonly logger: Context['logger'] }
+
+ /** Apply a normalized splice and check message identities across both queues. */
+ function spliceQueue(inbox: InboxState, splice: InboxSplice, removedCount: number) {
+@@ -255,6 +257,7 @@ export class ReactLoopInbox implements InboxContract {
+    * @param start - splice position.
+    * @param deleteCount - maximum number of messages to remove.
+    * @param inserted - messages to insert at the resolved position.
++   * @param guard - optional cancellation through log insertion and diagnostics for later notifications.
+    * @returns messages removed by the splice.
+    */
+   splice(
+@@ -262,8 +265,9 @@ export class ReactLoopInbox implements InboxContract {
+     start: number,
+     deleteCount: number,
+     inserted: UserMessage[],
++    guard?: WriteGuard,
+   ): UserMessage[] {
+-    return this.mutate(target, start, deleteCount, inserted, true)
++    return this.mutate(target, start, deleteCount, inserted, true, guard)
+   }
+
+   /** Locate one pending identity across both owned lists. */
+@@ -283,6 +287,7 @@ export class ReactLoopInbox implements InboxContract {
+     deleteCount: number,
+     inserted: UserMessage[],
+     discardRemoved: boolean,
++    guard?: WriteGuard,
+   ): UserMessage[] {
+     const { queues } = this.readState()
+     const inbox = queues[target]
+@@ -306,12 +311,21 @@ export class ReactLoopInbox implements InboxContract {
+       ...(outcome === undefined ? {} : { outcome }),
+     }
+     const { removed } = spliceQueue(queues, splice, actualDeleteCount)
+-    const event = this.session.append('agent/inbox/spliced', splice)
++    const event = guard === undefined
++      ? this.session.append('agent/inbox/spliced', splice)
++      : this.session.appendIfActive?.(['agent/inbox/spliced', splice], guard.signal)
++    if (event === undefined) throw new DOMException('Guarded inbox write unavailable', 'AbortError')
+     if (discardRemoved) {
+       for (const message of removed) this.dispatch.emit('agent/inbox/discarded', { message })
+     }
+     for (const message of event.data.inserted) {
+-      this.dispatch.emit('agent/inbox/inserted', { message })
++      try {
++        this.dispatch.emit('agent/inbox/inserted', { message })
++      } catch (error: unknown) {
++        if (!guard) throw error
++        // The log owns the message even if dispatch cannot resolve the observer list.
++        guard.logger.warn(`inbox insertion notification failed after commit: ${String(error)}`)
++      }
+     }
+     return removed
+   }
+diff --git a/packages/core/agent/README.md b/packages/core/agent/README.md
+index 816e1f0760b33bdc1b047edade7e0518c85e8cfb..c36dbd072642e79e878a6a91f985292a9bfb161f 100644
+--- a/packages/core/agent/README.md
++++ b/packages/core/agent/README.md
+@@ -107,6 +107,8 @@ The package is built on one separation: the public `Agent` surface and registry
+
+ ### Durable inbox
+
++Drivers that implement `steerIfActive(message, signal)` check cancellation at inbox log insertion. A caller requiring this guarantee must refuse a driver without the method. Ordinary `steer(message)` keeps its existing behavior.
++
+ `Agent.inbox` exposes the structural `Inbox` interface. The [standard inbox projection](../agent-loop/README.md#returned-input) maintains both queues and the claims available for recovery. Reconstruction rejects unsafe or out-of-range splice coordinates and duplicate `MessageId` values across both pending lists and reports the offending event seq.
+
+ `Inbox` exposes pending `nextTurn` and `nextStep` messages and mutates them through `append`, `prepend`, `replace`, `remove`, `clear`, and `splice`. Ordinary removals and `clear()` are durable cancellations. At a step boundary, the loop's internal implementation claims pending input through pure deletion splices. Live notifications are deliberately per-message and minimal: `agent/inbox/inserted { message }`, `agent/inbox/claimed { message, turn }`, and `agent/inbox/discarded { message }`.
+diff --git a/packages/core/agent/src/runtime-types.ts b/packages/core/agent/src/runtime-types.ts
+index 1d8088015ed1cfb0d87911b3c8af74c9ccea30b5..8122cd972bccc6061609fc31ec3310727537e225 100644
+--- a/packages/core/agent/src/runtime-types.ts
++++ b/packages/core/agent/src/runtime-types.ts
+@@ -303,6 +303,15 @@ declare module './types.ts' {
+    */
+     steer(message: UserMessage): void
+
++    /**
++     * Steer only if the input is still authorized at log insertion. Drivers
++     * without this method cannot admit revocable steering.
++     * @param message - identified steering content and its source.
++     * @param signal - cancellation through the final inbox write.
++     * @throws AbortError if canceled or guarded writes are unavailable.
++     */
++    steerIfActive?(message: UserMessage, signal: AbortSignal): void
++
+     /**
+    * Queue model-facing context for the next pre-step without waking the
+    * driver. A running driver claims it at the nearest later step boundary;
+diff --git a/packages/core/session-store/README.md b/packages/core/session-store/README.md
+index 3518ac080a2027d8e738e09356b06c2af00ae69a..cd8d507262b4db4d05828789d605468235db48b5 100644
+--- a/packages/core/session-store/README.md
++++ b/packages/core/session-store/README.md
+@@ -117,6 +117,8 @@ export function detached(data: SessionData): SessionInterface {
+
+ ### Append and derive
+
++`session.appendIfActive(input, signal)` validates a single event as a batch and checks the signal after synchronous dispatch validation, immediately before insertion. Cancellation at that point raises `AbortError` without publishing the event. Cancellation by a committed event observer leaves the event in the log.
++
+ `session.append(type, data, opts?)` commits one typed event. It rejects read-only instances before reading payload fields, snapshots and freezes valid JSON, then rechecks write permission before committing and notifying observers. `session.deriveMessages()` projects the log into the `Message[]` the model sees, incrementally and cached:
+
+ ```text
+diff --git a/packages/core/session-store/src/index.ts b/packages/core/session-store/src/index.ts
+index e811e786b99e876c28d3d932ad290977f79326aa..15bdc05e96942fe6bb8f11f1b2f7c4ad6bb038e7 100644
+--- a/packages/core/session-store/src/index.ts
++++ b/packages/core/session-store/src/index.ts
+@@ -379,13 +379,20 @@ export class Session implements SessionInterface {
+     return event
+   }
+
++  appendIfActive<T extends SessionEventInput>(input: T, signal: AbortSignal): SessionEvent<T[0]> {
++    return this.#appendEvents([input], signal)[0]
++  }
++
+   /**
+    * Validate and publish consecutive events together. Observers see the complete log.
+    * @param inputs - event payloads and surface intents in commit order.
++   * @param signal - optional cancellation through dispatch validation. Omission commits unconditionally after validation.
+    * @returns immutable committed events in the same order.
+    * @throws before changing the log if any candidate or synchronous dispatch validation fails.
+    */
+-  #appendEvents(inputs: readonly SessionEventInput[]): readonly SessionEvent[] {
++  #appendEvents<T extends SessionEventInput>(inputs: readonly [T], signal: AbortSignal): readonly [SessionEvent<T[0]>]
++  #appendEvents(inputs: readonly SessionEventInput[]): readonly SessionEvent[]
++  #appendEvents(inputs: readonly SessionEventInput[], signal?: AbortSignal): readonly SessionEvent[] {
+     this.publicationEntry()
+     if (inputs.length === 0) return []
+     const snapshots = Array.from({ length: inputs.length }, (_, index) => {
+@@ -406,6 +413,8 @@ export class Session implements SessionInterface {
+         const callbacks = collectSessionCallbacks(entry.emitCtx, [entry.carrier, 'session/event', ...args])
+         return { event, args, callbacks }
+       })
++      // Dispatch validation can synchronously revoke a previously approved write.
++      if (signal?.aborted) throw new DOMException('Session write canceled', 'AbortError')
+       for (const event of events) this.log.push(event)
+       this.data.append(events)
+       acceptSurface()
+diff --git a/packages/core/session/README.md b/packages/core/session/README.md
+index 96e789d0bf2b37cccce6fb1c381c35d4b41ac42b..f22c23e85d476a57c9b95c27988904f11def5b8a 100644
+--- a/packages/core/session/README.md
++++ b/packages/core/session/README.md
+@@ -171,6 +171,8 @@ Each model attempt that reaches settlement commits one event: `assistant/message
+
+ ### Interfaces and classes
+
++The optional [`Session.appendIfActive`](../session-store/README.md#append-and-derive) supports cancellation up to log insertion. A store without this method cannot accept writes that require this check.
++
+ `interface Session` and `interface SessionStore` are the types of every Session-typed parameter, every `session/*` event payload, and `ctx.sessions`. The Session Store declares the classes that implement them under the same names, and the member documentation is on the interfaces ([`src/session.ts`](src/session.ts), [`src/store.ts`](src/store.ts)). `Session.fromData(data, options)` is the retained static class constructor; `SessionStore.prepare` and `create` are contributed to the interface by the data package's module augmentation. [Interface and class names](../session-store/README.md#interface-and-class-names) covers a file that uses both.
+
+ ### Request headers
+diff --git a/packages/core/session/src/session.ts b/packages/core/session/src/session.ts
+index 074a5eb68bec3b9861a4e9f5478b88ba0c370ad7..c87e5a93f713b457506a74ff4b08b977d67a3931 100644
+--- a/packages/core/session/src/session.ts
++++ b/packages/core/session/src/session.ts
+@@ -130,6 +130,16 @@ export interface Session {
+    */
+   append(inputs: readonly SessionEventInput[]): readonly SessionEvent[]
+
++  /**
++   * Commit a single-event batch only while its signal remains active.
++   * Stores without this method cannot accept revocable writes.
++   * @param input - one event and its required surface metadata.
++   * @param signal - checked after synchronous dispatch validation, immediately before log insertion.
++   * @returns the committed event. Later cancellation leaves it intact.
++   * @throws AbortError on cancellation before commit.
++   */
++  appendIfActive?<T extends SessionEventInput>(input: T, signal: AbortSignal): SessionEvent<T[0]>
++
+   /**
+    * Append one typed event to the log and synchronously notify observers via
+    * the store-owned, module-private publication hooks. The hot path never blocks
+diff --git a/packages/subagent/subagent/README.md b/packages/subagent/subagent/README.md
+index 4c67e6fb6be2cc22e7c7a80f0d0bcc809af64ff3..e04dbe9ff0019b88f66865f76234a798902896f1 100644
+--- a/packages/subagent/subagent/README.md
++++ b/packages/subagent/subagent/README.md
+@@ -88,6 +88,10 @@ Selecting a cold child's model restores the child for maintenance under its live
+
+ ### Messaging, interrupting, and discovering
+
++An optional `grant` signal on `sendMessage()` requires [guarded steering](../../core/agent/README.md#durable-inbox). Canceling the caller or revoking the grant before inbox insertion prevents acceptance. A missing driver or store capability rejects the guarded send with `AbortError`. Later cancellation preserves the message ID. Omitting `grant` keeps ordinary steering. A cold resume can still record `session/end-seed` and publish activation events before a rejected send.
++
++Guarded delivery to a cold target requires a known empty inbox projection. Otherwise it fails before restoration with `CONTINUATION_UNAVAILABLE`, because disposal after rejection could clear older queued input.
++
+ `sendMessage()` lets the live root and resident continuable subagents contact any other root or continuable member in the same tree by Session id. The target receives Steer input at its next step or starts an idle turn. Only the cold target resumes, under the subagent tree root; its creation ancestors stay offline and the message retains its actual sender. `rootOf()` resolves the caller’s live root. Agent interruption requires ancestor authority. Browser prompts and user interrupts address only the child Session; the Gateway checks the corresponding action on that Session before any side effect. Parent or global grants do not imply child access. Prompts require a live subagent tree root; the creator may be offline. User interrupts perform no restoration and accept absent targets as no-ops. They select Queue or Steer and admit image batches through the attachment store; incompatible target models reject images. `listDescendants()` discovers members recursively through parent-owned `subagentCatalog` projections. It preserves catalog order, reads each reachable Session once, skips external leaves, and reports unreadable branches without activating Agents.
+
+ ### Failure and recovery
+diff --git a/packages/subagent/subagent/src/index.ts b/packages/subagent/subagent/src/index.ts
+index c087e80a4675b23eae3dc7199cae98bde7ef3c41..984beea91d1029408164820bbad8878ae3029093 100644
+--- a/packages/subagent/subagent/src/index.ts
++++ b/packages/subagent/subagent/src/index.ts
+@@ -350,7 +350,7 @@ export class SubagentRuntime extends TypertRemoteService {
+    * @param sender - exact live root or resident continuable Agent originating the message.
+    * @param targetId - another root or continuable member's durable Session id.
+    * @param content - model-authored content to deliver.
+-   * @param options - caller cancellation before inbox acceptance.
++   * @param options - caller cancellation and an optional grant requiring a check at log insertion.
+    * @returns the accepted message's inbox id.
+    * @throws when the target is outside the tree, cannot resume, or rejects input.
+    */
+diff --git a/packages/subagent/subagent/src/manager.ts b/packages/subagent/subagent/src/manager.ts
+index 3c266404a7c840b8040235c0d50fe9598996a36a..d7eeab6e8a80ee8c36ed722ee2e2a2f91a9504fb 100644
+--- a/packages/subagent/subagent/src/manager.ts
++++ b/packages/subagent/subagent/src/manager.ts
+@@ -49,9 +49,22 @@ import { ActivationPool, ChildLock, activationAgent, captureLocalResult, foldLoc
+ import { AssistantOutputFold } from './assistant-output.ts'
+ import type { Activation, ActivationResource, LocalActivation } from './activation.ts'
+
++/** Only a model send can require a signal check at the steering write. */
++type InboxDelivery = SubagentDelivery | { readonly steerIfActive: AbortSignal }
++
++/** Write to the chosen inbox without falling back to ordinary steering on a missing capability. */
++function writeInbox(agent: Agent, message: UserMessage, delivery: InboxDelivery): void {
++  if (delivery === 'queue') agent.followup(message)
++  else if (delivery === 'steer') agent.steer(message)
++  else {
++    if (!agent.steerIfActive) throw new DOMException('Guarded steering unavailable', 'AbortError')
++    agent.steerIfActive(message, delivery.steerIfActive)
++  }
++}
++
+ /** Inputs shared by model steering and human prompt delivery. */
+ type ChildDeliveryOptions = {
+-  readonly delivery: SubagentDelivery
++  readonly delivery: InboxDelivery
+   readonly source: MessageSource
+   readonly signal: AbortSignal
+   /** Recheck the original model caller at final inbox admission. */
+@@ -587,14 +600,18 @@ export class SubagentManager {
+    * @returns the accepted inbox message id.
+    */
+   async sendMessage(sender: Agent, targetId: SessionId, content: ContentBlock[], options: SubagentSendMessageOptions): Promise<MessageId> {
+-    options.signal.throwIfAborted()
++    const { grant } = options
++    const signal = grant === undefined ? options.signal : AbortSignal.any([options.signal, grant])
++    signal.throwIfAborted()
+     const root = this.rootOf(sender)
+     if (sender.id === targetId) throw new SubagentError('send_message requires another agent in the subagent tree', 'UNAUTHORIZED')
+     this.assertAdmitting(sender)
+     const message = createAgentMessage(sender, agentAddress(this.pathOf(sender, root), sender.id), content)
+     const activation = this.resident.get(sender.id)
+     return this.deliverToMember(root, targetId, [...message.content], {
+-      signal: options.signal, delivery: 'steer', source: message.source,
++      signal,
++      delivery: grant === undefined ? 'steer' : { steerIfActive: signal },
++      source: message.source,
+       authorize: () => { this.assertAdmitting(sender) },
+       onAccepted: () => {
+         if (activation?.kind === 'local' && activation.ancestors.at(-1) === targetId) {
+@@ -651,7 +668,7 @@ export class SubagentManager {
+   async deliverPrompt(
+     childId: SessionId,
+     content: ContentBlock[],
+-    options: Pick<ChildDeliveryOptions, 'delivery' | 'source' | 'signal'>,
++    options: Pick<ChildDeliveryOptions, 'source' | 'signal'> & { readonly delivery: SubagentDelivery },
+   ): Promise<MessageId> {
+     options.signal.throwIfAborted()
+     let root = this.resident.get(childId)?.root
+@@ -698,7 +715,7 @@ export class SubagentManager {
+           const activation = this.resident.get(childId)
+           if (activation === undefined) {
+             await this.validateModelSelection(this.ctx, selected, signal)
+-            const restored = await this.restoreTarget(root, childId, signal, selected)
++            const restored = await this.restoreTarget(root, childId, signal, { selection: selected })
+             await this.selectWhileMaintained(restored, selected, root, authority)
+             return { selected }
+           }
+@@ -822,16 +839,14 @@ export class SubagentManager {
+   }
+
+   /** Admit local input synchronously before any teardown can begin. */
+-  private deliver(activation: Activation, message: UserMessage, delivery: SubagentDelivery): void {
++  private deliver(activation: Activation, message: UserMessage, delivery: InboxDelivery): void {
+     if (activation.closing !== undefined || activation.maintenance) {
+       throw new SubagentError(
+         'subagent activation is being disposed; the message was not accepted',
+         'ACTIVATION_CLOSING',
+       )
+     }
+-    const local = requireLocalActivation(activation)
+-    if (delivery === 'steer') local.handle.agent.steer(message)
+-    else local.handle.agent.followup(message)
++    writeInbox(requireLocalActivation(activation).handle.agent, message, delivery)
+   }
+
+   /**
+@@ -850,7 +865,7 @@ export class SubagentManager {
+    * @param message - durable user message to deliver.
+    * @param delivery - receiving inbox destination.
+    */
+-  private sendWaking(parent: Agent, message: UserMessage, delivery: SubagentDelivery): void {
++  private sendWaking(parent: Agent, message: UserMessage, delivery: InboxDelivery): void {
+     const parentActivation = this.resident.get(parent.id)
+     if (parentActivation !== undefined && activationAgent(parentActivation) === parent) {
+       try {
+@@ -860,8 +875,7 @@ export class SubagentManager {
+       }
+       return
+     }
+-    if (delivery === 'steer') parent.steer(message)
+-    else parent.followup(message)
++    writeInbox(parent, message, delivery)
+   }
+
+   /**
+@@ -1368,6 +1382,8 @@ export class SubagentManager {
+       this.assertAdmitting(root)
+       options.signal.throwIfAborted()
+       const result = await this.locks.run(childId, async () => {
++        const guarded = typeof options.delivery === 'object'
++        if (guarded) options.signal.throwIfAborted()
+         if (childId === root.id) {
+           if (contentHasImage(content)) await this.assertImageCapable(root, options.signal)
+           options.signal.throwIfAborted()
+@@ -1380,7 +1396,7 @@ export class SubagentManager {
+         }
+         const activation = this.resident.get(childId)
+         if (activation === undefined) {
+-          const restored = await this.restoreTarget(root, childId, options.signal)
++          const restored = await this.restoreTarget(root, childId, options.signal, guarded ? 'guarded' : 'ordinary')
+           return { messageId: await this.submitMaterialized(restored, content, options, root) }
+         }
+         if (activation.root !== root) throw new SubagentError('target belongs to another subagent tree', 'UNAUTHORIZED')
+@@ -1414,11 +1430,11 @@ export class SubagentManager {
+    * @param root - exact live subagent tree root that owns the child.
+    * @param childId - durable continuable child Session id.
+    * @param signal - cancellation through publication.
+-   * @param maintenanceSelection - choice being recorded; it also supplies the route of a child that has none.
++   * @param purpose - ordinary delivery, revocable steering, or a model choice for maintenance.
+    * @returns the published Activation.
+    */
+   private async restoreTarget(
+-    root: Agent, childId: SessionId, signal: AbortSignal, maintenanceSelection?: ModelSelection,
++    root: Agent, childId: SessionId, signal: AbortSignal, purpose: 'ordinary' | 'guarded' | { selection: ModelSelection },
+   ): Promise<Activation> {
+     return this.trackStartup(root, signal, async (signal) => {
+       using source = await this.observeContinuation(childId, signal)
+@@ -1442,8 +1458,12 @@ export class SubagentManager {
+         )
+       }
+       const { ancestors, path } = await this.resolveCreationAncestry(source, signal, root)
+-      // Releasing a maintenance restoration cancels queued input, so leave pending input to an execution.
++      // Disposal after a rejected send or maintenance would also cancel older pending input.
+       const pending = source.projections?.values.inbox
++      if (purpose === 'guarded' && (!pending || pending['next-turn'].length || pending['next-step'].length)) {
++        throw new SubagentError('guarded resume requires a known empty inbox', 'CONTINUATION_UNAVAILABLE')
++      }
++      const maintenanceSelection = typeof purpose === 'object' ? purpose.selection : undefined
+       if (maintenanceSelection !== undefined && pending !== undefined
+         && pending['next-turn'].length + pending['next-step'].length > 0) {
+         throw new SubagentError(
+diff --git a/packages/subagent/subagent/src/types.ts b/packages/subagent/subagent/src/types.ts
+index 8e78ab34ff64c8b1369104f3f747e74a2e60fee8..b744d564ecde0cd357cde80a05cf297128fcdce3 100644
+--- a/packages/subagent/subagent/src/types.ts
++++ b/packages/subagent/subagent/src/types.ts
+@@ -93,6 +93,11 @@ export type SubagentInterruptAuthority =
+ export interface SubagentSendMessageOptions {
+   /** Caller cancellation, owning the operation only until inbox acceptance. */
+   readonly signal: AbortSignal
++  /**
++   * Optional live grant for this send. Abort it to revoke the pending message.
++   * Supplying it requires guarded steering through log insertion. Omission uses ordinary steering.
++   */
++  readonly grant?: AbortSignal
+ }
+
+ /**
 diff --git a/packages/subagent/subagent/tests/sibling-messages.spec.ts b/packages/subagent/subagent/tests/sibling-messages.spec.ts
-index 60254545c264196ee577d4254d8a20c2b8728790..25deca1220f02b536ae5206844bec02a1787b610 100644
+index 60254545c264196ee577d4254d8a20c2b8728790..f4b57830eccb14f736dd9ba4e783a1224bac7ea2 100644
 --- a/packages/subagent/subagent/tests/sibling-messages.spec.ts
 +++ b/packages/subagent/subagent/tests/sibling-messages.spec.ts
-@@ -388,6 +388,141 @@ describe('tree-wide messages', () => {
+@@ -8,8 +8,8 @@ import { Context } from '@deepseek-ai/cordis'
+ import type { Agent } from '@deepseek-ai/dsh-agent'
+ import AgentLoop from '@deepseek-ai/dsh-agent-loop'
+ import { createLiveSession, mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
+-import type { GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
+-import { buildForkSeed, type SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
++import { createUserMessage, type GenerateOptions, type StreamChunk } from '@deepseek-ai/dsh-llm'
++import { buildForkSeed, type SessionId, SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
+ import type { SessionEvent } from '@deepseek-ai/dsh-session'
+ import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
+ import * as SubagentSpawn from '@deepseek-ai/dsh-subagent-spawn-in-process'
+@@ -388,6 +388,199 @@ describe('tree-wide messages', () => {
    })
  })
 
@@ -45,6 +481,7 @@ index 60254545c264196ee577d4254d8a20c2b8728790..25deca1220f02b536ae5206844bec02a
 +    expect.soft(inserted).toEqual([])
 +    expect.soft(adapter.routed.filter(request => request.sessionId === a)).toHaveLength(1)
 +    const after = await loadStoredSession(ctx.sessionPersistence, a)
++    expect.soft(after.events.slice(0, before.events.length)).toEqual(before.events)
 +    const suffix = after.events.slice(before.events.length)
 +    expect.soft(suffix.filter(event => event.type === 'agent/inbox/spliced')).toEqual([])
 +    using restored = await ctx.sessionQuery.observeSession(a, { signal })
@@ -83,7 +520,7 @@ index 60254545c264196ee577d4254d8a20c2b8728790..25deca1220f02b536ae5206844bec02a
 +    ctx.on('agent/inbox/inserted', ({ message }) => { inserted.push(message.id) })
 +    const pending = () => [receiver.inbox.nextStep, receiver.inbox.nextTurn]
 +    const before = pending()
-+    const seq = receiver.session.snapshotEvents().length
++    const seq = receiver.session.seq
 +    revokeDuringSplice(ctx, receiver.id, approval)
 +
 +    const sent = ctx.subagents.sendMessage(sender, receiver.id, [{ type: 'text', text: 'revoked' }], options)
@@ -91,7 +528,25 @@ index 60254545c264196ee577d4254d8a20c2b8728790..25deca1220f02b536ae5206844bec02a
 +    expect(approval.signal.aborted).toBe(true)
 +    expect.soft(inserted).toEqual([])
 +    expect.soft(pending()).toEqual(before)
-+    expect(receiver.session.snapshotEvents().slice(seq).filter(event => event.type === 'agent/inbox/spliced')).toEqual([])
++    expect((await receiver.session.readEvents(seq)).filter(event => event.type === 'agent/inbox/spliced')).toEqual([])
++  })
++
++  it.each(['caller', 'grant'] as const)('checks the separate %s signal at the last write and permits a fresh send', async (cut) => {
++    const { ctx, parent } = await setup({ a: ['hang'] })
++    const child = await running(ctx, await start(ctx, parent, 'a'))
++    const caller = new AbortController()
++    const grant = new AbortController()
++    revokeDuringSplice(ctx, child.id, cut === 'caller' ? caller : grant)
++    const before = child.session.seq
++    const options = { signal: caller.signal, grant: grant.signal }
++    await expect(ctx.subagents.sendMessage(parent, child.id, [], options)).rejects.toMatchObject({ name: 'AbortError' })
++    expect(caller.signal.aborted).toBe(cut === 'caller')
++    expect(grant.signal.aborted).toBe(cut === 'grant')
++    expect(child.session.seq).toBe(before)
++    expect(child.inbox.nextStep).toEqual([])
++    const fresh = { signal, grant: new AbortController().signal }
++    const id = await ctx.subagents.sendMessage(parent, child.id, [], fresh)
++    expect(child.inbox.nextStep.map(message => message.id)).toEqual([id])
 +  })
 +
 +  it.each(['agent', 'session'] as const)('refuses guarded input when the %s lacks guarded writes', async (missing) => {
@@ -104,6 +559,45 @@ index 60254545c264196ee577d4254d8a20c2b8728790..25deca1220f02b536ae5206844bec02a
 +    expect(child.inbox.nextStep).toEqual([])
 +    const legacy = await ctx.subagents.sendMessage(parent, child.id, [], { signal })
 +    expect(child.inbox.nextStep.map(message => message.id)).toEqual([legacy])
++  })
++
++  it.each(['next-step', 'next-turn'] as const)('leaves stored %s input untouched when a guarded resume cannot roll back safely', async (target) => {
++    const { ctx, parent } = await setup({ a: [textResponse('done')] })
++    const id = await start(ctx, parent, 'a')
++    await settled(ctx, id)
++    const pending = createUserMessage({ content: [{ type: 'text', text: 'already accepted' }], source: { kind: 'user' } })
++    const stored = await loadStoredSession(ctx.sessionPersistence, id)
++    {
++      await using writer = await ctx.sessionPersistence.open(id, 'write')
++      await writer.append([{
++        type: 'agent/inbox/spliced', seq: SessionSeq(stored.events.length), time: Date.now(),
++        data: { target, start: 0, inserted: [pending] },
++      }])
++      await writer.flush()
++    }
++    const before = await loadStoredSession(ctx.sessionPersistence, id)
++    const grant = new AbortController()
++    ctx.on('subagent/start', (info) => { if (info.id === id) grant.abort() })
++    const send = ctx.subagents.sendMessage(parent, id, [], { signal, grant: grant.signal })
++    await expect.soft(send).rejects.toMatchObject({ code: 'CONTINUATION_UNAVAILABLE' })
++    expect.soft(grant.signal.aborted).toBe(false)
++    expect(await loadStoredSession(ctx.sessionPersistence, id)).toEqual(before)
++  })
++
++  it('returns the committed id when insertion notification dispatch fails during revocation', async () => {
++    const { ctx, parent } = await setup({ a: ['hang'] })
++    const child = await running(ctx, await start(ctx, parent, 'a'))
++    const grant = new AbortController()
++    ctx.on('internal/dispatch', (_mode, name) => {
++      if (name !== 'agent/inbox/inserted') return
++      grant.abort()
++      throw new Error('insertion notification unavailable')
++    })
++    const sent = ctx.subagents.sendMessage(parent, child.id, [], { signal, grant: grant.signal })
++    await expect.soft(sent).resolves.toEqual(expect.any(String))
++    expect(grant.signal.aborted).toBe(true)
++    expect(child.inbox.nextStep).toHaveLength(1)
++    expect(child.inbox.nextStep[0]?.id).toBe(await sent)
 +  })
 +
 +  it('retains one committed message and rejects queued work from the old grant after renewal', async () => {
