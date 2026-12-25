@@ -12,7 +12,13 @@ function reject(): never {
   throw new Error(denied)
 }
 
-/** Guard the DSH waterfall before downstream dispatch and before the first Agent chunk. */
+// Called only after the bounded snapshot has ruled out cycles, getters and proxies.
+function frozenData(value: unknown): boolean {
+  return value === null || typeof value !== 'object'
+    || (Object.isFrozen(value) && Object.values(value).every(frozenData))
+}
+
+/** DSH dispatches the original options. Bound calls require frozen data, including auxiliary calls. */
 export function installMeshCustodyMiddleware(
   ctx: Context,
   policyForSession: MeshCustodyPolicyForSession,
@@ -33,8 +39,9 @@ export function installMeshCustodyMiddleware(
 
     // Keep toolHistory and any request extensions. Only the live AbortSignal
     // is out of band. Preserve descriptors so the guard can reject accessors.
+    if (!Object.isFrozen(request) || request.sessionId !== session.value) reject()
     const { signal, ...fields } = Object.getOwnPropertyDescriptors(request)
-    if (signal && !('value' in signal) || !('value' in fields.messages)) reject()
+    if ((signal && !('value' in signal)) || !fields.messages || !('value' in fields.messages)) reject()
     const wire: GenerateOptions = Object.create(Object.getPrototypeOf(request), fields)
     const guard = createCustodyGuard(policy)
     const history = await guard.send('history', wire.messages, () => {}, signal?.value)
@@ -43,6 +50,7 @@ export function installMeshCustodyMiddleware(
     let batch: readonly StreamChunk[] | undefined
     try {
       await guard.send('provider', wire, async () => {
+        if (!Object.values(wire).every(frozenData)) reject()
         await guard.stream(next(), chunks => { batch = chunks }, signal?.value)
       }, signal?.value)
     } catch (error) {
@@ -58,6 +66,9 @@ export function installMeshCustodyMiddleware(
     }
     // Both guard sinks must have run before any chunk can escape.
     if (batch === undefined) reject()
-    yield* batch
+    for (const chunk of batch) {
+      if (signal?.value?.aborted || !guard.current('stream')) reject()
+      yield chunk
+    }
   }, { global: true, prepend: true })
 }

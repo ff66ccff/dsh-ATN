@@ -435,6 +435,7 @@ export class AtnRuntime extends Service<Config> {
   private readonly sendPolicies = new Map<string, NetworkSendPolicy>()
   private readonly outboundPolicies = new Map<string, NetworkOutboundPolicy>()
   private readonly meshCustodyPolicies = new Map<string, CustodyPolicy>()
+  private removeMeshMiddleware?: () => void
   private readonly substrateReadPolicies = new Map<string, SubstrateReadPolicy>()
   /** Handle-release bookkeeping shared by retirement, completion and stop. */
   private readonly releaser: HandleReleaser
@@ -473,11 +474,6 @@ export class AtnRuntime extends Service<Config> {
     }
 
     ctx.on('agent/pre-step', async (payload, next) => this.preStep(payload, next))
-    installMeshCustodyMiddleware(ctx, sessionId => {
-      if (!this.meshCustodyPolicies.size) return undefined
-      const networkId = this.networkOfSession.get(sessionId)
-      return networkId === undefined ? this.lookupMeshCustody(sessionId) : this.meshCustodyPolicies.get(networkId)
-    })
     ctx.on('agent/status', ({ agent, status }) => {
       if (status === 'idle') this.acceptedInputs.delete(agent)
       else {
@@ -512,7 +508,7 @@ export class AtnRuntime extends Service<Config> {
     return () => { if (this.outboundPolicies.get(networkId) === policy) this.outboundPolicies.delete(networkId) }
   }
 
-  /** Host-only, per-network registration. Each installation has its own lifetime. */
+  /** Host-only. Install before running this network. Auxiliary calls must freeze their request data. */
   installMeshCustody(networkId: string, policy: CustodyPolicy): () => void {
     if (this.meshCustodyPolicies.has(networkId)) throw new Error('Mesh custody policy already installed')
     const binding: CustodyPolicy = {
@@ -521,8 +517,19 @@ export class AtnRuntime extends Service<Config> {
         && this.meshCustodyPolicies.get(networkId) === binding && policy.current(channel),
       owns: (claim, channel) => policy.owns(claim, channel),
     }
+    this.removeMeshMiddleware ??= installMeshCustodyMiddleware(this.owner, sessionId => {
+      const id = this.networkOfSession.get(sessionId)
+      return id === undefined ? this.lookupMeshCustody(sessionId) : this.meshCustodyPolicies.get(id)
+    })
     this.meshCustodyPolicies.set(networkId, binding)
-    return () => { if (this.meshCustodyPolicies.get(networkId) === binding) this.meshCustodyPolicies.delete(networkId) }
+    return () => {
+      if (this.meshCustodyPolicies.get(networkId) !== binding) return
+      this.meshCustodyPolicies.delete(networkId)
+      if (!this.meshCustodyPolicies.size) {
+        this.removeMeshMiddleware?.()
+        this.removeMeshMiddleware = undefined
+      }
+    }
   }
 
   // Recovery may not have indexed the session yet. Only consult networks
@@ -2687,7 +2694,6 @@ export class AtnRuntime extends Service<Config> {
 
   private async disposeRuntime(): Promise<void> {
     this.closing = true
-    this.meshCustodyPolicies.clear()
     if (this.timer !== null) { clearInterval(this.timer); this.timer = null }
     const deadline = Date.now() + this.cleanupTimeoutMs
     const active = [...this.activations.values()]
