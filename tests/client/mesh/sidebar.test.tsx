@@ -26,7 +26,7 @@ function offlineRegistry(): Registry {
   }
 }
 
-async function mount(t: TestContext, sidebar: Registry | null = offlineRegistry(), store = {}, bound = true) {
+async function mount(t: TestContext, sidebar: Registry | null = offlineRegistry(), store = {}, bound: boolean | 'transport' = true) {
   const dom = new JSDOM('<main></main>', { url: 'http://localhost/' })
   Object.assign(globalThis, { window: dom.window, document: dom.window.document, IS_REACT_ACT_ENVIRONMENT: true })
   const main = document.querySelector('main')!
@@ -46,7 +46,14 @@ async function mount(t: TestContext, sidebar: Registry | null = offlineRegistry(
   // The existing client also installs unrelated header actions.
   ctx.provide('slots', { inject: () => () => {}, register: () => () => {} })
   ctx.provide('locale', { register: () => () => {}, bind: () => (key: string) => key })
-  ctx.provide('connection', { rpc: { call: (...args: unknown[]) => { otherCalls.push(args) } } })
+  const calls: unknown[][] = []
+  ctx.provide('connection', { rpc: { call: (...args: unknown[]) => {
+    if (bound !== 'transport') return otherCalls.push(args)
+    calls.push(args)
+    const payload = args[2] as { args: { target: { sessionId: string } } }
+    return new Promise<View>(resolve => requests.push({ target: payload.args.target, resolve }))
+      .then(value => ({ ok: true, value }))
+  } } })
   const summary = { projectionValues: { agentPreset: 'autonomous-mesh' } }
   const list = {
     byId: { A: summary, B: summary },
@@ -58,11 +65,15 @@ async function mount(t: TestContext, sidebar: Registry | null = offlineRegistry(
   }
   ctx.provide('sessions', { list: { getSnapshot: () => list, subscribe: () => () => {} } })
   if (sidebar) ctx.provide('betterSidebar', sidebar)
-  if (bound) ctx.provide('meshObserver', {
+  const lifecycle = {
     subscribe(listener: (notice: Notice) => void) {
       listeners.add(listener)
       return () => { listeners.delete(listener) }
     },
+  }
+  if (bound === 'transport') ctx.provide('meshObserverLifecycle', lifecycle)
+  else if (bound) ctx.provide('meshObserver', {
+    ...lifecycle,
     snapshot: (target: { sessionId: string }) => new Promise<View>(resolve => requests.push({ target, resolve })),
   })
 
@@ -70,7 +81,7 @@ async function mount(t: TestContext, sidebar: Registry | null = offlineRegistry(
   const fiber = await install()
   const tab = () => sidebar?.getTab(id)
   return {
-    tab, fiber, install, main, requests,
+    tab, fiber, install, main, requests, calls,
     async notify(notice: Notice) {
       assert.equal(listeners.size, 1, 'visible tab must subscribe to observer invalidations')
       await act(async () => { for (const listener of [...listeners]) listener(notice) })
@@ -218,3 +229,31 @@ for (const notice of ['revoked', 'disconnected'] as const) {
     assert.doesNotMatch(h.main.innerHTML, privateRows)
   })
 }
+
+test('T5 optional transport uses only the scoped snapshot and drops revoked in-flight results', async t => {
+  const h = await mount(t, offlineRegistry(), {}, 'transport')
+  await h.show('A')
+  assert.deepEqual(h.calls.map(call => call.slice(0, 3)), [
+    ['/api', 'meshObserver/snapshot', { args: { target: { sessionId: 'A' } } }],
+  ])
+  await h.reply(0, response('authorized'))
+  assert.match(h.main.textContent!, /authorized/)
+  await h.notify('revoked')
+  assert.doesNotMatch(h.main.innerHTML, /authorized|Bravo|Reader/)
+  await h.notify('reconnected')
+  const pending = h.calls[1][3] as AbortSignal
+  await h.notify('disconnected')
+  assert.equal(pending.aborted, true)
+  await h.reply(1, response('stale'))
+  assert.doesNotMatch(h.main.innerHTML, /stale|Bravo|Reader/)
+  assert.equal(h.calls.length, 2)
+})
+
+test('T5 optional transport refuses malformed wire data and does not fall back to native history', async t => {
+  const h = await mount(t, offlineRegistry(), {}, 'transport')
+  await h.show('B')
+  const extra = { ...response('sensitive'), restrictedCount: 98765 }
+  await h.reply(0, extra)
+  assert.doesNotMatch(h.main.innerHTML, /sensitive|98765|Bravo|Reader|CANARY/)
+  assert.equal(h.calls.length, 1)
+})
