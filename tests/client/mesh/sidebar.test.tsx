@@ -81,7 +81,7 @@ async function mount(t: TestContext, sidebar: Registry | null = offlineRegistry(
   const fiber = await install()
   const tab = () => sidebar?.getTab(id)
   return {
-    tab, fiber, install, main, requests, calls,
+    tab, fiber, install, main, requests, calls, listeners,
     async notify(notice: Notice) {
       assert.equal(listeners.size, 1, 'visible tab must subscribe to observer invalidations')
       await act(async () => { for (const listener of [...listeners]) listener(notice) })
@@ -256,4 +256,49 @@ test('T5 optional transport refuses malformed wire data and does not fall back t
   await h.reply(0, extra)
   assert.doesNotMatch(h.main.innerHTML, /sensitive|98765|Bravo|Reader|CANARY/)
   assert.equal(h.calls.length, 1)
+})
+
+for (const notice of ['revoked', 'disconnected'] as const) {
+  test(`T5 ${notice} blocks refresh and reopening until the bridge reconnects`, async t => {
+    const h = await mount(t, offlineRegistry(), {}, 'transport')
+    await h.show('A')
+    await h.reply(0, response('previous-grant'))
+    await h.notify(notice)
+    await act(async () => h.main.querySelector('button')?.click())
+    assert.equal(h.calls.length, 1, 'refresh must respect the invalid binding')
+    await h.show('A', false)
+    await h.show('B')
+    assert.equal(h.calls.length, 1, 'a different tab mount must not revive the binding')
+    assert.doesNotMatch(h.main.innerHTML, /previous-grant|Bravo|Reader/)
+    await h.notify('reconnected')
+    assert.deepEqual(h.requests.map(r => r.target.sessionId), ['A', 'B'])
+    await h.reply(1, response('current-grant'))
+    assert.match(h.main.textContent!, /current-grant/)
+  })
+}
+
+test('T5 unloading while visible clears displayed facts and releases the bridge before React unmounts', async t => {
+  const h = await mount(t, offlineRegistry(), {}, 'transport')
+  await h.show('A')
+  await h.reply(0, response('before-unload'))
+  assert.match(h.main.textContent!, /before-unload/)
+  await act(async () => { await h.fiber.dispose() })
+  assert.equal(h.tab(), undefined)
+  assert.doesNotMatch(h.main.innerHTML, /before-unload|Bravo|Reader|rev-42/)
+  assert.equal(h.listeners.size, 0)
+})
+
+test('T5 unloading cancels a visible read and a late success cannot reach a remounted tab', async t => {
+  const h = await mount(t, offlineRegistry(), {}, 'transport')
+  await h.show('A')
+  const signal = h.calls[0][3] as AbortSignal
+  await act(async () => { await h.fiber.dispose() })
+  assert.equal(signal.aborted, true)
+  assert.equal(h.listeners.size, 0)
+  await h.install()
+  await h.show('B')
+  await h.reply(1, response('new-binding'))
+  await h.reply(0, response('unloaded-late'))
+  assert.match(h.main.textContent!, /new-binding/)
+  assert.doesNotMatch(h.main.innerHTML, /unloaded-late/)
 })
