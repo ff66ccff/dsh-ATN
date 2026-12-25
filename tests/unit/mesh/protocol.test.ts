@@ -230,6 +230,111 @@ test('grants distinguish directory, receipt, invitation and board actions', () =
   }
 })
 
+test('only the live root may reassign and the signature binds the task, revision and target', () => {
+  const task = { command: 'record', action: 'reassign', id: 't', revision: 2, to: 'b' }
+  const reassign = (caller: typeof actor) => signed({
+    actor: caller, grant: { actor: caller, capability: 'reassign' }, command: task,
+  })
+  let lookups = 0
+  const tracked = { ...host, lookup() { lookups++; return undefined } }
+  assert.throws(() => verifyRequest(reassign(actor), tracked), { code: 'grant-denied' })
+  const root = { ...actor, sessionId: actor.rootId }
+  const raw = reassign(root)
+  const current = { ...tracked, actor: root }
+  for (const forged of [
+    raw.replace('"id":"t"', '"id":"t2"'), raw.replace('"revision":2', '"revision":3'),
+    raw.replace('"to":"b"', '"to":"c"'), raw.replace('"requestId":"req"', '"requestId":"new"'),
+  ]) {
+    assert.throws(() => verifyRequest(forged, current), { code: 'invalid-signature' })
+  }
+  assert.equal(lookups, 0)
+  assert.deepEqual(verifyRequest(raw, current).request.command, task)
+  assert.equal(lookups, 1)
+})
+
+function pageRequest(read = fragment, params: object = {}) {
+  return signed({
+    grant: { actor, capability: 'fragment', read },
+    command: { command: 'query', view: 'fragment', ref, offset: 1, ...params },
+  })
+}
+
+test('rejected reads do not consult history or touch protected snapshot data', () => {
+  const calls: string[] = []
+  const tracked = { ...host, lookup() { calls.push('history'); return undefined } }
+  const source = {
+    get id() { calls.push('id'); return ref.id },
+    get version() { calls.push('version'); return ref.version },
+    get text() { calls.push('text'); return 'A中BZ' },
+  }
+  for (const [raw, code] of [
+    [pageRequest().replace('"offset":1', '"offset":2'), 'invalid-signature'],
+    [pageRequest(fragment, { offset: 0 }), 'grant-denied'],
+    [pageRequest(fragment, { bytes: 5 }), 'grant-denied'],
+    [signed({ grant: { ...grant, opened: [] } }), 'evidence-not-owned'],
+    [signed({ grant: { ...grant, share: [{ ...fragment, end: 4 }] } }), 'grant-denied'],
+    [signed({ grant: { ...grant, actor: { ...actor, grantEpoch: 2 } } }), 'grant-denied'],
+    [signed(), 'grant-denied'],
+  ]) {
+    assert.throws(() => readFragment(raw, tracked, source), { code })
+    assert.deepEqual(calls, [], code)
+  }
+  const stale = { ...tracked, actor: { ...actor, generation: 'g2' } }
+  assert.throws(() => readFragment(pageRequest(), stale, source), { code: 'actor-mismatch' })
+  assert.deepEqual(calls, [])
+})
+
+test('snapshot identity precedes history, conflict precedes content and a successful read loads text once', () => {
+  const calls: string[] = []
+  let prior: string | undefined
+  const tracked = { ...host, lookup() { calls.push('history'); return prior } }
+  const source = { ...ref, get text() { calls.push('text'); return 'A中BZ' } }
+  const other = { ...ref, version: 'v3', get text() { calls.push('text'); return '' } }
+  const raw = pageRequest()
+  for (const invalid of [other, Object.create(source)]) {
+    assert.throws(() => readFragment(raw, tracked, invalid), { code: 'grant-denied' })
+    assert.deepEqual(calls, [])
+  }
+  prior = verifyRequest(signed(), host).fingerprint
+  assert.throws(() => readFragment(raw, tracked, source), { code: 'operation-conflict' })
+  assert.deepEqual(calls.splice(0), ['history'])
+  prior = undefined
+  assert.deepEqual(readFragment(raw, tracked, source), { fragment, text: '中B' })
+  assert.deepEqual(calls, ['history', 'text'])
+})
+
+test('a retry cannot change the effective page through an implicit length or wider grant', () => {
+  const { key, fingerprint } = verifyRequest(pageRequest(), host)
+  const history = { ...host, lookup: (k: string) => k === key ? fingerprint : undefined }
+  assert.equal(verifyRequest(pageRequest({ ...fragment, start: 0 }), history).replay, true)
+  const wider = pageRequest({ ...fragment, end: 6 })
+  assert.throws(() => verifyRequest(wider, history), { code: 'operation-conflict' })
+})
+
+test('host failures never leak raw errors or authorize reads without a history decision', () => {
+  const fail = (): never => { throw new Error('private host diagnostic') }
+  let reads = 0
+  const source = { ...ref, get text() { reads++; return fail() } }
+  for (const context of [{ ...host, lookup: fail }, { ...host, get actor() { return fail() } }]) {
+    assert.throws(() => readFragment(pageRequest(), context, source), { code: 'host-unavailable', message: 'host-unavailable' })
+    assert.equal(reads, 0)
+  }
+  assert.throws(() => readFragment(pageRequest(), host, source), { code: 'host-unavailable', message: 'host-unavailable' })
+  assert.equal(reads, 1)
+})
+
+test('fragment offsets are bytes including BOM and supplementary code points', () => {
+  const source = { ...ref, text: 'A\uFEFF😀Z' }
+  const read = { ...fragment, end: 9 }
+  assert.equal(readFragment(pageRequest(read), host, source).text, '\uFEFF😀Z')
+  assert.equal(readFragment(pageRequest(read, { offset: 4, bytes: 4 }), host, source).text, '😀')
+  for (const offset of [2, 3, 5, 6, 7]) {
+    assert.throws(() => readFragment(pageRequest(read, { offset }), host, source), { code: 'invalid-range' })
+    assert.throws(() => readFragment(pageRequest(read, { bytes: offset - 1 }), host, source), { code: 'invalid-range' })
+  }
+  assert.throws(() => readFragment(pageRequest(), host, { ...ref, text: 'A\ud800BZ' }), { code: 'invalid-range' })
+})
+
 test('controlled reads bind the exact version, grant and UTF-8 half-open byte boundaries', () => {
   const source = { ...ref, text: 'A中BZ' }
   const read = (params: object = {}) => signed({
