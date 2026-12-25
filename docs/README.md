@@ -10,6 +10,7 @@
 |---|---|---|
 | T1 | 插件无法在当前公开宿主钩子下独立提供整轮原子拒绝。报告保留红灯，没有 green 提交 | [T1 首个纵切](specs/autonomous-mesh/t1-admission.md) · [规格](specs/autonomous-mesh/spec.md) |
 | T2 | 原生 peer routing 的插件侧策略用例通过，但仍有 3 个宿主侧红灯，审查按 P0 处理，不能启用生产 Mesh | [T2 报告](specs/autonomous-mesh/t2-report.md) · [审查](specs/autonomous-mesh/review.md) |
+| T4 | 主线已集成 Team/任务交接切片，完整套件仍保留 3 个宿主红灯，不能启用生产 Mesh | 主线快照 `8183b3b` / custody `5c87371`，2026-12-26 |
 | Benchmark | autonomous-mesh 的真实模型 benchmark 尚未执行。T6 仍是未勾选验收项 | [任务](specs/autonomous-mesh/tasks.md) · [调研](specs/autonomous-mesh/research.md) |
 | Sidebar | CCE/VAF 旧线的契约和 registry 检查不能证明宿主实际激活。当前 DSH 组合因 `@deepseek-ai/dsh-session/surface` 缺失而无法激活，顶栏回退仍是可用证据 | [Profile 证据](specs/greenfield-collaborative-os/profile-evidence.md) · [架构入口](architecture/README.md) |
 
@@ -24,7 +25,7 @@
 
 现行入口不合并不同快照的数字。`CHANGELOG.md` 的 1.0.0-alpha.1 条目日期为 2026-12-06，来源提交为 `69e96ff`，记录 22 条声明、449 项单元测试和 807 项全量回归。同期的 [声明审计](specs/greenfield-collaborative-os/claims-audit.md) 与 [实施报告](specs/greenfield-collaborative-os/implementation-report.md) 也来自 `69e96ff`，记录 23 条声明、463 项单元测试、36 项客户端测试和 807 项全量回归。README 另有同一提交中的 777 项旧自动化回归计数。这些数字都保留其日期、提交和来源语境，不能作为 autonomous-mesh 当前通过证据。
 
-本次文档复核以 `3918dfe` 为基线。隔离工作树实测结果和未通过原因见根目录 [AGENTS.md](../AGENTS.md)。
+当前验证以主线文档快照 `8183b3b`（2026-12-26）和 custody 基线 `5c87371`（2026-12-26）为准。custody 22/22、旧 fixed-context + information-boundary 29/29、typecheck 和 build 均通过。T4 已集成但仍有 3 个宿主红灯，真实 Mesh benchmark 和未合入主线的其他新分支结果不在通过结论内。详见根目录 [AGENTS.md](../AGENTS.md)。
 
 - [V2 合并实施计划](MASTER_EXECUTION_PLAN_V2.md)：用户批准的阶段顺序与停止条件。
 - [V2 阶段 0 证据](execution-evidence/round-v2-phase0/README.md)：依赖处置与命令闸门。
