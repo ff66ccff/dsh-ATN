@@ -7,6 +7,7 @@ test('three ordered model tools fit the 4096-byte UTF-8 budget', () => {
   assert.deepEqual(modelTools.map(tool => tool.name), ['query', 'contact', 'record'])
   const bytes = Buffer.byteLength(JSON.stringify(modelTools), 'utf8')
   assert.ok(bytes <= 4096, 'modelTools uses ' + bytes + ' bytes')
+  assert.equal(bytes, 3432, 'v1 three-command tool schema snapshot')
 })
 
 function check(command: string, valid: object[], invalid: object[]) {
