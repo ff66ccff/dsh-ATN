@@ -22,6 +22,7 @@
     "@deepseek-ai/dsh-subagent": "0.4.0-alpha.1",
     "@deepseek-ai/dsh-subagent-spawn-in-process": "0.4.0-alpha.1",
     "@deepseek-ai/dsh-system-prompt": "0.4.0-alpha.1",
+    "@deepseek-ai/dsh-tool-agent-team": "0.4.0-alpha.1",
     "@deepseek-ai/dsh-tool-registry-native": "0.4.0-alpha.1",
     "@deepseek-ai/dsh-tools": "0.4.0-alpha.1",
     "@deepseek-ai/dsh-typert-protocol": "0.4.0-alpha.1",

@@ -9,7 +9,7 @@ import { MeshRuntime } from '../../../src/mesh/runtime.ts'
 import { host, Script, type Reply } from './kernel.ts'
 
 // The native query engine implements point reads and restoration. No search index is configured.
-class PointReads extends SessionQuery {
+export class PointReads extends SessionQuery {
   override searchSessions(): never { throw new Error('No search index') }
   override searchEvents(): never { throw new Error('No search index') }
 }
@@ -130,75 +130,7 @@ export async function play(t: TestContext, { native = false, cold = false, scena
     read: source => source.id === ref.id && source.version === ref.version ? body : undefined,
   })
 
-  // Thin control bindings. Every invite and delivery passes through the public DSH services.
-  ctx.tools.register({
-    name: 'mesh_invite', description: 'Ask a new peer.',
-    parameters: { type: 'object', properties: { question: string }, required: ['question'], additionalProperties: false },
-    output,
-    async execute(args, { agent, signal }) {
-      const { question } = args as { question: string }
-      if (native) {
-        const child = await ctx.subagents.startActivation({
-          provider: 'spawn', parent: agent!, label: 'Peer', signal,
-          maxDepth: ctx.subagents.resolveMaxDepth(), prompt: [{ type: 'text', text: question }], delivery: 'parent',
-        })
-        child.result.catch(error => errors.push(String(error)))
-        return child.name
-      }
-      return mesh.invite(agent!, [{ type: 'text', text: question }], ctx.subagents.resolveMaxDepth() ?? 1, signal)
-    },
-  })
-  ctx.tools.register({
-    name: 'mesh_open', description: 'Read a source version.',
-    parameters: { type: 'object', properties: { ref: address }, required: ['ref'], additionalProperties: false },
-    output: {
-      ...output,
-      ...(native ? {} : {
-        presentationMeta(args: unknown) {
-          const { id, version } = (args as { ref: typeof ref }).ref
-          return { kind: 'opened', alias: id, version }
-        },
-      }),
-    },
-    async execute(args, { agent, signal }) {
-      assert.deepEqual(args, { ref })
-      if (native) return body
-      return (await mesh.open(agent!, ref, signal)).text
-    },
-  })
-  ctx.tools.register({
-    name: 'mesh_send', description: 'Send to one peer.',
-    parameters: {
-      type: 'object', properties: { to: string, text: string, refs: { type: 'array', items: address } },
-      required: ['to', 'text'], additionalProperties: false,
-    },
-    output: {
-      ...output,
-      ...(native ? {} : {
-        presentationMeta(_args: unknown, value: unknown) {
-          return { kind: 'accepted', messageId: String(value) }
-        },
-      }),
-    },
-    async execute(args, { agent, signal }) {
-      const { to, ...payload } = args as { to: string, text: string, refs?: typeof ref[] }
-      if (native) {
-        try {
-          const id = await ctx.subagents.resolveName(agent!, to, signal)
-          return await ctx.subagents.sendMessage(
-            agent!, id, [{ type: 'text', text: JSON.stringify(payload) }], { signal },
-          )
-        } finally {
-          if (payload.text === pointer) sent.resolve()
-        }
-      }
-      try {
-        return (await mesh.send(agent!, to, payload.text, payload.refs, signal)).messageId
-      } finally {
-        if (payload.text === pointer) sent.resolve()
-      }
-    },
-  })
+  registerPeerControls(ctx, mesh, native, errors, sent)
 
   const create = async (id: string) => (await ctx.agents.create({
     sessionId: SessionId(id), meta: { cwd }, agentOptions: { provider: 'fixture', model: 'script' },
@@ -281,4 +213,79 @@ export async function play(t: TestContext, { native = false, cold = false, scena
     assert.equal(Buffer.byteLength(JSON.stringify(request.tools)), 861)
   }
   return { starts, inbox, direct, results, requests, events, emitted, revoked: source.signal.aborted }
+}
+
+export function registerPeerControls(
+  ctx: Awaited<ReturnType<typeof host>>['ctx'], mesh: MeshRuntime<Agent>,
+  native: boolean, errors: string[], sent: { resolve(): void },
+) {
+  // Thin control bindings. Every invite and delivery passes through the public DSH services.
+  ctx.tools.register({
+    name: 'mesh_invite', description: 'Ask a new peer.',
+    parameters: { type: 'object', properties: { question: string }, required: ['question'], additionalProperties: false },
+    output,
+    async execute(args, { agent, signal }) {
+      const { question } = args as { question: string }
+      if (native) {
+        const child = await ctx.subagents.startActivation({
+          provider: 'spawn', parent: agent!, label: 'Peer', signal,
+          maxDepth: ctx.subagents.resolveMaxDepth(), prompt: [{ type: 'text', text: question }], delivery: 'parent',
+        })
+        child.result.catch(error => errors.push(String(error)))
+        return child.name
+      }
+      return mesh.invite(agent!, [{ type: 'text', text: question }], ctx.subagents.resolveMaxDepth() ?? 1, signal)
+    },
+  })
+  ctx.tools.register({
+    name: 'mesh_open', description: 'Read a source version.',
+    parameters: { type: 'object', properties: { ref: address }, required: ['ref'], additionalProperties: false },
+    output: {
+      ...output,
+      ...(native ? {} : {
+        presentationMeta(args: unknown) {
+          const { id, version } = (args as { ref: typeof ref }).ref
+          return { kind: 'opened', alias: id, version }
+        },
+      }),
+    },
+    async execute(args, { agent, signal }) {
+      assert.deepEqual(args, { ref })
+      if (native) return body
+      return (await mesh.open(agent!, ref, signal)).text
+    },
+  })
+  ctx.tools.register({
+    name: 'mesh_send', description: 'Send to one peer.',
+    parameters: {
+      type: 'object', properties: { to: string, text: string, refs: { type: 'array', items: address } },
+      required: ['to', 'text'], additionalProperties: false,
+    },
+    output: {
+      ...output,
+      ...(native ? {} : {
+        presentationMeta(_args: unknown, value: unknown) {
+          return { kind: 'accepted', messageId: String(value) }
+        },
+      }),
+    },
+    async execute(args, { agent, signal }) {
+      const { to, ...payload } = args as { to: string, text: string, refs?: typeof ref[] }
+      if (native) {
+        try {
+          const id = await ctx.subagents.resolveName(agent!, to, signal)
+          return await ctx.subagents.sendMessage(
+            agent!, id, [{ type: 'text', text: JSON.stringify(payload) }], { signal },
+          )
+        } finally {
+          if (payload.text === pointer) sent.resolve()
+        }
+      }
+      try {
+        return (await mesh.send(agent!, to, payload.text, payload.refs, signal)).messageId
+      } finally {
+        if (payload.text === pointer) sent.resolve()
+      }
+    },
+  })
 }
