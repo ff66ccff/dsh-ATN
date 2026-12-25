@@ -26,16 +26,17 @@ theorem split_claim (owns : Grant) (s : Host) (p : Proposal)
     (before after : List Trace) (left right : Trace) (ref : Event)
     (parts : p.chunks = before ++ [left ++ [marker], ref :: right] ++ after)
     (missing : owns ref.payload = false) :
-    admit (custody owns) s p = false ∧ step (custody owns) s p = s := by
-  suffices h : admit (custody owns) s p = false from
+    allows (custody owns) s p = false ∧ step (custody owns) s p = s := by
+  suffices h : allows (custody owns) s p = false from
     ⟨h, (denied_iff_unchanged ..).mpr h⟩
-  cases h : admit (custody owns) s p with
+  cases h : allows (custody owns) s p with
   | false => rfl
   | true =>
-    obtain ⟨_, canon, _, allow⟩ := (admitted_iff ..).mp h
+    obtain ⟨_, canon, _, allow⟩ := (allowed_iff ..).mp h
     rw [← canon, parts] at allow
     have reject := missing_anywhere owns (before.flatten ++ left) (right ++ after.flatten) ref missing
-    simp only [custody, List.flatten_append, List.flatten_cons, List.append_assoc, List.cons_append, List.nil_append] at allow reject
+    simp only [custody, List.flatten_append, List.flatten_cons, List.append_assoc,
+      List.cons_append, List.nil_append] at allow reject
     exact Bool.noConfusion (allow.symm.trans reject)
 
 def sample (i : Nat) : Proposal :=
@@ -44,10 +45,10 @@ def sample (i : Nat) : Proposal :=
 
 theorem positive_control (owns : Grant) (s : Host) (i : Nat) (read : owns i = true) :
     step (custody owns) s (sample i) = commit s (sample i) := by
-  simp [step, admit, framed, custody, sample, scan, marker, read]
+  simp [step, allows, framed, custody, sample, scan, marker, read]
 
 /-- Only a fixed public verdict and the committed state are exposed. -/
-def observe (g : Guard) (s : Host) (p : Proposal) := (admit g s p, step g s p)
+def observe (g : Guard) (s : Host) (p : Proposal) := (allows g s p, step g s p)
 
 def canonical (p : Proposal) : Option (Nat × Trace) :=
   if framed p then some (p.nextDb, p.finalBlock) else none
@@ -59,7 +60,7 @@ theorem factor (g : Guard) (s : Host) (p : Proposal) :
       | some (db, body) =>
         if g s db body then (true, ⟨db, s.steps + 1, s.history ++ body⟩) else (false, s) := by
   cases framing : framed p <;> cases ok : g s p.nextDb p.finalBlock <;>
-    simp [observe, canonical, step, admit, commit, framing, ok]
+    simp [observe, canonical, step, allows, commit, framing, ok]
 
 /-- Raw partitions, invalid final blocks and invalid replays need not themselves be public. -/
 theorem framing_noninterference (g : Guard) (s : Host) (p q : Proposal)

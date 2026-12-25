@@ -83,23 +83,23 @@ def framed (p : Proposal) : Bool :=
   p.complete && decide (p.chunks.flatten = p.finalBlock) &&
     decide (p.replay = none ∨ p.replay = some p.finalBlock)
 
-def admit (g : Guard) (s : Host) (p : Proposal) : Bool :=
+def allows (g : Guard) (s : Host) (p : Proposal) : Bool :=
   framed p && g s p.nextDb p.finalBlock
 
 def commit (s : Host) (p : Proposal) : Host :=
   ⟨p.nextDb, s.steps + 1, s.history ++ p.finalBlock⟩
 
 def step (g : Guard) (s : Host) (p : Proposal) : Host :=
-  if admit g s p then commit s p else s
+  if allows g s p then commit s p else s
 
-theorem admitted_iff (g : Guard) (s : Host) (p : Proposal) :
-    admit g s p = true ↔ p.complete = true ∧ p.chunks.flatten = p.finalBlock ∧
+theorem allowed_iff (g : Guard) (s : Host) (p : Proposal) :
+    allows g s p = true ↔ p.complete = true ∧ p.chunks.flatten = p.finalBlock ∧
       (p.replay = none ∨ p.replay = some p.finalBlock) ∧ g s p.nextDb p.finalBlock = true := by
-  simp [admit, framed, and_assoc]
+  simp [allows, framed, and_assoc]
 
 theorem denied_iff_unchanged (g : Guard) (s : Host) (p : Proposal) :
-    step g s p = s ↔ admit g s p = false := by
-  cases h : admit g s p with
+    step g s p = s ↔ allows g s p = false := by
+  cases h : allows g s p with
   | false => simp [step, h]
   | true =>
     simp only [step, h, ite_true, Bool.true_eq_false, iff_false]
@@ -112,39 +112,39 @@ theorem mismatch (g : Guard) (s : Host) (p : Proposal)
       (∃ t, p.replay = some t ∧ t ≠ p.finalBlock) ∨ p.complete = false) :
     step g s p = s := by
   rw [denied_iff_unchanged]
-  cases h : admit g s p with
+  cases h : allows g s p with
   | false => rfl
   | true =>
-    obtain ⟨hc, hf, hr, _⟩ := (admitted_iff ..).mp h
+    obtain ⟨hc, hf, hr, _⟩ := (allowed_iff ..).mp h
     grind
 
 theorem unowned (g : Guard) (s : Host) (p : Proposal)
     (forbidden : g s p.nextDb p.finalBlock = false) : step g s p = s := by
-  simp [step, admit, forbidden]
+  simp [step, allows, forbidden]
 
 /-- The same canonical payload has the same effect under every partition. -/
 theorem rechunk (g : Guard) (s : Host) (p : Proposal) (cs : List Trace)
     (same : cs.flatten = p.chunks.flatten) :
     step g s { p with chunks := cs } = step g s p := by
-  simp [step, admit, framed, commit, same]
+  simp [step, allows, framed, commit, same]
 
 /-- Recompute authority against each new state. Never reuse a stale verdict. -/
 def accepted (g : Guard) (s : Host) : List Proposal → List Proposal
   | [] => []
   | p :: ps =>
-    if admit g s p then p :: accepted g (commit s p) ps else accepted g s ps
+    if allows g s p then p :: accepted g (commit s p) ps else accepted g s ps
 
 theorem erase_refusals (g : Guard) (s : Host) (ps : List Proposal) :
     ps.foldl (step g) s = (accepted g s ps).foldl commit s := by
   induction ps generalizing s with
   | nil => rfl
   | cons p ps ih =>
-    cases h : admit g s p <;> simp [accepted, step, h, ih]
+    cases h : allows g s p <;> simp [accepted, step, h, ih]
 
 theorem approved_publishes (g : Guard) (s : Host) (p : Proposal)
-    (h : admit g s p = true) :
+    (h : allows g s p = true) :
     (step g s p).history = s.history ++ p.chunks.flatten ∧
       (step g s p).steps = s.steps + 1 := by
-  simp [step, h, commit, ((admitted_iff ..).mp h).2.1]
+  simp [step, h, commit, ((allowed_iff ..).mp h).2.1]
 
 end Mesh.Admission
