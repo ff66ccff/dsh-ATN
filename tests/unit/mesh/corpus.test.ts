@@ -19,6 +19,21 @@ function score(trial: Run, answer: unknown) {
   return trial.finish()
 }
 
+test('the driver can refuse a read before delivery, evidence credit or unlocking the next link', () => {
+  const fixture = generate('serial', seed)
+  assert.equal(fixture.family, 'serial')
+  const [a, b] = fixture.oracle.sources
+  const charged: number[] = []
+  const trial = start(fixture, register(fixture).sha256, bytes => {
+    charged.push(bytes)
+    return false
+  })
+  assert.equal(trial.read(a), null)
+  assert.equal(trial.read(b), null)
+  assert.deepEqual(charged, [Buffer.byteLength(JSON.stringify(fixture.materials[0].body))])
+  assert.deepEqual(score(trial, fixture.oracle), { outcome: 'failure' })
+})
+
 test('replay binds the entire private fixture, including answer, material order and schedule', () => {
   for (const family of families) {
     const fixture = generate(family, seed)
