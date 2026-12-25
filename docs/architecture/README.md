@@ -2,7 +2,21 @@
 
 本目录是架构文档入口。已有架构与设计文档仍保留在 `docs/` 平铺目录中，不搬动。
 
-## 分层概览
+## 现行工作线
+
+仓库的 legacy `1.0.0-alpha.1` WIP 线包含 CCE/VAF、旧 ATN preset 和迁移对照实现。`autonomous-mesh` 是独立的 clean-sheet 研究与规格线。它不替换 CCE/VAF，不把旧 ATN 的局部验证移植成新 Mesh 的通过结论，也不修改历史报告或实验数据。
+
+当前 autonomous-mesh 仍处于 draft/实验阶段，生产入口关闭。T1 已证明插件无法在当前公开宿主钩子下独立完成整轮原子拒绝。T2 的插件侧策略用例通过，但完整切片仍有 3 个宿主侧红灯，审查保留 P0 阻塞。真实 Mesh benchmark 尚未运行。
+
+| 入口 | 用途 | 状态 |
+|---|---|---|
+| [研究](../specs/autonomous-mesh/research.md) · [设计](../specs/autonomous-mesh/design.md) · [规格](../specs/autonomous-mesh/spec.md) | 记录问题、取舍和拟议边界 | draft |
+| [任务](../specs/autonomous-mesh/tasks.md) · [审查](../specs/autonomous-mesh/review.md) · [理论](../specs/autonomous-mesh/theory.md) | 记录验收顺序、P0 风险和形式化范围 | draft，保留阻塞 |
+| [T1](../specs/autonomous-mesh/t1-admission.md) · [T2](../specs/autonomous-mesh/t2-report.md) | 记录首个纵切的红灯与有限 green 结果 | 未达到生产启用条件 |
+
+Sidebar 的公开 API、契约和 registry 检查与宿主实际激活分开计证。当前 DSH `0.2.3-alpha.4` 与 Sidebar `0.34.0-alpha.3` 组合因缺少 `@deepseek-ai/dsh-session/surface` 导出而无法激活，顶栏回退仍可用。autonomous-mesh 的 Sidebar 入口尚未完成真实 Profile 验收。
+
+## Legacy ATN / CCE 分层概览（1.0 alpha WIP）
 
 dsh-ATN 是 DeepSeek Harness 的 Cordis 插件，核心分为两层：
 
