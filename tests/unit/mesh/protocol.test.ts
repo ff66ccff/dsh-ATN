@@ -139,10 +139,12 @@ test('no accepted projection may expose inherited unsigned fields to the caller'
 
 test('canonicalization never silently disagrees with an inherited serialization hook', () => {
   let calls = 0
+  const raw = JSON.stringify(command)
   for (const proto of [Object.prototype, Array.prototype]) {
     Object.defineProperty(proto, 'toJSON', { configurable: true, get() { calls++; return () => null } })
     try {
       assert.throws(() => canonicalJson({ refs: [fragment] }), { code: 'invalid-input' })
+      assert.throws(() => parseCommand(raw), { code: 'invalid-input' })
     } finally {
       Reflect.deleteProperty(proto, 'toJSON')
     }
@@ -194,6 +196,7 @@ test('wire rejects duplicate names before JSON parsing loses them, including esc
   const raw = signed()
   for (const duplicate of [
     raw.replace('"version":1', '"version":2,"version":1'),
+    raw.replace('"version":1', '"__proto__":0,"__pr\\u006fto__":1,"version":1'),
     raw.replace('"to":"b"', '"\\u0074o":"a","to":"b"'),
     raw.replace('"start":1', '"start":0,"start":1'),
   ]) {
