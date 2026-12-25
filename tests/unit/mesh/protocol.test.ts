@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
-import { generateKeyPairSync, sign } from 'node:crypto'
+import { createPublicKey, generateKeyPairSync, sign } from 'node:crypto'
 import test from 'node:test'
 import {
-  advanceEvidence, canonicalJson, negotiateVersion, parseCommand, readFragment, verifyRequest,
+  advanceEvidence, canonicalJson, negotiateVersion, parseCommand, readFragment, requestSigningBytes, verifyRequest,
 } from '../../../src/mesh/protocol/index.ts'
 
 const { privateKey, publicKey } = generateKeyPairSync('ed25519')
@@ -36,6 +36,19 @@ test('v1 negotiates a mutual version and rejects ambiguous or unsupported versio
     assert.throws(() => negotiateVersion(versions), { code: 'invalid-input' })
   }
   assert.throws(() => verifyRequest(signed({ version: 2 }), host), { code: 'unsupported-version' })
+})
+
+test('fixed v1 Ed25519 vector pins canonical UTF-8 bytes, operation key and fingerprint', () => {
+  const identity = '{"generation":"g1","grantEpoch":3,"rootId":"r","runId":"run","sessionId":"a","workspaceId":"w"}'
+  const body = '{"actor":' + identity + ',"command":{"action":"invite","command":"contact","question":"一起检查？"},'
+    + '"grant":{"actor":' + identity + ',"capability":"invite"},"index":0,"requestId":"req","version":1}'
+  const key = Buffer.from('MCowBQYDK2VwAyEARqASFaJN3Zzx41QzqdCOnPTLAjSId6WohxFpAyK7hOg=', 'base64')
+  const signature = 'Yh6TMyROwRuLk7rw1a2lbsQK8bWdGFXl8SbEVzIDhDETNA9ezu0yYaQYLm-G0kIcH-_ADlAscyDAK9ejPC5eAA'
+  const raw = JSON.stringify({ signature, ...JSON.parse(body) })
+  const verified = verifyRequest(raw, { ...host, publicKey: createPublicKey({ key, type: 'spki', format: 'der' }) })
+  assert.deepEqual(requestSigningBytes(verified.request), Buffer.from('mesh/request/v1\n' + body))
+  assert.equal(verified.key, 'ROwDB5jdaUg2Ifq9SLoxMdnuTA4b0o1huG7P9IFbhJE')
+  assert.equal(verified.fingerprint, 'nxoo6PyB8Ek5W67TVanUle2dSs33sie1ZX9AYMCoLrU')
 })
 
 test('v1 canonical bytes preserve arrays, sort keys recursively and never coerce non-JSON data', () => {
@@ -104,6 +117,53 @@ test('inherited optional ranges cannot turn an unowned reference into a valid co
   } finally {
     Reflect.deleteProperty(Object.prototype, 'opened')
   }
+})
+
+test('no accepted projection may expose inherited unsigned fields to the caller', () => {
+  const invite = { command: 'contact', action: 'invite', question: 'Check?' }
+  const raw = signed({ command: invite, grant: { actor, capability: 'invite' } })
+  let calls = 0
+  const tracked = { ...host, lookup() { calls++; return undefined } }
+  for (const field of ['refs', 'opened', 'share']) {
+    Object.defineProperty(Object.prototype, field, { configurable: true, get() { calls++; return [fragment] } })
+    try {
+      assert.throws(() => verifyRequest(raw, tracked), { code: 'invalid-input' })
+      if (field === 'refs') assert.throws(() => parseCommand(invite), { code: 'invalid-input' })
+    } finally {
+      Reflect.deleteProperty(Object.prototype, field)
+    }
+  }
+  assert.equal(calls, 0)
+  assert.deepEqual(verifyRequest(raw, tracked).request.command, invite)
+})
+
+test('canonicalization never silently disagrees with an inherited serialization hook', () => {
+  let calls = 0
+  for (const proto of [Object.prototype, Array.prototype]) {
+    Object.defineProperty(proto, 'toJSON', { configurable: true, get() { calls++; return () => null } })
+    try {
+      assert.throws(() => canonicalJson({ refs: [fragment] }), { code: 'invalid-input' })
+    } finally {
+      Reflect.deleteProperty(proto, 'toJSON')
+    }
+  }
+  assert.equal(calls, 0)
+})
+
+test('a prototype accessor cannot swallow a required field during schema projection', () => {
+  const query = { command: 'query', view: 'peers' }
+  const raw = signed({ command: query, grant: { actor, capability: 'peers' } })
+  let calls = 0
+  Object.defineProperty(Object.prototype, 'view', {
+    configurable: true, get() { calls++; return 'tasks' }, set() { calls++ },
+  })
+  try {
+    assert.throws(() => parseCommand(query), { code: 'invalid-input' })
+    assert.throws(() => verifyRequest(raw, host), { code: 'invalid-input' })
+  } finally {
+    Reflect.deleteProperty(Object.prototype, 'view')
+  }
+  assert.equal(calls, 0)
 })
 
 test('wire ignores no extra fields and accepts only unambiguous integers and signature bytes', () => {
@@ -188,6 +248,23 @@ test('a pointer grants nothing and a signed capability for another action cannot
   }
   const opened = [{ ...fragment, start: 4 }, { ...fragment, end: 4 }]
   assert.equal(verifyRequest(signed({ grant: { ...grant, opened } }), host).replay, false)
+})
+
+test('contact endpoints need signed character boundaries for this material version before history', () => {
+  let lookups = 0
+  const tracked = { ...host, lookup() { lookups++; return undefined } }
+  const cite = (start: number, end: number, share = [fragment]) => signed({
+    command: { ...command, refs: [{ ...ref, start, end }] }, grant: { ...grant, share },
+  })
+  // A中BZ occupies [0,6). Coverage of [1,5) alone says nothing about interior offsets.
+  const wrongVersion = { ...fragment, version: 'v1', start: 2 }
+  for (const raw of [cite(2, 5), cite(1, 3), cite(2, 5, [fragment, wrongVersion])]) {
+    assert.throws(() => verifyRequest(raw, tracked), { code: 'invalid-range' })
+  }
+  assert.equal(lookups, 0)
+  const split = [{ ...fragment, end: 4 }, { ...fragment, start: 4 }]
+  assert.equal(verifyRequest(cite(1, 4, split), tracked).replay, false)
+  assert.equal(verifyRequest(cite(4, 5, split), tracked).replay, false)
 })
 
 test('the host key survives reactivation, detects a changed payload, and checks grants before lookup', () => {
@@ -333,6 +410,16 @@ test('fragment offsets are bytes including BOM and supplementary code points', (
     assert.throws(() => readFragment(pageRequest(read, { bytes: offset - 1 }), host, source), { code: 'invalid-range' })
   }
   assert.throws(() => readFragment(pageRequest(), host, { ...ref, text: 'A\ud800BZ' }), { code: 'invalid-range' })
+})
+
+test('an implicit page that splits a character fails without silently moving the signed endpoint', () => {
+  const source = { ...ref, text: 'a'.repeat(8191) + '中' }
+  const read = { ...ref, start: 0, end: 8194 }
+  const raw = pageRequest(read, { offset: 0 })
+  assert.equal(verifyRequest(raw, host).range?.end, 8192)
+  assert.throws(() => readFragment(raw, host, source), { code: 'invalid-range' })
+  const next = pageRequest(read, { offset: 8191 })
+  assert.equal(readFragment(next, host, source).text, '中')
 })
 
 test('controlled reads bind the exact version, grant and UTF-8 half-open byte boundaries', () => {
