@@ -187,3 +187,16 @@ reject('empty semantic coverage of legacy', data => {
 test('reject evidence missing the event under review', () => {
   assert.throws(() => validate(map, path => read(path).replace('19 turn/start', '19 unrelated')), /stale evidence/)
 })
+
+test('cover pre-admission observers and remote metadata', () => {
+  for (const id of [
+    'agent.pre-step', 'agent.request', 'agent.stopping', 'tool.pre', 'tool.post', 'tool.context',
+    'api.status', 'api.activity', 'api.lifecycle', 'api.list', 'api.search', 'api.state', 'api.attachment',
+  ]) assert.ok(channel(map, id), id)
+  assert.ok(map.legacy['status.review'].includes('subagent.inbox'), 'missing feedback payload')
+})
+
+reject('counting the same tool result twice by reversing its sites', data => {
+  const result = channel(data, 'tool.result')
+  channel(data, 'tool.error').sites = result.sites.toReversed()
+}, /bindings/)
