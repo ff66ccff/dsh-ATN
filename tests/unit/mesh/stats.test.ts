@@ -145,7 +145,7 @@ test('the 5 pp point gate and a lower bound strictly over 5 pp are distinct clai
   for (const [i, row] of affected.entries()) row.outcome = i < 45 && i % 3 === 0 ? 'failure' : 'success'
   const result = report(input, rows)
   assert.equal(result.primary.N.estimatePp, 5)
-  assert.ok(result.primary.N.lowerPp > 0 && result.primary.N.lowerPp < 5)
+  assert.ok(result.primary.N.lowerPp! > 0 && result.primary.N.lowerPp! < 5)
   assert.equal(result.decision, 'retain')
   assert.equal(result.canClaimFivePoints, false)
   affected[0].outcome = 'success'
@@ -159,7 +159,7 @@ test('large gains concentrated in two questions still leave a lower bound touchi
     r.outcome = 'success'
   }
   const result = report(input, rows)
-  assert.ok(result.primary.N.estimatePp > 5)
+  assert.ok(result.primary.N.estimatePp! > 5)
   assert.equal(result.primary.N.lowerPp, 0)
   assert.equal(result.decision, 'insufficient')
   assert.equal(result.canClaimFivePoints, false)
