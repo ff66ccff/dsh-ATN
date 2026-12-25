@@ -47,6 +47,26 @@ test('production snapshot denies before loading guessed, revoked or stale data',
   assert.deepEqual(state.loads, [])
 })
 
+test('a versioned view binds the visible revision to the authorized epoch and target', async t => {
+  const { rpc, owner, state, bindings, selected } = await observerHost(t)
+  const grant = Object.assign(bindings.get(owner)!, { viewEpoch: 'view-1' })
+  assert.deepEqual(JSON.parse(await rpc(owner)), reply(null), 'a versioned grant requires marked history')
+  const record = Object.assign(selected, { viewEpoch: 'view-1', revision: 5 })
+  const before = await rpc(owner)
+  assert.deepEqual(JSON.parse(before), reply({
+    ...visible, view: { sessionId: target.sessionId, epoch: 'view-1', revision: 5 },
+  }))
+  record.reads.push({ ...record.reads[0], version: 'PRIVATE-VERSION' })
+  assert.equal(await rpc(owner), before)
+  state.afterRead = () => { grant.viewEpoch = record.viewEpoch = 'view-2' }
+  assert.deepEqual(JSON.parse(await rpc(owner)), reply(null))
+  record.viewEpoch = 'view-1'
+  assert.deepEqual(JSON.parse(await rpc(owner)), reply(null))
+  record.viewEpoch = 'view-2'
+  record.revision = -1
+  assert.deepEqual(JSON.parse(await rpc(owner)), reply(null))
+})
+
 for (const field of ['sessionId', 'workspaceId', 'cwd', 'rootId', 'runId'] as const) {
   test(`production snapshot rejects cached history with mismatched ${field}`, async t => {
     const { rpc, owner, selected } = await observerHost(t, 'production')

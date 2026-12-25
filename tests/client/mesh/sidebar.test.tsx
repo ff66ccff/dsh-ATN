@@ -26,7 +26,8 @@ function offlineRegistry(): Registry {
   }
 }
 
-async function mount(t: TestContext, sidebar: Registry | null = offlineRegistry(), store = {}, bound: boolean | 'transport' = true) {
+async function mount(t: TestContext, sidebar: Registry | null = offlineRegistry(), store = {},
+  bound: boolean | 'transport' = true, currentEpoch?: () => string | undefined) {
   const dom = new JSDOM('<main></main>', { url: 'http://localhost/' })
   Object.assign(globalThis, { window: dom.window, document: dom.window.document, IS_REACT_ACT_ENVIRONMENT: true })
   const main = document.querySelector('main')!
@@ -66,6 +67,7 @@ async function mount(t: TestContext, sidebar: Registry | null = offlineRegistry(
   ctx.provide('sessions', { list: { getSnapshot: () => list, subscribe: () => () => {} } })
   if (sidebar) ctx.provide('betterSidebar', sidebar)
   const lifecycle = {
+    currentEpoch,
     subscribe(listener: (notice: Notice) => void) {
       listeners.add(listener)
       return () => { listeners.delete(listener) }
@@ -301,4 +303,32 @@ test('T5 unloading cancels a visible read and a late success cannot reach a remo
   await h.reply(0, response('unloaded-late'))
   assert.match(h.main.textContent!, /new-binding/)
   assert.doesNotMatch(h.main.innerHTML, /unloaded-late/)
+})
+
+test('T5 a versioned bridge rejects unmarked, wrong-session, stale and delayed epoch replies', async t => {
+  let epoch = 'view-1'
+  const h = await mount(t, offlineRegistry(), {}, 'transport', () => epoch)
+  const page = (revision: number, sessionId = 'A', mark = epoch) => ({
+    ...response('material-' + revision), view: { epoch: mark, sessionId, revision },
+  })
+  const refresh = () => act(async () => h.main.querySelector('button')!.click())
+  await h.show('A')
+  await h.reply(0, response('unmarked'))
+  assert.doesNotMatch(h.main.innerHTML, /unmarked|Bravo/)
+  await refresh()
+  await h.reply(1, page(5))
+  assert.match(h.main.textContent!, /material-5/)
+  for (const bad of [page(6, 'B'), page(7, 'A', 'old'), page(4)]) {
+    await refresh()
+    await h.reply(h.requests.length - 1, bad)
+    assert.doesNotMatch(h.main.innerHTML, /material-|Bravo|Reader/)
+  }
+  await refresh()
+  const delayed = page(8)
+  epoch = 'view-2' // Authority has changed before the subscription notification arrives.
+  await h.reply(5, delayed)
+  assert.doesNotMatch(h.main.innerHTML, /material-|Bravo|Reader/)
+  await h.notify('reconnected')
+  await h.reply(6, page(1))
+  assert.match(h.main.textContent!, /material-1/)
 })

@@ -12,7 +12,10 @@ import { loadSidebar } from '../../client/mesh/registry.ts'
 import { observerHost, target } from './observer-host.ts'
 
 test('built observer tab reads through Connection and Gateway and discards an old serialized reply', async t => {
-  const { ctx, owner, state, bindings } = await observerHost(t)
+  const { ctx, owner, state, bindings, selected } = await observerHost(t)
+  const grant = bindings.get(owner)
+  grant.viewEpoch = selected.viewEpoch = 'view-1'
+  selected.revision = 3
   const api = ctx.connection.createSharedFetchHandler('/api')
   const { service, store } = await loadSidebar(process.env.SIDEBAR_PACKAGE_DIR)
   const dom = new JSDOM('<main></main>', { url: 'http://localhost/' })
@@ -45,7 +48,7 @@ test('built observer tab reads through Connection and Gateway and discards an ol
     return response
   } } })
   let notify
-  client.provide('meshObserverLifecycle', { subscribe(listener) {
+  client.provide('meshObserverLifecycle', { currentEpoch: () => grant.viewEpoch, subscribe(listener) {
     notify = listener
     return () => { notify = undefined }
   } })
@@ -66,8 +69,11 @@ test('built observer tab reads through Connection and Gateway and discards an ol
 
   await act(async () => main.querySelector('button').click())
   const stale = await requests[1].response
-  assert.match(await stale.clone().text(), /manifest/)
-  const grant = bindings.get(owner)
+  const serialized = await stale.clone().text()
+  assert.match(serialized, /manifest/)
+  assert.deepEqual(JSON.parse(serialized).result.value.view, { sessionId: target.sessionId, epoch: 'view-1', revision: 3 })
+  grant.viewEpoch = selected.viewEpoch = 'view-2'
+  selected.revision = 1
   grant.grantEpoch = ++state.grantEpoch
   grant.materials.clear()
   await act(async () => notify('revoked'))
