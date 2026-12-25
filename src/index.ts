@@ -39,8 +39,10 @@ export { defineSubstrateReadPolicy, substrateResourceId, ATN_SUBSTRATE_READER } 
 export type { SubstrateReadPolicy, SubstrateReadPolicyOptions } from './substrate-read-policy.ts'
 export { ATN_FLEET_READER, fleetNetworkResourceId } from './observer-access.ts'
 export type { AtnFleetSnapshot } from './observer-schema.ts'
-export { MESH_EVIDENCE_NOT_OWNED, MeshRuntime } from './mesh/index.ts'
-export type { MeshActor, MeshNative, MeshPolicy, MeshReadResult, MeshRef } from './mesh/index.ts'
+export { MESH_EVIDENCE_NOT_OWNED, MeshRuntime, createCustodyGuard, meshLogExclusion,
+  installMeshCustodyMiddleware } from './mesh/index.ts'
+export type { MeshActor, MeshNative, MeshPolicy, MeshReadResult, MeshRef,
+  Claim, CustodyPolicy, CustodyChannel, CustodyVerdict, MeshCustodyPolicyForSession } from './mesh/index.ts'
 
 /**
  * Cordis service plugin for the ATN runtime.
