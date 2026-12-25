@@ -79,9 +79,12 @@ structure Proposal where
 /-- The guard sees the prior host, staged writes and the entire canonical response. -/
 abbrev Guard := Host → Nat → Trace → Bool
 
-def admit (g : Guard) (s : Host) (p : Proposal) : Bool :=
+def framed (p : Proposal) : Bool :=
   p.complete && decide (p.chunks.flatten = p.finalBlock) &&
-    decide (p.replay = none ∨ p.replay = some p.finalBlock) && g s p.nextDb p.finalBlock
+    decide (p.replay = none ∨ p.replay = some p.finalBlock)
+
+def admit (g : Guard) (s : Host) (p : Proposal) : Bool :=
+  framed p && g s p.nextDb p.finalBlock
 
 def commit (s : Host) (p : Proposal) : Host :=
   ⟨p.nextDb, s.steps + 1, s.history ++ p.finalBlock⟩
@@ -92,7 +95,7 @@ def step (g : Guard) (s : Host) (p : Proposal) : Host :=
 theorem admitted_iff (g : Guard) (s : Host) (p : Proposal) :
     admit g s p = true ↔ p.complete = true ∧ p.chunks.flatten = p.finalBlock ∧
       (p.replay = none ∨ p.replay = some p.finalBlock) ∧ g s p.nextDb p.finalBlock = true := by
-  simp [admit, and_assoc]
+  simp [admit, framed, and_assoc]
 
 theorem denied_iff_unchanged (g : Guard) (s : Host) (p : Proposal) :
     step g s p = s ↔ admit g s p = false := by
@@ -123,7 +126,7 @@ theorem unowned (g : Guard) (s : Host) (p : Proposal)
 theorem rechunk (g : Guard) (s : Host) (p : Proposal) (cs : List Trace)
     (same : cs.flatten = p.chunks.flatten) :
     step g s { p with chunks := cs } = step g s p := by
-  simp [step, admit, commit, same]
+  simp [step, admit, framed, commit, same]
 
 /-- Recompute authority against each new state. Never reuse a stale verdict. -/
 def accepted (g : Guard) (s : Host) : List Proposal → List Proposal
