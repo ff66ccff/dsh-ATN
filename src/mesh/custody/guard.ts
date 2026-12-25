@@ -20,8 +20,15 @@ export interface CustodyPolicy {
 
 const denied = 'evidence-not-owned'
 
+class CustodyRejection extends Error {
+  constructor() {
+    super(denied)
+    this.name = 'CustodyRejection'
+  }
+}
+
 function check(ok: unknown): asserts ok {
-  if (!ok) throw new Error(denied)
+  if (!ok) throw new CustodyRejection()
 }
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -78,32 +85,49 @@ function reference(value: unknown): Claim {
 
 // A lookup address (ref) is not a claim. Inspect the complete payload, decoded
 // tool arguments and the text that a receiver can concatenate across messages.
-function inspectClaims(value: unknown, channel: Channel, policy: CustodyPolicy) {
+function parseStructuredText(text: string, allowErrorPrefix: boolean): unknown | undefined {
+  let candidate = text.trimStart()
+  if (!/^[\[{]/u.test(candidate)) {
+    if (!allowErrorPrefix) return undefined
+    const prefix = /^(?:Error|TypeError|RangeError|SyntaxError|ReferenceError|AggregateError):\s*/u.exec(candidate)
+    if (!prefix) return undefined
+    candidate = candidate.slice(prefix[0].length).trimStart()
+  }
+  if (!/^[\[{]/u.test(candidate)) return undefined
+  try { return JSON.parse(candidate) } catch { return undefined }
+}
+
+function inspectClaims(value: unknown, channel: Channel, policy: CustodyPolicy, visibleText: readonly string[] = []) {
   const fields: string[] = []
   const text: string[] = []
+  function owns(claim: Claim) {
+    try {
+      check(policy.owns(claim, channel) === true)
+    } catch (error) {
+      if (error instanceof CustodyRejection) throw error
+      throw new CustodyRejection()
+    }
+  }
   function scan(s: string) {
     const decoded = s.replace(/\\u([\da-f]{4})/giu, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
     for (const match of decoded.matchAll(/\[source:([^\s@[\]]+)@([^\s@[\]]+)\]/gu)) {
-      check(policy.owns({ id: match[1], version: match[2] }, channel) === true)
+      owns({ id: match[1], version: match[2] })
     }
   }
   function visit(item: unknown, key: string, depth: number) {
     check(depth <= 64)
     if (typeof item === 'string') {
+      const decoded = parseStructuredText(item, channel === 'error')
+      if (decoded !== undefined) {
+        if (key === 'arguments') check(record(decoded))
+        visit(decoded, '', depth + 1)
+        return
+      }
+      if (key === 'arguments') check(false)
       // Protocol tags separate fields on the wire but are not inserted into rendered text.
       if (!['type', 'role', 'blockType'].includes(key)) fields.push(item)
       if (['text', 'message', 'diagnostic', 'reasoning'].includes(key)) text.push(item)
       scan(item)
-      if (key === 'arguments') {
-        const decoded: unknown = JSON.parse(item)
-        check(record(decoded))
-        visit(decoded, '', depth + 1)
-      } else if (/^\s*[\[{]/u.test(item)) {
-        // Content blocks may contain a serialized message or an ordinary string.
-        let decoded: unknown
-        try { decoded = JSON.parse(item) } catch { return }
-        visit(decoded, '', depth + 1)
-      }
     } else if (Array.isArray(item)) {
       for (const child of item) visit(child, key, depth + 1)
     } else if (record(item)) {
@@ -111,7 +135,7 @@ function inspectClaims(value: unknown, channel: Channel, policy: CustodyPolicy) 
         scan(name)
         if (name === 'refs') {
           check(Array.isArray(child))
-          for (const ref of child) check(policy.owns(reference(ref), channel) === true)
+          for (const ref of child) owns(reference(ref))
         }
         visit(child, name, depth + 1)
       }
@@ -120,6 +144,43 @@ function inspectClaims(value: unknown, channel: Channel, policy: CustodyPolicy) 
   visit(value, '', 0)
   scan(fields.join(''))
   scan(text.join(''))
+  scan(visibleText.join(''))
+}
+
+function snapshotThrownError(error: Error, seen = new Set<object>(), depth = 0): unknown {
+  check(depth <= 64 && !seen.has(error))
+  seen.add(error)
+  const result: Record<string, unknown> = {}
+  for (const name of ['message', 'cause'] as const) {
+    const descriptor = Object.getOwnPropertyDescriptor(error, name)
+    if (descriptor === undefined) continue
+    check('value' in descriptor)
+    if (name === 'message') {
+      check(typeof descriptor.value === 'string')
+      result.message = descriptor.value
+    } else if (descriptor.value instanceof Error) {
+      result.cause = snapshotThrownError(descriptor.value, seen, depth + 1)
+    } else {
+      result.cause = descriptor.value
+    }
+  }
+  if (error instanceof AggregateError) {
+    const descriptor = Object.getOwnPropertyDescriptor(error, 'errors')
+    check(descriptor !== undefined && 'value' in descriptor && Array.isArray(descriptor.value))
+    result.errors = descriptor.value.map(value => value instanceof Error
+      ? snapshotThrownError(value, seen, depth + 1) : value)
+  }
+  return result
+}
+
+function thrownErrorContainsUnownedClaims(error: unknown, channel: Channel, policy: CustodyPolicy) {
+  try {
+    const value = error instanceof Error ? snapshotThrownError(error) : snapshot(error, { remaining: policy.maxBytes })
+    inspectClaims(value, channel, policy)
+    return false
+  } catch {
+    return true
+  }
 }
 
 // Strict subset of DSH StreamChunk. A block must be reconstructible from its
@@ -185,15 +246,19 @@ function finalBlocks(chunks: readonly unknown[]) {
 
 /** Bind the policy to the actual recipient and live grant, outside the payload. */
 export function createCustodyGuard(policy: CustodyPolicy) {
+  function current(channel: Channel) {
+    try { return policy.current(channel) === true } catch { return false }
+  }
+
   function begin(channel: Channel, signal?: AbortSignal) {
-    check(!signal?.aborted && policy.current(channel) === true)
+    check(!signal?.aborted && current(channel))
     check(Number.isSafeInteger(policy.maxBytes) && policy.maxBytes > 0)
     return { remaining: policy.maxBytes }
   }
 
   async function publish<T>(channel: Channel, value: T, sink: Sink<T>, signal?: AbortSignal): Promise<Verdict> {
     inspectClaims(value, channel, policy)
-    check(!signal?.aborted && policy.current(channel) === true)
+    check(!signal?.aborted && current(channel))
     await sink(value)
     return 'accepted'
   }
@@ -204,8 +269,9 @@ export function createCustodyGuard(policy: CustodyPolicy) {
       try {
         const data = snapshot(value, begin(channel, signal))
         return await publish(channel, data, sink, signal)
-      } catch {
-        return denied
+      } catch (error) {
+        if (error instanceof CustodyRejection) return denied
+        throw error
       }
     },
     async stream<T>(source: AsyncIterable<T>, sink: Sink<readonly T[]>, signal?: AbortSignal): Promise<Verdict> {
@@ -216,10 +282,15 @@ export function createCustodyGuard(policy: CustodyPolicy) {
           check(!signal?.aborted)
           chunks.push(snapshot(chunk, budget))
         }
-        inspectClaims(finalBlocks(chunks), 'stream', policy)
+        const blocks = finalBlocks(chunks)
+        const visibleText = blocks.flatMap(block =>
+          record(block) && block.type === 'text' && typeof block.text === 'string' ? [block.text] : [])
+        inspectClaims(blocks, 'stream', policy, visibleText)
         return await publish('stream', chunks, sink, signal)
-      } catch {
-        return denied
+      } catch (error) {
+        if (error instanceof CustodyRejection) return denied
+        if (thrownErrorContainsUnownedClaims(error, 'stream', policy)) return denied
+        throw error
       }
     },
   }

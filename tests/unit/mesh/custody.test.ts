@@ -102,17 +102,17 @@ test('history, diagnostics and serialized errors check joined fields, metadata a
 
 test('serialized errors parse a common prefix before structured JSON without rejecting ordinary text', async () => {
   const sent: unknown[] = []
-  assert.equal(await guard.send(
+  assert.equal(await guard.send<unknown>(
     'error',
     { message: 'Error: {"refs":[{"id":"loader","version":"1"}]}' },
-    value => { sent.push(value) },
+    (value: unknown) => { sent.push(value) },
   ), denied)
-  assert.deepEqual(sent, [])
+  assert.equal(sent.length, 0)
 
-  assert.equal(await guard.send(
+  assert.equal(await guard.send<unknown>(
     'error',
     { message: 'Error: provider unavailable' },
-    value => { sent.push(value) },
+    (value: unknown) => { sent.push(value) },
   ), 'accepted')
   assert.deepEqual(sent, [{ message: 'Error: provider unavailable' }])
 })
@@ -133,6 +133,12 @@ test('downstream provider errors preserve their ordinary error category', async 
   await assert.rejects(
     () => guard.send('provider', { text: 'public' }, () => { throw providerError }),
     error => error === providerError && (error as Error & { code?: string }).code === 'PROVIDER_DOWN',
+  )
+
+  const causedProviderError = new Error('provider unavailable', { cause: new Error(claim) })
+  await assert.rejects(
+    () => guard.send('provider', { text: 'public' }, () => { throw causedProviderError }),
+    causedProviderError,
   )
 })
 
