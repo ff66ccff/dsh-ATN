@@ -63,6 +63,13 @@ export function meshTeamTools<S extends string, I extends string, A extends { id
     signal.throwIfAborted()
     if (!live(caller) || !enabled(caller)) throw new Error('unavailable')
   }
+  function committed(caller: A, task: Task<I>, signal: AbortSignal) {
+    signal.throwIfAborted()
+    if (!live(caller)) throw new Error('unavailable')
+    // A successful native flush can race a mode change. Never invite a duplicate create.
+    if (!enabled(caller) || !canPublish(caller, task)) return { state: 'accepted' }
+    return view(task)
+  }
   async function peers(caller: A, signal: AbortSignal) {
     const root = ctx.subagents.rootOf(caller)
     const children = await ctx.subagents.listDescendants(root.id, signal)
@@ -82,9 +89,7 @@ export function meshTeamTools<S extends string, I extends string, A extends { id
       const { subject, description } = input
       if (!canPublish(caller, { subject, description })) throw new Error(MESH_EVIDENCE_NOT_OWNED)
       const task = await board.createTask(caller, { subject, description }, signal)
-      check(caller, signal)
-      if (!canPublish(caller, task)) throw new Error('unavailable')
-      return view(task)
+      return committed(caller, task, signal)
     }
     // Use only native ids from authorized rows. A model string never becomes an owner id.
     const tasks = board.listTasks(caller).filter(task => canPublish(caller, task))
@@ -93,18 +98,18 @@ export function meshTeamTools<S extends string, I extends string, A extends { id
     const current = tasks.find(t => t.id === id)
     if (!current) throw new Error('unavailable')
     if ('view' in input) return view(current)
+    // A guessed future revision could otherwise authorize an intervening, private edit.
+    if (input.revision !== current.revision) return { code: 'TEAM_TASK_STALE_REVISION', revision: current.revision }
     const owner = input.action === 'reassign' ? (await peers(caller, signal)).get(input.to) : undefined
     if (input.action === 'reassign' && !owner) throw new Error('unavailable')
     check(caller, signal)
     if (!canPublish(caller, current)) throw new Error('unavailable')
     try {
       const updated = await board.updateTask(caller, {
-        taskId: current.id, expectedRevision: input.revision, action: input.action,
+        taskId: current.id, expectedRevision: current.revision, action: input.action,
         ...(owner === undefined ? {} : { owner }),
       }, signal)
-      check(caller, signal)
-      if (!canPublish(caller, updated)) throw new Error('unavailable')
-      return view(updated)
+      return committed(caller, updated, signal)
     } catch (e) {
       if (!(e instanceof Error && 'code' in e && e.code === 'TEAM_TASK_STALE_REVISION')) throw e
       check(caller, signal)
