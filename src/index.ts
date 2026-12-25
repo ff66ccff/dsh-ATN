@@ -10,6 +10,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { assertConfigRelations, Config, type Config as AtnConfig } from './config.ts'
 import { AtnRuntime } from './runtime.ts'
 import { AtnObserver } from './observer.ts'
+import { MeshObserver } from './mesh/observer.ts'
 
 export { default as CcePlugin } from './cce/index.ts'
 export * from './cce/index.ts'
@@ -55,6 +56,8 @@ export type {
   TraceKind,
   TraceRoute,
 } from './mesh/index.ts'
+export type { MeshObserverSource, MeshObserverBinding, MeshObserverHistory } from './mesh/observer.ts'
+export type { MeshSnapshot } from './mesh/observer-schema.ts'
 
 /**
  * Cordis service plugin for the ATN runtime.
@@ -72,5 +75,6 @@ export default class AtnRuntimePlugin extends AtnRuntime {
     assertConfigRelations(config)
     super(ctx, config)
     ctx.inject(['typert'], inner => { inner.plugin(AtnObserver) })
+    ctx.inject(['typert', 'remoteAccess', 'meshObserverSource'], inner => { inner.plugin(MeshObserver) })
   }
 }
