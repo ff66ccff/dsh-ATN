@@ -89,11 +89,11 @@ const guard = `
   globalThis.fetch = () => { throw new Error('network attempted') }
 `
 
-function run(sidecar?: object | string, credential = true) {
+function run(sidecar?: object | string, credential = true, extra: string[] = []) {
   const dir = mkdtempSync(join(tmpdir(), 'mesh-pilot-check-'))
   const out = join(dir, 'pilot'), path = join(dir, 'check.json')
   const args = ['--import', 'data:text/javascript,' + encodeURIComponent(guard),
-    'experiments/mesh/simulate.ts', '--dry-run', '--out', out]
+    'experiments/mesh/simulate.ts', '--dry-run', '--out', out, ...extra]
   try {
     if (sidecar !== undefined) {
       writeFileSync(path, typeof sidecar === 'string' ? sidecar :
@@ -151,5 +151,21 @@ test('CLI blocks before output creation and never falls back to an unchecked run
     assert.deepEqual(JSON.parse(result.stderr), {
       error: 'invalid-preflight', executable: false, issuedRequests: 0, simulatedRequests: 0,
     })
+  }
+})
+
+test('CLI rejects a missing or repeated --preflight instead of silently choosing a passing file', () => {
+  for (const result of [
+    run(undefined, true, ['--preflight']),
+    run(undefined, true, ['--preflight=']),
+    run(config, true, ['--preflight', 'experiments/mesh/preflight.example.json']),
+  ]) {
+    assert.equal(result.status, 2, result.stderr)
+    assert.equal(result.saved, null)
+    assert.equal(result.stdout, '')
+    const error = JSON.parse(result.stderr)
+    assert.equal(error.executable, false)
+    assert.equal(error.issuedRequests, 0)
+    assert.equal(error.simulatedRequests, 0)
   }
 })
