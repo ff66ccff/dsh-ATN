@@ -1,3 +1,4 @@
+import type { Context } from '@deepseek-ai/cordis'
 import { meshSnapshotSchema, type MeshSnapshot } from '../../mesh/observer-protocol.ts'
 import type { MeshBinding, MeshSource } from './MeshSidebar.tsx'
 
@@ -7,16 +8,23 @@ export interface SnapshotObserver {
 }
 
 /** T5 supplies already authorized facts, without a server revision or read timestamps. */
-export function fromSnapshot(observer: SnapshotObserver): MeshSource {
+export function fromSnapshot(ctx: Context, observer: SnapshotObserver): MeshSource {
   let generation = 0
   let binding: MeshBinding = { epoch: String(generation) }
+  const listeners = new Set<() => void>()
+  // T5 notices cannot be replayed. Keep just the binding current while hidden,
+  // leaving page reads, timers and UI subscribers scoped to the visible tab.
+  ctx.effect(() => observer.subscribe(notice => {
+    if (notice === 'reconnected') binding = { epoch: String(++generation) }
+    else binding = notice === 'revoked' ? 'denied' : 'offline'
+    for (const notify of listeners) notify()
+  }), 'mesh: T5 connection and revocation notices')
   return {
     getSnapshot: () => binding,
-    subscribe: notify => observer.subscribe(notice => {
-      if (notice === 'reconnected') binding = { epoch: String(++generation) }
-      else binding = notice === 'revoked' ? 'denied' : 'offline'
-      notify()
-    }),
+    subscribe(notify) {
+      listeners.add(notify)
+      return () => listeners.delete(notify)
+    },
     async snapshot(target, signal) {
       const current = binding
       if (typeof current === 'string') return 'denied'

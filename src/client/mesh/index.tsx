@@ -34,7 +34,9 @@ export function apply(ctx: Context): void {
     }
     inner.inject(['meshObserver'], bound => {
       const observer = bound.meshObserver
-      const source = 'getSnapshot' in observer ? observer : fromSnapshot(observer)
+      if (typeof observer?.snapshot !== 'function' || typeof observer.subscribe !== 'function') return
+      if ('getSnapshot' in observer && typeof observer.getSnapshot !== 'function') return
+      const source = 'getSnapshot' in observer ? observer : fromSnapshot(bound, observer)
       bound.effect(() => {
         setPanel(createMeshTab(source).component)
         return () => setPanel(undefined)
