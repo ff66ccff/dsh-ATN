@@ -72,7 +72,7 @@ theorem same_observations (g : Grant) (u v : World) (p : Program Proposal)
     (guard : Guard) (s : Host) (low : ∀ i, g i = true → u i = v i) :
     let observe := fun w =>
       let proposal := (run g w p).1
-      (admit guard s proposal, step guard s proposal)
+      (allows guard s proposal, step guard s proposal)
     observe u = observe v := by
   dsimp only
   rw [noninterference g u v p low]
