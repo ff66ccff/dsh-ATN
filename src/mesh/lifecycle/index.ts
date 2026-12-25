@@ -43,10 +43,15 @@ function sameRun(a: LifecycleActor, b: LifecycleActor): boolean {
   return a.workspaceId === b.workspaceId && a.rootId === b.rootId && a.runId === b.runId
 }
 
+function sameBinding(a: LifecycleActor, b: LifecycleActor): boolean {
+  return sameRun(a, b) && a.sessionId === b.sessionId && a.generation === b.generation
+}
+
 /** One synchronous authority per root run. Only true authorizes the indicated transition. */
 export class MeshLifecycle {
   readonly #actors = new Map<string, Member>()
   readonly #pending = new Map<string, Ticket>()
+  readonly #cancelledChildren = new Set<string>()
   readonly #used = new Set<string>()
   readonly #effects: string[] = []
   readonly #maxSlots: number
@@ -70,7 +75,10 @@ export class MeshLifecycle {
     const target = type === 'reserve' || type === 'spawn' ? event.child : undefined
     const child = target === undefined ? undefined : binding(target)
     const member = this.#actors.get(actor.sessionId)
-    if (!member || !sameRun(member, actor) || actor.generation !== member.generation) return false
+    if (!member || !sameRun(member, actor) || actor.generation !== member.generation) {
+      if (type === 'cancel' && !member) return this.#cancelPendingChild(actor)
+      return false
+    }
     if (type === 'cancel' || type === 'seal') return this.#stop(member, type)
     if (typeof key !== 'string' || !key) return false
 
@@ -84,7 +92,8 @@ export class MeshLifecycle {
       case 'spawn':
       case 'wake': {
         if (type === 'spawn' && !child) return false
-        if (child && (!valid(child) || !sameRun(member, child) || this.#actors.has(child.sessionId))) return false
+        if (child && (!valid(child) || !sameRun(member, child) ||
+            this.#actors.has(child.sessionId) || this.#cancelledChildren.has(child.sessionId))) return false
         if (this.#used.has(key) || this.#pending.size >= this.#maxSlots) return false
         // A started ticket already appears in effects. Count it only once against maxStarts.
         let starts = this.#effects.length
@@ -123,6 +132,17 @@ export class MeshLifecycle {
     }
   }
 
+  #cancelPendingChild(actor: LifecycleActor): boolean {
+    for (const ticket of this.#pending.values()) {
+      if (ticket.child && sameBinding(ticket.child, actor) && ticket.phase !== 'started') {
+        this.#pending.delete(ticket.key)
+        this.#cancelledChildren.add(actor.sessionId)
+        return true
+      }
+    }
+    return false
+  }
+
   #stop(member: Member, type: 'cancel' | 'seal'): boolean {
     if (member.stop !== (type === 'cancel' ? 'open' : 'requested')) return false
     // Registration is parent-first and bindings never move or disappear within a run.
@@ -134,7 +154,10 @@ export class MeshLifecycle {
       // The activation of the subtree root is owned by its parent, outside the branch.
       if (!branch.has(ticket.owner) && !(ticket.child && branch.has(ticket.child.sessionId))) continue
       if (type === 'seal') return false
-      if (ticket.phase !== 'started') this.#pending.delete(ticket.key)
+      if (ticket.phase !== 'started') {
+        this.#pending.delete(ticket.key)
+        if (ticket.child) this.#cancelledChildren.add(ticket.child.sessionId)
+      }
     }
     for (const id of branch) {
       const actor = this.#actors.get(id)!
