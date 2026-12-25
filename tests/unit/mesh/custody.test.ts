@@ -100,6 +100,26 @@ test('history, diagnostics and serialized errors check joined fields, metadata a
   assert.deepEqual(lookups, [address])
 })
 
+test('provider distinguishes declared refs parameters from claims and still inspects tool history', async () => {
+  const properties = { refs: { type: 'array', items: { type: 'string' } } }
+  const tool = { name: 'publish', description: 'public', parameters: { type: 'object', properties } }
+  const request = { tools: [tool], toolHistory: { tools: [tool], updates: [{ additions: [tool] }] } }
+  const delivered: unknown[] = []
+  const send = (value: unknown) => guard.send('provider', value, data => { delivered.push(data) })
+  assert.equal(await send(request), 'accepted')
+  const marked = { ...tool, description: claim }
+  for (const value of [
+    { tools: [marked] },
+    { toolHistory: { tools: [marked] } },
+    { toolHistory: { updates: [{ additions: [marked] }] } },
+    { tools: [{ ...tool, parameters: { properties: { refs: { ...properties.refs, description: claim } } } }] },
+    { tools: [{ ...tool, parameters: { properties: { refs: { ...properties.refs, default: { refs: [loader] } } } } }] },
+    { messages: [{ arguments: JSON.stringify({ properties }) }] },
+    { messages: [{ refs: [loader] }] },
+  ]) assert.equal(await send(value), denied)
+  assert.deepEqual(delivered, [request])
+})
+
 test('serialized errors parse a common prefix before structured JSON without rejecting ordinary text', async () => {
   const sent: unknown[] = []
   assert.equal(await guard.send<unknown>(
