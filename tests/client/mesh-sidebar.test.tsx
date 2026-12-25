@@ -56,9 +56,10 @@ function fixture(initial: MeshBinding = { epoch: 'login1/work1/grant1' }) {
   }
   const tab = createMeshTab(source)
   const Tab = tab.component
+  const emit = () => { for (const listener of [...listeners]) listener() }
   return {
-    tab, reads, listeners,
-    notify: () => act(async () => { for (const listener of listeners) listener() }),
+    tab, reads, listeners, emit,
+    notify: () => act(async () => emit()),
     render: (sessionId = 's1', visible = true) => act(async () => {
       root.render(<Tab scope={{ sessionId }} visible={visible} />)
     }),
@@ -267,6 +268,59 @@ test('Mesh rereads on a host notification even when the authorization binding is
   await f.render('s1', false)
   await f.notify()
   assert.equal(f.reads.length, 2)
+})
+
+test('Mesh invalidates before a same-tick reply and coalesces a burst of fact changes', async () => {
+  const f = fixture()
+  await f.render()
+  const finish = watchInsertions()
+  await act(async () => {
+    f.emit()
+    f.reads[0].resolve({
+      sessionId: 's1', epoch: 'login1/work1/grant1', sessionName: '旧授权响应',
+      active: 1, remainingRequests: 3, stop: 'open', revision: 9, rows: [opened],
+    })
+  })
+  assert.ok(f.reads[0].signal.aborted)
+  assert.equal(f.reads.length, 2)
+  for (let i = 0; i < 6; i++) await f.notify()
+  assert.equal(f.reads.length, 2)
+  assert.equal(f.reads[1].signal.aborted, false)
+  await f.reply(1, { revision: 4, sessionName: '当前快照' })
+  assert.match(mount.textContent!, /当前快照/)
+  assert.equal(f.reads.length, 3)
+  await f.reply(2, { revision: 5, sessionName: '后续快照' })
+  assert.match(mount.textContent!, /后续快照/)
+  assert.doesNotMatch(finish(), /旧授权响应|清单|版本过旧/)
+})
+
+test('Mesh announces loading and empty states', async () => {
+  const status = () => mount.querySelector('[role="status"]')?.textContent ?? ''
+  const f = fixture()
+  await f.render()
+  assert.match(status(), /加载中/)
+  await f.reply(0)
+  assert.match(status(), /暂无可见记录/)
+})
+
+test('Mesh retries a transient failure or stale revision on the next polling interval', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const tick = () => act(async () => t.mock.timers.tick(30_000))
+  const f = fixture()
+  await f.render()
+  await f.reply(0, { revision: 3 })
+  await tick()
+  await f.reply(1, { revision: 2 })
+  assert.match(mount.textContent!, /版本过旧/)
+  await tick()
+  assert.equal(f.reads.length, 3)
+  await act(async () => f.reads[2].reject(new Error('PRIVATE')))
+  assert.match(mount.textContent!, /加载失败/)
+  assert.doesNotMatch(mount.innerHTML, /PRIVATE/)
+  await tick()
+  assert.equal(f.reads.length, 4)
+  await f.reply(3, { revision: 4, rows: [received] })
+  assert.match(mount.textContent!, /宿主已接收/)
 })
 
 test('Mesh refreshes a visible page at low frequency without overlapping, polling denials or polling while hidden', async t => {
