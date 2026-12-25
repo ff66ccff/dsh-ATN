@@ -61,6 +61,14 @@ export function requestSigningBytes(request: RequestV1): Buffer {
   return Buffer.from('mesh/request/v1\n' + canonicalJson(request))
 }
 
+function fromHost<T>(read: () => T): T {
+  try {
+    return read()
+  } catch {
+    reject('host-unavailable')
+  }
+}
+
 function admit(raw: string, host: HostContext) {
   const input = parseJson(raw)
   if (!input || typeof input !== 'object' || Array.isArray(input)) reject()
@@ -85,7 +93,7 @@ function admit(raw: string, host: HostContext) {
     reject('invalid-signature')
   }
   if (!valid) reject('invalid-signature')
-  if (canonicalJson(request.actor) !== canonicalJson(host.actor)) reject('actor-mismatch')
+  if (canonicalJson(request.actor) !== fromHost(() => canonicalJson(host.actor))) reject('actor-mismatch')
   return { request: result.data, range: authorize(request) }
 }
 
@@ -107,6 +115,7 @@ function covered(ref: Fragment, ranges: Fragment[] = []): boolean {
 function authorize({ actor, grant, command }: RequestV1): Fragment | undefined {
   const capability = command.command === 'query' ? command.view : command.action
   if (grant.capability !== capability || canonicalJson(grant.actor) !== canonicalJson(actor)) reject('grant-denied')
+  if (capability === 'reassign' && actor.sessionId !== actor.rootId) reject('grant-denied')
   if (command.command === 'query' && command.view === 'fragment') {
     if (grant.capability !== 'fragment') reject('grant-denied')
     const { read } = grant
@@ -127,20 +136,20 @@ function digest(fields: unknown[]): string {
   return createHash('sha256').update(canonicalJson(fields)).digest('base64url')
 }
 
-/** Pure admission check. No reservation, delivery, or writes to the host's history. */
-export function verifyRequest(raw: string, host: HostContext) {
-  const { request, range } = admit(raw, host)
+function checkHistory({ request, range }: ReturnType<typeof admit>, host: HostContext) {
   const { workspaceId, rootId, runId, sessionId } = request.actor
   const key = digest([workspaceId, rootId, runId, sessionId, request.requestId, request.index])
-  const fingerprint = digest([request.version, request.command])
-  let prior: string | undefined
-  try {
-    prior = host.lookup(key)
-  } catch {
-    reject('host-unavailable')
-  }
+  // An omitted page length depends on the current grant. Bind the actual byte interval.
+  const payload = [request.version, request.command]
+  const fingerprint = digest(range ? [...payload, range] : payload)
+  const prior = fromHost(() => host.lookup(key))
   if (prior !== undefined && prior !== fingerprint) reject('operation-conflict')
   return { request, key, fingerprint, replay: prior !== undefined, range }
+}
+
+/** Pure admission check. No reservation, delivery, or writes to the host's history. */
+export function verifyRequest(raw: string, host: HostContext) {
+  return checkHistory(admit(raw, host), host)
 }
 
 export interface ControlledFragment {
@@ -150,10 +159,14 @@ export interface ControlledFragment {
 
 /** A trusted immutable snapshot, never a model-supplied path or URL. */
 export function readFragment(raw: string, host: HostContext, snapshot: Pointer & { text: string }): ControlledFragment {
-  const { range } = verifyRequest(raw, host)
-  if (!range || !sameVersion(range, snapshot)) reject('grant-denied')
-  if (typeof snapshot.text !== 'string' || /[\uD800-\uDFFF]/u.test(snapshot.text)) reject('invalid-range')
-  const bytes = Buffer.from(snapshot.text)
+  const admitted = admit(raw, host)
+  const { range } = admitted
+  if (!range || !fromHost(() => snapshot && Object.hasOwn(snapshot, 'id') && Object.hasOwn(snapshot, 'version')
+    && Object.hasOwn(snapshot, 'text') && sameVersion(range, snapshot))) reject('grant-denied')
+  checkHistory(admitted, host)
+  const content = fromHost(() => snapshot.text)
+  if (typeof content !== 'string' || /[\uD800-\uDFFF]/u.test(content)) reject('invalid-range')
+  const bytes = Buffer.from(content)
   if (range.end > bytes.length) reject('invalid-range')
   try {
     const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes.subarray(range.start, range.end))
