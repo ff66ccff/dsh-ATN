@@ -65,6 +65,8 @@ T1 已有两个红灯提交，详见 [静态审查](review.md)。下列未勾选
 
 ### T5 · 真实用户看到的第一条联系（AC2、AC3、AC7）
 
+[可选 meshObserver 复核](observer-service-report.md)记录插件授权、版本校验、真实 Gateway 与 Sidebar 源码联测。原生出口和真实 Web Profile 仍待验收。
+
 - [ ] 红灯先以真实 Typert 序列化调用验证可信本机 owner、远程 owner、API owner、受限账号、无 invocation、换代、猜 Session ID 和同目录不同工作区。核对原生 follow、control、历史、游标重放和投影序列化。缺少本机来源证明时关闭受限端点。不能给浏览器返回受限行再用 CSS 隐藏。
 - [ ] 在 `scripts/test-client.mjs` 显式加入测试入口。运行新版真实注册器，验证重复 id、卸载再注册、缺失服务、徽标能力探测和权限撤销。先用非零测试计数确认新入口已被收集。jsdom 覆盖加载、独做、关板、未知、乱序、断线、重连、键盘和标签隐藏。两次切换后让第一次请求最后返回。
 - [ ] 在真实 Web Profile 选择新增 preset，打开原生右栏的“协作”，用 T2 复现一次 B → A 和一次读取。检查 Tasks 原页仍在，分别记录 loader、服务注册、无错误渲染、操作后数据、切换会话、卸载重挂、320 像素视口和失去授权后的截屏及脱敏网络断言。关闭面板后任务继续，刷新不增加模型调用。缺少 Sidebar 时同一对话仍工作。
