@@ -41,10 +41,10 @@ function request(
   }
 }
 
-function assertWithinLimits(ledger: ResourceLedger): void {
+function assertWithinLimits(ledger: ResourceLedger, expectedLimits: LedgerLimits = limits): void {
   const snapshot = ledger.snapshot()
-  for (const dimension of Object.keys(limits) as Array<keyof LedgerLimits>) {
-    assert.ok(snapshot.spent[dimension] + snapshot.held[dimension] <= limits[dimension], dimension)
+  for (const dimension of Object.keys(expectedLimits) as Array<keyof LedgerLimits>) {
+    assert.ok(snapshot.spent[dimension] + snapshot.held[dimension] <= expectedLimits[dimension], dimension)
   }
 }
 
@@ -107,6 +107,19 @@ test('failed and cancelled operations release all held reservation', () => {
   ledger.reserve(cancelled)
   ledger.settle(failed, { outcome: 'failed' })
   ledger.release(cancelled, 'cancelled')
+  assert.deepEqual(ledger.snapshot().spent, usage())
+  assert.deepEqual(ledger.snapshot().held, usage())
+})
+
+test('child slot reservations consume concurrency capacity and release without charge', () => {
+  const childLimits = { ...limits, childSlots: 1 }
+  const ledger = new ResourceLedger({ limits: childLimits })
+  const slot = request('child-slot', 'child.slot', { upperBound: usage({ childSlots: 1 }) })
+  assert.equal(ledger.reserve(slot).accepted, true)
+  assert.equal(ledger.snapshot().held.childSlots, 1)
+  const blocked = ledger.reserve(request('second-child-slot', 'child.slot', { upperBound: usage({ childSlots: 1 }) }))
+  assert.equal(blocked.accepted, false)
+  assert.equal(ledger.release(slot, 'child-finished').record.state, 'released')
   assert.deepEqual(ledger.snapshot().spent, usage())
   assert.deepEqual(ledger.snapshot().held, usage())
 })
@@ -217,7 +230,7 @@ test('deterministic random operations preserve hard limits and aggregate totals'
     } else {
       const operation = activeValues[Math.floor(next() * activeValues.length)]!
       if (next() < 0.5) {
-        randomLedger.release(operation.operationId, 'cancelled')
+        randomLedger.release(operation, 'cancelled')
       } else {
         randomLedger.settle(operation, {
           outcome: next() < 0.2 ? 'unknown' : 'failed',
@@ -225,7 +238,7 @@ test('deterministic random operations preserve hard limits and aggregate totals'
       }
       active.delete(operation.operationId)
     }
-    assertWithinLimits(randomLedger)
+    assertWithinLimits(randomLedger, { tokens: 120, requests: 40, derivations: 12, childSlots: 8, externalCost: 60 })
     const tree = randomLedger.totalsAt({ treeId: 'tree-1' })
     const runs = ['run-0', 'run-1', 'run-2'].map((runId) => randomLedger.totalsAt({ treeId: 'tree-1', runId }))
     assert.deepEqual(tree.spent, runs.reduce((total, current) => addUsage(total, current.spent), usage()))
