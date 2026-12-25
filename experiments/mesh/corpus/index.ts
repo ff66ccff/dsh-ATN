@@ -35,7 +35,7 @@ function evidence(fixture: Fixture) {
 
 // Host only. Pass the participant the brief and successful read/update results.
 // Never accept a participant-supplied transcript, clock, digest or receipt.
-export function start(input: Fixture, registeredSha256: string) {
+export function start(input: Fixture, registeredSha256: string, admitRead?: (bytes: number) => boolean) {
   const fixture = structuredClone(input)
   if (register(fixture).sha256 !== registeredSha256) throw new Error('Fixture SHA-256 mismatch')
 
@@ -54,6 +54,8 @@ export function start(input: Fixture, registeredSha256: string) {
     if (!available.some(ref => isDeepStrictEqual(ref, request))) return null
     const material = fixture.materials.find(m => isDeepStrictEqual(m.ref, request))
     if (!material) return null
+    // Charge only accessible bodies, before unlocking links or recording evidence.
+    if (admitRead && !admitRead(Buffer.byteLength(JSON.stringify(material.body)))) return null
     if (!hasRead(material.ref)) {
       delivered.push(material.ref)
       if ('next' in material.body && material.body.next) available.push(material.body.next)
