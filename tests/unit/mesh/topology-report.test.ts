@@ -4,7 +4,9 @@ import test from 'node:test'
 import { generate } from '../../../experiments/mesh/corpus/index.ts'
 import { blackboard, direct, simulate, star, type Scenario } from '../../../experiments/mesh/topology/simulator.ts'
 
-const cli = (...args: string[]) => execFileSync(process.execPath, ['tests/unit/mesh/topology-preview.ts', ...args], { encoding: 'utf8' })
+const cli = (...args: string[]) => execFileSync(process.execPath, ['experiments/mesh/topology/run.ts', ...args], {
+  encoding: 'utf8', stdio: 'pipe',
+})
 
 test('JSON compares the same synthetic workloads, preserves unsuccessful outcomes and replays byte for byte', () => {
   const json = cli()
@@ -56,10 +58,10 @@ test('trace distinguishes duplicate deliveries from relays and associates retrie
     changes: [{ at: 1, node: 'B', kind: 'fail' }, { at: 2, node: 'B', kind: 'reconnect' }],
   }
   const x = simulate(s, direct)
-  assert.deepEqual(x.attempts.map(a => Reflect.get(a, 'requestId')), ['first', 'second', 'first', 'third'])
-  assert.equal(Reflect.get(x, 'repeatMessages'), 1)
-  assert.equal(Reflect.get(simulate(s, star), 'repeatMessages'), 3)
-  assert.equal(Reflect.get(simulate(s, blackboard), 'repeatMessages'), 0)
+  assert.deepEqual(x.attempts.map(a => a.requestId), ['first', 'second', 'first', 'third'])
+  assert.equal(x.repeatMessages, 1)
+  assert.equal(simulate(s, star).repeatMessages, 3)
+  assert.equal(simulate(s, blackboard).repeatMessages, 0)
 })
 
 test('short-circuit OR can require fewer reads than a vector of the same width', () => {

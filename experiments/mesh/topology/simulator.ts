@@ -29,6 +29,7 @@ export type Outcome = {
   latency: number | null
 }
 export type Attempt = {
+  requestId: string | null
   kind: 'send' | 'publish' | 'read'
   at: number
   end: number
@@ -179,7 +180,8 @@ export function simulate(s: Scenario, strategy: Strategy) {
         const { kind, fact, from, to } = step
         if (flight.has(step) || offline.has(s.root) || offline.has(from) || offline.has(to)) continue
         const end = checkTime(now + ticks[kind])
-        const a: Attempt = { kind, fact, from, to, at: now, end, result: 'ok' }
+        const requestId = kind === 'publish' ? null : request.id
+        const a: Attempt = { requestId, kind, fact, from, to, at: now, end, result: 'ok' }
         attempts.push(a)
         flight.set(step, a)
         continue
@@ -188,31 +190,35 @@ export function simulate(s: Scenario, strategy: Strategy) {
     }
   }
 
-  let messages = 0, retellings = 0, writes = 0, reads = 0, readBytes = 0, repeatReadBytes = 0, losses = 0
-  const seen = new Map<string, Set<string>>()
+  let messages = 0, retellings = 0, repeatMessages = 0, losses = 0
+  let writes = 0, reads = 0, readBytes = 0, repeatReadBytes = 0
+  const delivered = new Set<string>(), opened = new Set<string>()
   const encoder = new TextEncoder()
   for (const a of attempts) {
     if (a.result === 'lost') losses++
     const fact = facts.get(a.fact)!
+    const key = JSON.stringify([a.to, a.fact])
     if (a.kind === 'send') {
       messages++
       if (a.from !== fact.source) retellings++
+      if (a.result === 'ok') {
+        if (delivered.has(key)) repeatMessages++
+        delivered.add(key)
+      }
     } else if (a.kind === 'publish') {
       writes++
     } else if (a.result === 'ok') {
       reads++
       const bytes = encoder.encode(fact.content).byteLength
       readBytes += bytes
-      if (!seen.has(a.to)) seen.set(a.to, new Set())
-      const previous = seen.get(a.to)!
-      if (previous.has(a.fact)) repeatReadBytes += bytes
-      previous.add(a.fact)
+      if (opened.has(key)) repeatReadBytes += bytes
+      opened.add(key)
     }
   }
   let maxLatency: number | null = null
   for (const o of outcomes) if (o.latency !== null) maxLatency = Math.max(maxLatency ?? 0, o.latency)
   return {
-    strategy: strategy.name, outcomes, attempts, messages, retellings, writes, reads, readBytes,
+    strategy: strategy.name, outcomes, attempts, messages, retellings, repeatMessages, writes, reads, readBytes,
     repeatReadBytes, duplicates: s.requests.length - requests.length, losses, maxLatency,
   }
 }
