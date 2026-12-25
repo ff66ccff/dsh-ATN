@@ -3,7 +3,7 @@ import test, { type TestContext } from 'node:test'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
-import type { SubagentActivation, SubagentRunEndInfo, SubagentRunInfo } from '@deepseek-ai/dsh-subagent'
+import { SubagentError, type SubagentActivation, type SubagentRunEndInfo, type SubagentRunInfo } from '@deepseek-ai/dsh-subagent'
 import * as Spawn from '@deepseek-ai/dsh-subagent-spawn-in-process'
 import { MeshRuntime, type MeshNative } from '../../../src/mesh/runtime.ts'
 import { host, Script } from './kernel.ts'
@@ -28,6 +28,8 @@ async function tree(t: TestContext, loseSecondReceipt = false) {
     root, runId: 't3', maxActiveChildren: 2, maxStarts: 3, stopSignal: stop.signal,
     rootOf: (caller: Agent) => ctx.subagents.rootOf(caller),
     capacityOf: (caller: Agent) => ctx.subagents.capacityOf(caller),
+    isStartRefusal: (error: unknown) => error instanceof SubagentError &&
+      (error.code === 'DEPTH_EXCEEDED' || error.code === 'ACTIVATION_LIMIT_REACHED'),
     drain: (owner: Agent) => {
       owner.cancel({ kind: 'user' }, { keepInbox: true })
       drain = ctx.subagents.drainDescendants([owner])
@@ -194,14 +196,20 @@ for (const path of ['caller abort', 'native depth refusal'] as const) {
     const k = await tree(t)
     const before = { ...k.effects(), events: k.events() }
     const controller = new AbortController()
+    const maxDepth = path === 'caller abort' ? 2 : 1
     const attempt = k.mesh.invite(k.peer, [{ type: 'text', text: 'Check.' }],
-      path === 'caller abort' ? 2 : 1, controller.signal, 'request-2/0')
+      maxDepth, controller.signal, 'request-2/0')
     if (path === 'caller abort') controller.abort()
     await assert.rejects(attempt, path === 'caller abort' ? { name: 'AbortError' } : { code: 'DEPTH_EXCEEDED' })
+    const [collision] = await Promise.allSettled([
+      k.mesh.invite(k.peer, [{ type: 'text', text: 'Changed after refusal.' }],
+        maxDepth, new AbortController().signal, 'request-2/0'),
+    ])
     const after = { ...k.effects(), events: k.events() }
     const [next] = await Promise.allSettled([k.invite(k.peer, 'request-3/0', 'Retry with permission.')])
     await k.settle()
-    // Only the depth refusal entered DSH. Neither attempt reached a child or changed the event log.
+    assert.equal(collision.status, 'rejected')
+    // Only the original depth refusal entered DSH. A changed payload must never reach it.
     assert.deepEqual(after, { ...before, calls: before.calls + Number(path === 'native depth refusal') })
     assert.equal(next.status, 'fulfilled')
     await k.invite(k.root, 'request-4/0', 'Last start.')
