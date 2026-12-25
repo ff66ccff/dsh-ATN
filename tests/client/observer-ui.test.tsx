@@ -304,6 +304,40 @@ test('SIDEBAR-PRESENT: registers ATN, CCE, and VAF tabs and releases all on plug
   assert.equal(disposed, 3)
 })
 
+test('SIDEBAR-MESH: only Mesh sessions need the optional tab and a late session can activate it', async () => {
+  const ctx = new Context()
+  const tabs = new Map<string, TabDescriptor>()
+  const id = 'dsh-atn:mesh'
+  ctx.provide('slots', { inject: () => () => {}, register: () => () => {} })
+  ctx.provide('locale', { register: () => () => {}, bind: () => (key: keyof typeof zh) => zh[key] })
+  ctx.provide('sessions', { list: { getSnapshot: () => sessions, subscribe: subscribeSessions } })
+  ctx.provide('connection', { rpc: { call: () => assert.fail('no raw Mesh reads') } })
+  ctx.provide('betterSidebar', { registerTab: (descriptor: TabDescriptor) => {
+    assert.ok(!tabs.has(descriptor.id))
+    tabs.set(descriptor.id, descriptor)
+    return () => { tabs.delete(descriptor.id) }
+  } })
+  try {
+    setPreset('ordinary', 'atn')
+    await ctx.plugin(ClientPlugin)
+    assert.equal(tabs.has(id), false)
+    setPreset('first', 'autonomous-mesh')
+    const tab = tabs.get(id)!
+    assert.ok(tab)
+    assert.equal(tab.available!(ctx, { sessionId: 'ordinary' }, {}), false)
+    assert.equal(tab.available!(ctx, { sessionId: 'first' }, {}), true)
+    setPreset('second', 'autonomous-mesh')
+    setPreset('first', 'atn')
+    assert.equal(tabs.get(id), tab)
+    setPreset('second', 'atn')
+    assert.equal(tabs.has(id), false)
+    setPreset('first', 'autonomous-mesh')
+    assert.ok(tabs.has(id))
+  } finally { await ctx.fiber.dispose() }
+  assert.equal(tabs.size, 0)
+  assert.equal(sessionListeners.size, 0)
+})
+
 test('SIDEBAR-PENDING: a required missing module blocks its apply, but late optional child registration does not block the header', async () => {
   const ctx = new Context()
   let applied = false
