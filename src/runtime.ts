@@ -66,6 +66,8 @@ import { appendSubstrate, searchSubstrate, visitSubstrate, recordSubstrateRead, 
   evidenceChain, type PublishInput, type SubstrateMessageView } from './substrate.ts'
 import { weightAt } from './substrate-ranking.ts'
 import { substrateReadView, type SubstrateReadPolicy } from './substrate-read-policy.ts'
+import { installMeshCustodyMiddleware } from './mesh/custody/plugin.ts'
+import type { CustodyPolicy } from './mesh/custody/guard.ts'
 
 function currentModelRoute(agent: Agent): NodeRecord['modelRoute'] {
   const selection = agent.model.current()
@@ -432,6 +434,7 @@ export class AtnRuntime extends Service<Config> {
   private readonly mutationTails = new Map<string, Promise<unknown>>()
   private readonly sendPolicies = new Map<string, NetworkSendPolicy>()
   private readonly outboundPolicies = new Map<string, NetworkOutboundPolicy>()
+  private readonly meshCustodyPolicies = new Map<string, CustodyPolicy>()
   private readonly substrateReadPolicies = new Map<string, SubstrateReadPolicy>()
   /** Handle-release bookkeeping shared by retirement, completion and stop. */
   private readonly releaser: HandleReleaser
@@ -470,6 +473,11 @@ export class AtnRuntime extends Service<Config> {
     }
 
     ctx.on('agent/pre-step', async (payload, next) => this.preStep(payload, next))
+    installMeshCustodyMiddleware(ctx, sessionId => {
+      if (!this.meshCustodyPolicies.size) return undefined
+      const networkId = this.networkOfSession.get(sessionId)
+      return networkId === undefined ? this.lookupMeshCustody(sessionId) : this.meshCustodyPolicies.get(networkId)
+    })
     ctx.on('agent/status', ({ agent, status }) => {
       if (status === 'idle') this.acceptedInputs.delete(agent)
       else {
@@ -502,6 +510,33 @@ export class AtnRuntime extends Service<Config> {
     if (this.outboundPolicies.has(networkId)) throw new Error('Network outbound policy already installed')
     this.outboundPolicies.set(networkId, policy)
     return () => { if (this.outboundPolicies.get(networkId) === policy) this.outboundPolicies.delete(networkId) }
+  }
+
+  /** Host-only, per-network registration. Each installation has its own lifetime. */
+  installMeshCustody(networkId: string, policy: CustodyPolicy): () => void {
+    if (this.meshCustodyPolicies.has(networkId)) throw new Error('Mesh custody policy already installed')
+    const binding: CustodyPolicy = {
+      maxBytes: policy.maxBytes,
+      current: channel => !this.closing && !this.stopped.has(networkId)
+        && this.meshCustodyPolicies.get(networkId) === binding && policy.current(channel),
+      owns: (claim, channel) => policy.owns(claim, channel),
+    }
+    this.meshCustodyPolicies.set(networkId, binding)
+    return () => { if (this.meshCustodyPolicies.get(networkId) === binding) this.meshCustodyPolicies.delete(networkId) }
+  }
+
+  // Recovery may not have indexed the session yet. Only consult networks
+  // that opted in, leaving unrelated presets and their indexes untouched.
+  private async lookupMeshCustody(sessionId: string): Promise<CustodyPolicy | undefined> {
+    const store = await this.openStore()
+    for (const [id, policy] of this.meshCustodyPolicies) {
+      const record = await store.load(id)
+      if (record && findBySession(record, sessionId)) {
+        this.syncIndex(record)
+        return policy
+      }
+    }
+    return undefined
   }
 
   private knowledgePolicy(record: NetworkRecord): NetworkOutboundPolicy | undefined {
@@ -2652,6 +2687,7 @@ export class AtnRuntime extends Service<Config> {
 
   private async disposeRuntime(): Promise<void> {
     this.closing = true
+    this.meshCustodyPolicies.clear()
     if (this.timer !== null) { clearInterval(this.timer); this.timer = null }
     const deadline = Date.now() + this.cleanupTimeoutMs
     const active = [...this.activations.values()]
