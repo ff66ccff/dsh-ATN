@@ -1,0 +1,220 @@
+import assert from 'node:assert/strict'
+import { test, type TestContext } from 'node:test'
+import { Context } from '@deepseek-ai/cordis'
+import type { TabDescriptor } from 'dsh-better-sidebar'
+import { JSDOM } from 'jsdom'
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
+import { loadSidebar, type Registry } from './registry.ts'
+
+const id = 'dsh-atn:mesh'
+const client = await import(new URL('./mesh-client.mjs', import.meta.url).href)
+const sidebarDir = process.env.SIDEBAR_PACKAGE_DIR
+const native = { skip: sidebarDir ? false : 'set SIDEBAR_PACKAGE_DIR to the 0.36.0 checkout' }
+const response = (material: string) => ({
+  contacts: [{ from: 'Bravo', to: 'Alpha', acceptedAt: new Date(2026, 0, 2, 11, 23).getTime() }],
+  reads: [{ by: 'Reader', material, version: 'rev-42' }],
+})
+type View = ReturnType<typeof response> | null
+type Notice = 'revoked' | 'disconnected' | 'reconnected'
+
+function offlineRegistry(): Registry {
+  const tabs = new Map<string, TabDescriptor>()
+  return {
+    registerTab(tab) { tabs.set(tab.id, tab); return () => { tabs.delete(tab.id) } },
+    getTab: key => tabs.get(key),
+  }
+}
+
+async function mount(t: TestContext, sidebar: Registry | null = offlineRegistry(), store = {}, bound = true) {
+  const dom = new JSDOM('<main></main>', { url: 'http://localhost/' })
+  Object.assign(globalThis, { window: dom.window, document: dom.window.document, IS_REACT_ACT_ENVIRONMENT: true })
+  const main = document.querySelector('main')!
+  const root = createRoot(main)
+  const ctx = new Context()
+  const requests: { target: { sessionId: string }; resolve: (view: View) => void }[] = []
+  const listeners = new Set<(notice: Notice) => void>()
+  const otherCalls: unknown[][] = []
+  t.after(async () => {
+    await act(async () => root.unmount())
+    await ctx.fiber.dispose()
+    dom.window.close()
+    assert.equal(listeners.size, 0, 'unmount must release the observer subscription')
+    assert.deepEqual(otherCalls, [], 'the tab must never send commands or fall back to raw RPC')
+  })
+
+  // The existing client also installs unrelated header actions.
+  ctx.provide('slots', { inject: () => () => {}, register: () => () => {} })
+  ctx.provide('locale', { register: () => () => {}, bind: () => (key: string) => key })
+  ctx.provide('connection', { rpc: { call: (...args: unknown[]) => { otherCalls.push(args) } } })
+  const summary = { projectionValues: { agentPreset: 'autonomous-mesh' } }
+  const list = {
+    byId: { A: summary, B: summary },
+    projectionsBySession: { A: { state: 'ready', values: {
+      agentTeam: { enabled: false, tasks: [{ body: 'CHAT_CANARY' }] },
+      subagentCatalog: [{ id: 'PRIVATE_MEMBER', label: 'PRIVATE_MEMBER' }],
+      meshObserver: { ...response('PROJECTION_CANARY'), restrictedCount: 98765 },
+    } } },
+  }
+  ctx.provide('sessions', { list: { getSnapshot: () => list, subscribe: () => () => {} } })
+  if (sidebar) ctx.provide('betterSidebar', sidebar)
+  if (bound) ctx.provide('meshObserver', {
+    subscribe(listener: (notice: Notice) => void) {
+      listeners.add(listener)
+      return () => { listeners.delete(listener) }
+    },
+    snapshot: (target: { sessionId: string }) => new Promise<View>(resolve => requests.push({ target, resolve })),
+  })
+
+  const install = () => ctx.plugin(client)
+  const fiber = await install()
+  const tab = () => sidebar?.getTab(id)
+  return {
+    tab, fiber, install, main, requests,
+    async notify(notice: Notice) {
+      assert.equal(listeners.size, 1, 'visible tab must subscribe to observer invalidations')
+      await act(async () => { for (const listener of [...listeners]) listener(notice) })
+    },
+    async show(sessionId: string, visible = true) {
+      const Component = tab()?.component
+      const page = { id: 'page-1', type: id, title: '协作' }
+      await act(async () => root.render(Component
+        ? <Component ctx={ctx} store={store} scope={{ sessionId }} tab={page} visible={visible} />
+        : null))
+    },
+    async reply(index: number, view: View) {
+      assert.ok(requests[index], `expected snapshot request #${index + 1}`)
+      await act(async () => requests[index].resolve(view))
+    },
+  }
+}
+
+test('T5 Sidebar 0.36 registry rejects duplicate IDs and permits remount after disposal', native, async () => {
+  const { service } = await loadSidebar(sidebarDir!)
+  const original = { id, title: 'Existing tab', component: () => null }
+  const dispose = service.registerTab(original)
+  assert.throws(() => service.registerTab({ ...original, title: 'Replacement' }), /already registered/)
+  assert.equal(service.getTab(id), original)
+  dispose()
+  assert.equal(service.getTab(id), undefined)
+  const remove = service.registerTab(original)
+  assert.equal(service.getTab(id), original)
+  remove()
+})
+
+test('T5 Sidebar 0.36 registers a single 协作 tab, renders it, unloads and remounts', native, async t => {
+  const { service, store } = await loadSidebar(sidebarDir!)
+  const h = await mount(t, service, store)
+  const tab = h.tab()
+  assert.ok(tab, '0.36 registry must contain dsh-atn:mesh')
+  assert.equal(typeof tab.title === 'function' ? tab.title() : tab.title, '协作')
+  assert.equal(tab.single, true)
+  assert.notEqual('bottomOnly' in tab && tab.bottomOnly, true)
+  assert.notEqual('hidden' in tab && tab.hidden, true)
+  assert.throws(() => service.registerTab({ ...tab }), /already registered/)
+  assert.equal(h.tab(), tab)
+  assert.equal(h.requests.length, 0)
+  await h.show('A')
+  await h.reply(0, response('native-material'))
+  assert.match(h.main.textContent!, /native-material/)
+  await h.show('A', false)
+  await h.fiber.dispose()
+  assert.equal(h.tab(), undefined)
+  await h.install()
+  assert.ok(h.tab(), 'remount must restore the tab')
+})
+
+test('T5 missing Sidebar does not prevent client startup or trigger reads', async t => {
+  const h = await mount(t, null)
+  assert.deepEqual(h.requests, [])
+  await h.fiber.dispose()
+})
+
+test('T5 without a bound observer the tab stays closed despite native projection data', async t => {
+  const h = await mount(t, offlineRegistry(), {}, false)
+  assert.equal(h.tab(), undefined)
+})
+
+test('T5 visible 协作 shows only authorized acceptance and read facts, with no write controls', async t => {
+  const h = await mount(t)
+  await h.show('A')
+  assert.match(h.main.textContent!, /加载|读取中/)
+  assert.deepEqual(h.requests.map(r => r.target), [{ sessionId: 'A' }])
+  await h.reply(0, response('公开材料'))
+  for (const fact of ['Bravo', 'Alpha', '11:23', '受理', 'Reader', '查阅', '公开材料', 'rev-42'])
+    assert.ok(h.main.textContent!.includes(fact), `missing visible fact: ${fact}`)
+  assert.doesNotMatch(h.main.innerHTML, /CHAT_CANARY|PRIVATE_MEMBER|PROJECTION_CANARY|98765|已采纳/)
+  assert.equal(h.main.querySelector('form,input,textarea,select,[contenteditable=true]'), null)
+  for (const button of h.main.querySelectorAll('button')) assert.match(button.textContent!, /刷新/)
+})
+
+test('T5 hidden tab clears rows, pauses reads and discards a late snapshot on reopen', async t => {
+  const h = await mount(t)
+  await h.show('A', false)
+  assert.equal(h.requests.length, 0)
+  await h.show('A')
+  await h.reply(0, response('before-hide'))
+  assert.match(h.main.textContent!, /before-hide/)
+  await h.show('A', false)
+  assert.doesNotMatch(h.main.innerHTML, /before-hide|Bravo|Reader/)
+  await h.show('A')
+  await h.show('A', false)
+  await h.show('A')
+  assert.equal(h.requests.length, 3)
+  await h.reply(1, response('hidden-late'))
+  assert.doesNotMatch(h.main.innerHTML, /before-hide|hidden-late|Bravo|Reader/)
+  await h.reply(2, response('reopened'))
+  assert.match(h.main.textContent!, /reopened/)
+})
+
+test('T5 A → B → A clears B immediately and ignores the first A response arriving last', async t => {
+  const h = await mount(t)
+  await h.show('A')
+  await h.show('B')
+  await h.reply(1, response('session-B'))
+  assert.match(h.main.textContent!, /session-B/)
+  await h.show('A')
+  assert.doesNotMatch(h.main.innerHTML, /session-B|Bravo|Reader/)
+  assert.deepEqual(h.requests.map(r => r.target), [{ sessionId: 'A' }, { sessionId: 'B' }, { sessionId: 'A' }])
+  await h.reply(2, response('current-A'))
+  await h.reply(0, response('obsolete-A'))
+  assert.match(h.main.textContent!, /current-A/)
+  assert.doesNotMatch(h.main.innerHTML, /obsolete-A|session-B/)
+})
+
+test('T5 revoked snapshot clears both lists and a late success cannot restore them', async t => {
+  const h = await mount(t)
+  await h.show('A')
+  await h.show('A', false)
+  await h.show('A')
+  await h.reply(1, response('formerly-visible'))
+  assert.match(h.main.textContent!, /formerly-visible/)
+  const refresh = [...h.main.querySelectorAll('button')].find(button => button.textContent?.includes('刷新'))
+  assert.ok(refresh, 'expected a read-only refresh action')
+  await act(async () => refresh.click())
+  await h.reply(2, null)
+  const denied = h.main.innerHTML
+  assert.doesNotMatch(denied, /formerly-visible|Bravo|Alpha|Reader|rev-42|98765|CANARY|PRIVATE_MEMBER/)
+  await h.reply(0, response('revoked-late'))
+  assert.equal(h.main.innerHTML, denied)
+})
+
+for (const notice of ['revoked', 'disconnected'] as const) {
+  test(`T5 ${notice} clears rows without refresh and invalidates in-flight reads`, async t => {
+    const h = await mount(t)
+    await h.show('A')
+    await h.reply(0, response('previous-grant'))
+    assert.match(h.main.textContent!, /previous-grant/)
+    await h.notify(notice)
+    const privateRows = /previous-grant|late-grant|Bravo|Alpha|Reader|rev-42|98765|CANARY|PRIVATE_MEMBER/
+    assert.doesNotMatch(h.main.innerHTML, privateRows)
+    assert.equal(h.requests.length, 1, 'no read while the binding is invalid')
+
+    await h.notify('reconnected')
+    assert.doesNotMatch(h.main.innerHTML, privateRows)
+    assert.deepEqual(h.requests.map(r => r.target), [{ sessionId: 'A' }, { sessionId: 'A' }])
+    await h.notify(notice)
+    await h.reply(1, response('late-grant'))
+    assert.doesNotMatch(h.main.innerHTML, privateRows)
+  })
+}

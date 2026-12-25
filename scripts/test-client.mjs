@@ -1,5 +1,6 @@
 /** Bundle focused UI interaction tests with shared primitives isolated as fixtures. */
 import { build } from 'esbuild'
+import { existsSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
 import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
@@ -9,6 +10,7 @@ const root = fileURLToPath(new URL('../', import.meta.url))
 const outputDir = fileURLToPath(new URL('../.artifacts/tests-client/', import.meta.url))
 const entries = {
   'mesh-sidebar.test': 'tests/client/mesh-sidebar.test.tsx',
+  'mesh-sidebar-t5.test': 'tests/client/mesh/sidebar.test.tsx',
   'observer-ui.test': 'tests/client/observer-ui.test.tsx',
   'vaf-transport.test': 'tests/client/vaf/transport.test.ts',
   'vaf-permission.test': 'tests/client/vaf/permission.test.ts',
@@ -23,7 +25,11 @@ const entries = {
 await mkdir(new URL('../.artifacts/tests-client/', import.meta.url), { recursive: true })
 await build({
   absWorkingDir: root,
-  entryPoints: entries,
+  // Exercise the current client until the isolated experiment has its own entry.
+  entryPoints: {
+    ...entries,
+    'mesh-client': existsSync(resolve(root, 'src/client/mesh/index.tsx')) ? 'src/client/mesh/index.tsx' : 'src/client/index.tsx',
+  },
   outdir: outputDir,
   outExtension: { '.js': '.mjs' },
   bundle: true,
