@@ -162,3 +162,65 @@ test('malformed clocks, references, routes and ambiguous facts cannot produce a 
   assert.throws(() => run(direct, { requests: [{ ...r, to: 'unknown' }] }))
   assert.throws(() => run({ name: 'loop', via: () => ['R', 'A'] }))
 })
+
+test('losing an in-flight transfer is still counted if the request is subsequently denied', () => {
+  for (const strategy of [direct, blackboard]) {
+    const x = run(strategy, {
+      ticks: { send: 4, read: 3 },
+      changes: [
+        { at: 2, node: 'B', kind: 'fail' },
+        { at: 3, node: 'B', kind: 'revoke', fact: fact.id },
+        { at: 5, node: 'B', kind: 'reconnect' },
+      ],
+    })
+    assert.deepEqual(x.outcomes, [{ id: 'r', status: 'denied', latency: null }])
+    assert.equal(x.losses, 1)
+    assert.equal(x.attempts.at(-1)?.result, 'lost')
+    assert.equal(x.readBytes, 0)
+  }
+})
+
+test('zero hops require no messages, but a request cannot complete on an offline node', () => {
+  for (const node of ['A', 'R']) {
+    const x = run(direct, {
+      requests: [{ ...r, to: 'A' }],
+      changes: [{ at: 0, node, kind: 'fail' }, { at: 5, node, kind: 'reconnect' }],
+    })
+    assert.equal(x.messages, 0)
+    assert.equal(x.maxLatency, 5)
+  }
+})
+
+test('malformed runtime grants, events and payloads cannot silently grant access or zero the cost', () => {
+  for (const patch of [
+    { facts: [{ ...fact, allowed: null }] }, { facts: [{ ...fact, allowed: 'AB' }] },
+    { facts: [{ ...fact, content: undefined }] }, { changes: [{ at: 0, node: 'B', kind: 'revkoe' }] },
+    { requests: [{ ...r, verify: 'false' }] }, { links: null },
+  ]) {
+    assert.throws(() => run(blackboard, patch as unknown as Partial<Scenario>))
+  }
+})
+
+test('every proper subset of k reads leaves two worlds indistinguishable even with repeated reads', () => {
+  for (let k = 1; k <= 6; k++) {
+    const all = (1 << k) - 1
+    for (let subset = 0; subset < all; subset++) {
+      const missing = Math.floor(Math.log2(all ^ subset))
+      const observe = (world: number) => {
+        const facts = Array.from({ length: k }, (_, i) => ({
+          id: String(i), source: 'A', content: String((world >> i) & 1),
+        }))
+        const requests = facts.filter((_, i) => subset & (1 << i)).flatMap(f =>
+          [0, 1].map(copy => ({ ...r, id: f.id + '-' + copy, fact: f.id })))
+        const x = run(blackboard, { facts, requests })
+        const values = x.attempts.filter(a => a.kind === 'read' && a.result === 'ok')
+          .map(a => facts[Number(a.fact)].content)
+        return { trace: x, values, target: facts.map(f => f.content) }
+      }
+      const left = observe(0), right = observe(1 << missing)
+      assert.notDeepEqual(left.target, right.target)
+      assert.deepEqual(left.trace, right.trace)
+      assert.deepEqual(left.values, right.values)
+    }
+  }
+})
