@@ -4,21 +4,21 @@
     "dsh": "e018ed8b99eca2bef24dcd5299146e4e9ab002c4",
     "sidebar": "3116c5f34f2a6d439efc7deca474c8474c7b0f9a"
   },
-  "sourceDigest": "f573119363ce04f0c9a2e2492cd5a8f9597710094bf7d536ea4b0d0cf7a15a12",
+  "sourceDigest": "6328354daf726f94be25902bdb8db5abad9dd83b9fa36131ae826ad6d0426548",
   "channels": [
     {
-      "id": "llm.stream",
-      "direction": "适配器 → 其他 llm/stream 监听器",
-      "data": "原始增量、推理、参数、终止块与块数",
-      "sites": ["dsh:packages/llm/llm/src/index.ts:1194#llm/stream"],
-      "phase": "stream",
-      "timing": "默认 waterfall 在整包裁决前可向内层监听器逐块交付。",
-      "risk": { "body": "possible", "metadata": "possible", "count": "possible" },
-      "control": { "plugin": "partial", "disable": false, "atomic": true },
-      "limit": "外层缓冲只保护其下游，宿主须在普通监听器前隔离原始流。",
-      "negative": "T1 buffer-first 调换注册顺序，旁路观察者收到含拆分声明和参数的 9 块。",
-      "status": "proven",
-      "evidence": "t1-admission.md:55"
+      "id": "api.status",
+      "direction": "驱动状态 → agent/status 与远程会话监听器",
+      "data": "运行位、会话 ID、切换次数和持续时间",
+      "sites": ["dsh:packages/api/session-controller/src/index.ts:174#api-session/status", "dsh:packages/core/agent-loop/src/agent.ts:251#setPhase", "dsh:packages/core/agent-loop/src/agent.ts:164#agent/status", "dsh:packages/core/agent-loop/src/agent.ts:258#kick", "dsh:packages/core/agent-loop/src/agent.ts:285#setPhase", "dsh:packages/api/remotes/src/remote-events.ts:35#api-session/status"],
+      "phase": "before",
+      "timing": "从空闲唤醒先标 running 再 kick，早于 turn/start，收尾还会切回 idle。",
+      "risk": { "body": "none", "metadata": "possible", "count": "possible" },
+      "control": { "plugin": "no", "disable": true, "atomic": true },
+      "limit": "可移除远程转发，进程内状态仍须在唤醒前隔离，或明确授权其可见粒度。",
+      "negative": "比较未读拒绝与无唤醒时监听到的 running、idle 序列和延时。",
+      "status": "static",
+      "evidence": null
     },
     {
       "id": "turn.start",
@@ -49,6 +49,20 @@
       "evidence": "t1-admission.md:38"
     },
     {
+      "id": "agent.pre-step",
+      "direction": "已认领消息 → agent/pre-step 监听器",
+      "data": "输入正文、位置、模型选择与条数",
+      "sites": ["dsh:packages/core/agent-loop/src/agent.ts:304#agent/pre-step", "dsh:packages/core/agent-loop/src/agent.ts:295#claim"],
+      "phase": "before",
+      "timing": "已领取输入、已组装提示，尚未写 step/start，更早于模型返回。",
+      "risk": { "body": "possible", "metadata": "possible", "count": "possible" },
+      "control": { "plugin": "partial", "disable": false, "atomic": true },
+      "limit": "可拒绝本步，无法阻止更早的认领或已执行的观察者。",
+      "negative": "只在输入附合成标记，后注册钩子 reject，比较先执行的监听器与队列。",
+      "status": "static",
+      "evidence": null
+    },
+    {
       "id": "step.start",
       "direction": "循环 → Session 与步计数",
       "data": "轮号、步号与额度变化",
@@ -61,6 +75,20 @@
       "negative": "T1 组合未读仍出现 21 号步骤并多计 1 步。",
       "status": "proven",
       "evidence": "t1-admission.md:38"
+    },
+    {
+      "id": "agent.request",
+      "direction": "请求准备 → agent/request 监听器",
+      "data": "轮步、已选模型及可调整的配置",
+      "sites": ["dsh:packages/core/agent-loop/src/agent.ts:635#agent/request", "dsh:packages/core/agent-loop/src/agent.ts:633#seedConfig", "dsh:packages/core/agent-loop/src/agent.ts:648#prepareCall"],
+      "phase": "before",
+      "timing": "已记步，prepareCall 之前经 waterfall 提议配置，不具有完整最终消息。",
+      "risk": { "body": "none", "metadata": "possible", "count": "possible" },
+      "control": { "plugin": "partial", "disable": false, "atomic": true },
+      "limit": "此钩子只能调配置，不能覆盖后续历史组装与网络扩展。",
+      "negative": "只改变受限路由或额度，比较监听器读到的控制项与校验失败文案。",
+      "status": "static",
+      "evidence": null
     },
     {
       "id": "request.messages",
@@ -117,6 +145,20 @@
       "negative": "T2 已读后撤权，A 的下一次合成模型请求仍包含旧材料。未触达外部 HTTP。",
       "status": "proven",
       "evidence": "t2-report.md:89"
+    },
+    {
+      "id": "llm.stream",
+      "direction": "适配器 → 其他 llm/stream 监听器",
+      "data": "原始增量、推理、参数、终止块与块数",
+      "sites": ["dsh:packages/llm/llm/src/index.ts:1194#llm/stream"],
+      "phase": "stream",
+      "timing": "默认 waterfall 在整包裁决前可向内层监听器逐块交付。",
+      "risk": { "body": "possible", "metadata": "possible", "count": "possible" },
+      "control": { "plugin": "partial", "disable": false, "atomic": true },
+      "limit": "外层缓冲只保护其下游，宿主须在普通监听器前隔离原始流。",
+      "negative": "T1 buffer-first 调换注册顺序，旁路观察者收到含拆分声明和参数的 9 块。",
+      "status": "proven",
+      "evidence": "t1-admission.md:55"
     },
     {
       "id": "assistant.stream",
@@ -231,10 +273,24 @@
       "evidence": "t1-admission.md:39"
     },
     {
+      "id": "tool.pre",
+      "direction": "工具管线 → tools/pre-execute 监听器",
+      "data": "调用参数、标识、原生执行上下文与顺序",
+      "sites": ["dsh:packages/core/tools/src/pipeline.ts:315#tools/pre-execute", "dsh:packages/core/tools/src/pipeline.ts:328#checkGuards"],
+      "phase": "dispatch",
+      "timing": "有效调用在日志开始后、审批和 guard 前交给预执行监听器。",
+      "risk": { "body": "possible", "metadata": "possible", "count": "possible" },
+      "control": { "plugin": "partial", "disable": false, "atomic": true },
+      "limit": "上游须先审核完整批次，后续 guard 拒绝不能收回参数。",
+      "negative": "让 guard 拒绝含标记的参数，检查预执行钩子是否已观察到。",
+      "status": "static",
+      "evidence": null
+    },
+    {
       "id": "tool.approval",
       "direction": "工具流水线 → 审批服务",
       "data": "调用 ID、名称、理由、显示文案和审批次数",
-      "sites": ["dsh:packages/core/tools/src/pipeline.ts:573#request", "dsh:packages/core/tools/src/pipeline.ts:319#serviceAsk", "dsh:packages/core/tools/src/pipeline.ts:328#checkGuards"],
+      "sites": ["dsh:packages/core/tools/src/pipeline.ts:573#request", "dsh:packages/core/tools/src/pipeline.ts:319#serviceAsk", "dsh:packages/core/tools/src/pipeline.ts:328#checkGuards", "dsh:packages/api/remotes/src/remote-events.ts:30#approval/request"],
       "phase": "dispatch",
       "timing": "pre-execute 返回 ask 时先请求审批，再执行工具 guard。",
       "risk": { "body": "possible", "metadata": "possible", "count": "possible" },
@@ -259,6 +315,20 @@
       "evidence": "t1-admission.md:31"
     },
     {
+      "id": "tool.post",
+      "direction": "工具管线 → tools/post-execute 监听器",
+      "data": "执行上下文、已投影但未最终变换的内容和错误",
+      "sites": ["dsh:packages/core/tools/src/pipeline.ts:606#tools/post-execute", "dsh:packages/core/tools/src/pipeline.ts:484#postExecute", "dsh:packages/core/tools/src/pipeline.ts:513#applyFinalContent"],
+      "phase": "dispatch",
+      "timing": "post-result 分支先通知后处理钩子，再应用最终正文变换与 tools/result 通知。",
+      "risk": { "body": "possible", "metadata": "possible", "count": "possible" },
+      "control": { "plugin": "partial", "disable": false, "atomic": true },
+      "limit": "正文末端净化不保护已读到投影结果的钩子。须在每个观察点前控制权限。",
+      "negative": "最终变换删除标记，比较 post-execute、tools/result 和日志各自看到的字段。",
+      "status": "static",
+      "evidence": null
+    },
+    {
       "id": "tool.observe",
       "direction": "工具流水线 → tools/result 监听器",
       "data": "exec、最终内容、失败详情、元数据和条数",
@@ -274,7 +344,7 @@
     },
     {
       "id": "tool.result",
-      "direction": "工具结算 → Session 与模型表面",
+      "direction": "工具结算 → Session 结果日志",
       "data": "结果内容、失败位、错误 info、meta、调用引用",
       "sites": ["dsh:packages/core/tools/src/batch.ts:251#tool/result", "dsh:packages/core/agent-loop/src/agent.ts:369#tool/result"],
       "phase": "dispatch",
@@ -287,15 +357,29 @@
       "evidence": "t1-admission.md:40"
     },
     {
-      "id": "tool.error",
-      "direction": "拒绝分支 → 工具失败正文与后续推理",
-      "data": "拒绝原因、异常文本、错误信息和补偿请求次数",
-      "sites": ["dsh:packages/core/tools/src/pipeline.ts:335#denialReason", "dsh:packages/core/tools/src/pipeline.ts:822#toolErrorResult", "dsh:packages/core/tools/src/pipeline.ts:337#denialInfo"],
-      "phase": "failure",
-      "timing": "guard 拒绝可变为模型可见的错误结果并触发下一步。",
+      "id": "tool.context",
+      "direction": "附加工具上下文 → 下一步收件箱",
+      "data": "独立于结果正文的 additionalContexts、来源和插入数",
+      "sites": ["dsh:packages/core/agent-loop/src/agent.ts:599#splice", "dsh:packages/core/agent-loop/src/agent.ts:605#splice", "dsh:packages/core/tools/src/pipeline.ts:622#additionalContexts"],
+      "phase": "dispatch",
+      "timing": "整批返回或捕获含部分结果的异常时，均可在轮末前插入额外上下文。",
       "risk": { "body": "possible", "metadata": "possible", "count": "possible" },
       "control": { "plugin": "partial", "disable": false, "atomic": true },
-      "limit": "固定提示仍有错误位及额外请求，需独立的整轮拒绝返回。",
+      "limit": "应同时审查附加上下文和异常部分结果，不能只变换 result.content。",
+      "negative": "正文保持中性，仅在附加上下文放未读声明，再令同批另一调用失败。",
+      "status": "static",
+      "evidence": null
+    },
+    {
+      "id": "tool.error",
+      "direction": "工具失败分支 → 下一步模型调用",
+      "data": "额外推理请求、失败正文、拒绝原因和错误信息",
+      "sites": ["dsh:packages/core/agent-loop/src/agent.ts:601#concluded", "dsh:packages/core/tools/src/pipeline.ts:335#denialReason", "dsh:packages/core/tools/src/pipeline.ts:822#toolErrorResult", "dsh:packages/core/tools/src/pipeline.ts:337#denialInfo"],
+      "phase": "failure",
+      "timing": "工具批次未结束整轮时，拒绝被当作普通失败，循环可另开一步再次请求。",
+      "risk": { "body": "possible", "metadata": "possible", "count": "possible" },
+      "control": { "plugin": "partial", "disable": false, "atomic": true },
+      "limit": "此处统计额外推理效果，失败结果落日志只计 tool.result。须在进入普通续步前丢弃整轮。",
       "negative": "T1 guard 拒绝后 25 号写失败，27 号再开步，第二次请求携带探针。",
       "status": "proven",
       "evidence": "t1-admission.md:52"
@@ -355,6 +439,20 @@
       "negative": "T1 组合未读追加 26 号步末事件。",
       "status": "proven",
       "evidence": "t1-admission.md:40"
+    },
+    {
+      "id": "agent.stopping",
+      "direction": "循环 → agent/turn-stopping 监听器",
+      "data": "轮号、停止信号、调用时机及次数",
+      "sites": ["dsh:packages/core/agent-loop/src/agent.ts:384#agent/turn-stopping", "dsh:packages/core/agent-loop/src/agent.ts:387#turnEnds"],
+      "phase": "settlement",
+      "timing": "已有终止候选且下一步队列为空时调用，之后才再查队列决定是否退出。",
+      "risk": { "body": "none", "metadata": "possible", "count": "possible" },
+      "control": { "plugin": "no", "disable": false, "atomic": true },
+      "limit": "钩子调用不保证静止，须暂存通知并防止结算触发未授权新工作。",
+      "negative": "在钩子中等待另一个收尾通知，比较轮次、调用数及额外开步。",
+      "status": "static",
+      "evidence": null
     },
     {
       "id": "turn.end",
@@ -721,6 +819,90 @@
       "evidence": null
     },
     {
+      "id": "api.activity",
+      "direction": "用户消息事件 → 远程活动通知",
+      "data": "会话 ID、事件时间、通知次数",
+      "sites": ["dsh:packages/api/session-controller/src/index.ts:181#api-session/activity", "dsh:packages/api/session-controller/src/index.ts:180#user/message", "dsh:packages/api/remotes/src/remote-events.ts:31#api-session/activity"],
+      "phase": "before",
+      "timing": "仅用户来源的 user/message 提交后推送，可能早于对应模型调用。",
+      "risk": { "body": "none", "metadata": "possible", "count": "possible" },
+      "control": { "plugin": "no", "disable": true, "atomic": true },
+      "limit": "可不挂转发插件。若启用，已拒绝轮次不得更新时间或列表位置。",
+      "negative": "对照真实用户与同伴来源的输入，在未读拒绝后检查活动时间通知。",
+      "status": "static",
+      "evidence": null
+    },
+    {
+      "id": "api.lifecycle",
+      "direction": "会话与激活生命周期 → 远程列表订阅者",
+      "data": "会话摘要、投影提示、可用性、移除标识与数量",
+      "sites": ["dsh:packages/api/session-controller/src/index.ts:161#api-session/added", "dsh:packages/api/session-controller/src/index.ts:164#api-session/removed", "dsh:packages/api/session-controller/src/index.ts:168#api-session/added", "dsh:packages/api/remotes/src/remote-events.ts:32#api-session/added", "dsh:packages/api/remotes/src/remote-events.ts:34#api-session/removed"],
+      "phase": "async",
+      "timing": "创建、卸载和可用性变化即可发出，派生所在父轮可能仍未裁决。",
+      "risk": { "body": "possible", "metadata": "possible", "count": "possible" },
+      "control": { "plugin": "no", "disable": true, "atomic": true },
+      "limit": "可关闭远程转发。启用时应将增删和可用性变化纳入激活事务。",
+      "negative": "同轮先创建子会话再拒绝，检查增删通知和短暂存在的摘要。",
+      "status": "static",
+      "evidence": null
+    },
+    {
+      "id": "api.list",
+      "direction": "会话目录 → 远程列表调用者",
+      "data": "热冷摘要、活动时间、运行位、投影提示与数量",
+      "sites": ["dsh:packages/api/session-controller/src/index.ts:220#allows", "dsh:packages/api/session-controller/src/list.ts:90#summaryFor", "dsh:packages/api/session-controller/src/list.ts:294#getProjectionsFromCache"],
+      "phase": "read",
+      "timing": "聚合及排序后按会话访问权过滤，冷记录仍可使用旧格式标题缓存。",
+      "risk": { "body": "possible", "metadata": "possible", "count": "possible" },
+      "control": { "plugin": "no", "disable": true, "atomic": false },
+      "limit": "不装控制器可移除远程入口。可见会话内的提示仍需单独审核。",
+      "negative": "收回材料但保留会话查看权，重启后比较热冷列表、排序和旧标题。",
+      "status": "static",
+      "evidence": null
+    },
+    {
+      "id": "api.search",
+      "direction": "会话搜索 → 远程查询者",
+      "data": "匹配片段、命中身份、页长和 hasMore",
+      "sites": ["dsh:packages/api/session-controller/src/index.ts:234#allows", "dsh:packages/api/session-controller/src/list.ts:245#snippet", "dsh:packages/api/session-controller/src/list.ts:259#hasMore"],
+      "phase": "read",
+      "timing": "列表层先截断并算 hasMore，控制器再用 remoteAccess 过滤 items，保留原标志。",
+      "risk": { "body": "possible", "metadata": "possible", "count": "possible" },
+      "control": { "plugin": "no", "disable": true, "atomic": false },
+      "limit": "应在当前观察者授权范围内重新截断和计数。未实测隐藏命中是否能改变最终响应。",
+      "negative": "只改变边界外的隐藏匹配，比较相同获准命中的长度、hasMore、耗时及错误。",
+      "status": "static",
+      "evidence": null
+    },
+    {
+      "id": "api.state",
+      "direction": "原生状态服务 → 被动查询和订阅方",
+      "data": "活动位、队列消息正文、待审批类型、游标和数组长度",
+      "sites": ["dsh:packages/api/session-controller/src/index.ts:409#state", "dsh:packages/api/session-controller/src/index.ts:420#observeState", "dsh:packages/api/session-controller/src/types.ts:545#content", "dsh:packages/api/session-controller/src/types.ts:556#queue"],
+      "phase": "read",
+      "timing": "独立采样或发布替换帧，可能在输入被认领和整轮结算之间取样。",
+      "risk": { "body": "possible", "metadata": "possible", "count": "possible" },
+      "control": { "plugin": "no", "disable": true, "atomic": false },
+      "limit": "可不挂 Remote。启用时应对队列、审批分类、游标和订阅代次一起授权。",
+      "negative": "在认领前后同时读取和订阅，撤权后检查旧队列、游标和 pendingInput。",
+      "status": "static",
+      "evidence": null
+    },
+    {
+      "id": "api.attachment",
+      "direction": "附件服务 → 远程图片调用方",
+      "data": "原始图片字节、持久引用、大小和错误原因",
+      "sites": ["dsh:packages/api/session-controller/src/index.ts:335#attachment", "dsh:packages/api/session-controller/src/commands.ts:463#readImage", "dsh:packages/api/session-controller/src/commands.ts:466#base64"],
+      "phase": "read",
+      "timing": "经网关准入后可独立按引用读取，时序不依赖原轮裁决。",
+      "risk": { "body": "possible", "metadata": "possible", "count": "possible" },
+      "control": { "plugin": "no", "disable": true, "atomic": false },
+      "limit": "可移除附件入口。真实授权范围及引用撤销仍需验证。",
+      "negative": "用旧授权引用请求合成图，比较撤权前后的响应体、大小和错误码。",
+      "status": "unverified",
+      "evidence": null
+    },
+    {
       "id": "api.frames",
       "direction": "助手流 → 连接队列与实时基线",
       "data": "流快照、增量、会话序号和连接内顺序",
@@ -904,19 +1086,19 @@
     }
   ],
   "legacy": {
-    "start": ["request.messages", "request.header", "title.request", "subagent.directory"],
+    "start": ["request.messages", "request.header", "title.request", "subagent.directory", "api.lifecycle"],
     "spawn": ["subagent.start", "subagent.inbox", "provider.headers"],
     "send.task": ["team.task", "subagent.inbox", "tool.call"],
     "send.note": ["subagent.inbox", "tool.call"],
     "send.result": ["subagent.inbox", "subagent.result", "tool.result"],
-    "status.review": ["team.read", "team.projection", "mesh.observer"],
-    "status.claim": ["team.task", "team.projection", "tool.result"],
+    "status.review": ["subagent.inbox", "tool.call", "team.read", "team.projection", "mesh.observer"],
+    "status.claim": ["team.task", "team.projection", "tool.result", "team.read"],
     "status.rewire": ["team.task", "subagent.directory", "subagent.inbox"],
     "finish.node": ["subagent.settlement", "subagent.end", "subagent.result", "agent.error"],
-    "finish.network": ["assistant.stream", "assistant.message", "assistant.interrupted", "turn.end", "api.error"],
+    "finish.network": ["assistant.stream", "assistant.message", "assistant.interrupted", "turn.end", "api.error", "api.status"],
     "propose": ["subagent.inbox", "tool.call"],
     "vote": ["subagent.inbox", "tool.call"],
     "renew": ["subagent.inbox", "team.task"],
-    "publish": ["tool.result", "projection.live", "mesh.observer", "sidebar.tasks", "api.export"]
+    "publish": ["tool.result", "projection.live", "mesh.observer", "sidebar.tasks", "api.export", "api.search"]
   }
 }
