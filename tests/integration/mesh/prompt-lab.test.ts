@@ -2,9 +2,10 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import test from 'node:test'
 import { assertObjectJsonSchema, projectToolSchema, validateJsonSchemaValue } from '@deepseek-ai/dsh-tools'
+import { audit } from '../../../experiments/mesh/prompt-audit.ts'
 import { intents } from '../../../experiments/mesh/prompt-cases.ts'
 import { createCustodyGuard } from '../../../src/mesh/custody/guard.ts'
-import { surface } from './prompt-subject.ts'
+import { surface } from '../../../experiments/mesh/prompt-lab.ts'
 
 const prompt = '可以独自完成，也可以随时找同伴。把有用的发现直接发给需要它的人，必要时打开原始材料核对。'
 // Reviewed wire samples. Hash the compact, ordered projection, including descriptions.
@@ -129,5 +130,43 @@ test('each grouping preserves public addresses and refuses unread claims without
     assert.equal(published.length, 1)
     assert.equal(await send(attachments, true), 'accepted')
     assert.equal(published.length, 2)
+  }
+})
+
+test('the offline meter and example calls agree with the independent 0.4 projections', () => {
+  const multiOp = { C3: 2, C4: 1, C5: 0, M5: 0, M3: 1, M4: 0, M4W: 0 }
+  const wireBytes = { C3: 1525, C4: 1421, C5: 1389, M5: 1407, M3: 784, M4: 744, M4W: 789 }
+  for (const arm of arms) {
+    const { metrics, examples } = audit(arm)
+    const [, schema, total] = snapshots[arm]
+    assert.deepEqual([metrics.schemaBytes, metrics.promptBytes, metrics.fixedBytes], [schema, 132, total])
+    assert.equal(metrics.guidanceSentences, 2)
+    assert.equal(metrics.roughTokens, Math.ceil(total / 3))
+    assert.equal(metrics.multiOpNames, multiOp[arm])
+    assert.equal(metrics.examples, board(arm) ? 17 : arm === 'M4W' ? 10 : 9)
+    assert.equal(metrics.ambiguousArgs, 0)
+    assert.equal(metrics.sampleCallBytes, wireBytes[arm])
+    assert.deepEqual(examples, intents.flatMap(intent => encodings(intent)
+      .filter(([name, args]) => accepts(arm, name, args))
+      .map(([name, args]) => ({ op: intent.op, name, args, matches: 1 }))))
+  }
+})
+
+test('a plain-text claim cannot bypass the attachment check in merged or split calls', async () => {
+  const guard = createCustodyGuard({ current: () => true, maxBytes: 8192, owns: () => false })
+  for (const arm of arms) {
+    const calls = audit(arm).examples.filter(e => e.op === 'send' || e.op === 'invite' || e.op === 'task')
+    let delivered = 0, attempts = 0
+    for (const { name, args } of calls) {
+      const wire = JSON.stringify(args, (key, value) =>
+        ['question', 'text', 'description'].includes(key) ? '[source:sample@v1]' : value)
+      if (!wire.includes('[source:') || wire.includes('"refs":')) continue
+      assert.ok(accepts(arm, name, JSON.parse(wire)))
+      attempts++
+      const packet = { name, arguments: wire }
+      assert.equal(await guard.send('history', packet, () => { delivered++ }), 'evidence-not-owned')
+    }
+    assert.equal(attempts, board(arm) ? 3 : 2)
+    assert.equal(delivered, 0)
   }
 })
