@@ -148,7 +148,9 @@ function open(seed) {
       return structuredClone(reply)
     },
     host,
-    observe: sessionId => structuredClone(trace.filter(row => row.origin.sessionId === sessionId)),
+    observe: (sessionId, workspaceId = seed.workspaceId) => structuredClone(
+      trace.filter(row => row.origin.sessionId === sessionId && row.origin.workspaceId === workspaceId),
+    ),
     snapshot: () => structuredClone(state),
     close() {},
   }
