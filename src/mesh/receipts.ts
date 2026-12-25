@@ -51,9 +51,15 @@ function canonical(value: unknown, ancestors = new Set<object>()): string {
     return JSON.stringify(value)
   }
   if (typeof value !== 'object' || ancestors.has(value)) throw new Error('invalid-payload')
+  // Raw JSON has a null prototype but serializes as its contents, not its own fields.
+  if ('isRawJSON' in JSON && typeof JSON.isRawJSON === 'function' && JSON.isRawJSON(value)) {
+    throw new Error('invalid-payload')
+  }
   const array = Array.isArray(value)
   const prototype = Object.getPrototypeOf(value)
-  if (!array && prototype !== Object.prototype && prototype !== null) throw new Error('invalid-payload')
+  if (array ? prototype !== Array.prototype : prototype !== Object.prototype && prototype !== null) {
+    throw new Error('invalid-payload')
+  }
   const keys = Object.keys(value)
   if (Reflect.ownKeys(value).length !== keys.length + Number(array)) throw new Error('invalid-payload')
   if (array && (keys.length !== value.length || keys.some((key, i) => key !== String(i)))) {
