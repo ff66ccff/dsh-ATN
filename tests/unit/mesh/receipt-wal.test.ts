@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { ReceiptWal, type WalIO } from '../../../src/mesh/receipt-wal.ts'
+import type { Operation } from '../../../src/mesh/receipts.ts'
 
 const allow = () => true
 const scope = { workspaceId: '工作区🌱' }
@@ -20,7 +22,7 @@ async function fixture(t: TestContext) {
     for (const wal of handles) await wal.close()
     await rm(directory, { recursive: true, force: true })
   })
-  async function open(io: Partial<WalIO> = {}, policy = allow) {
+  async function open(io: Partial<WalIO> = {}, policy: (current: Operation) => boolean = allow) {
     const wal = await ReceiptWal.open(path, policy, io)
     handles.push(wal)
     return wal
@@ -77,6 +79,29 @@ test('a crash after a durable claim and before confirmation cannot reissue a per
   assert.equal((await again.begin(op, payload)).dispatch, false)
 })
 
+test('duplicate evidence cannot flush a different recovered key or downgrade a confirmed key', async t => {
+  const { path, wal, open } = await fixture(t)
+  const first = await wal.begin(op, payload)
+  const confirmed = await wal.transition(first.receipt, accepted)
+  await wal.begin(other, payload)
+  await wal.close()
+  const prefix = await readFile(path)
+  const restarted = await open({ async sync() { throw new Error('unexpected sync') } })
+  assert.deepEqual(await restarted.transition(first.receipt, accepted), confirmed)
+  assert.equal(restarted.status, 'ready')
+  assert.deepEqual(await readFile(path), prefix)
+  const [, unresolved] = await restarted.query(scope)
+  assert.equal(unresolved.state, 'unknown')
+  const second = { type: 'durable', effectId: 'm2' } as const
+  assert.equal((await restarted.transition(unresolved, second)).state, 'unknown')
+  assert.equal(restarted.status, 'write-unknown')
+  assert.deepEqual((await restarted.query(scope)).map(row => row.state), ['accepted', 'unknown'])
+  await restarted.close()
+  const again = await open()
+  assert.deepEqual((await again.query(scope)).map(row => row.state), ['accepted', 'accepted'])
+  assert.equal((await again.begin(other, payload)).dispatch, false)
+})
+
 test('a torn confirmation retains the old accepted receipt and quarantines the uncertain tail', async t => {
   const { path, wal, open } = await fixture(t)
   await wal.transition((await wal.begin(op, payload)).receipt, accepted)
@@ -87,7 +112,7 @@ test('a torn confirmation retains the old accepted receipt and quarantines the u
   const complete = await readFile(path)
   const emoji = complete.indexOf('🌱', before.length)
   assert.ok(emoji > before.length)
-  for (const cut of [before.length + 1, emoji + 2, complete.length - 2, complete.length - 1]) {
+  for (let cut = before.length + 1; cut < complete.length; cut++) {
     const torn = complete.subarray(0, cut)
     await writeFile(path, torn)
     const broken = await open()
@@ -134,6 +159,28 @@ test('bad versions, checksum corruption, dropped and duplicated frames never fal
   }
 })
 
+test('recovery checks each cumulative checksum and rejects a correctly hashed impossible transition', async t => {
+  const { path, wal, open } = await fixture(t)
+  const claim = await wal.begin(op, payload)
+  await wal.transition(claim.receipt, accepted)
+  await wal.begin(other, payload)
+  await wal.close()
+  const [header, first, middle, last] = (await readFile(path, 'utf8')).trimEnd().split('\n')
+  const entries = JSON.parse(first).entries
+  const delta = JSON.parse(middle).entries
+  const digest = (rows: unknown[]) => createHash('sha256').update(JSON.stringify(rows)).digest('hex')
+  assert.equal(JSON.parse(middle).checksum, digest([...entries, ...delta]))
+  const localOnly = JSON.stringify({ version: 1, entries: delta, checksum: digest(delta) })
+  const illegal = [[claim.receipt.key, { type: 'adopted' }]]
+  const impossible = JSON.stringify({ version: 1, entries: illegal, checksum: digest([...entries, ...illegal]) })
+  for (const lines of [[header, first, localOnly, last], [header, first, impossible]]) {
+    const bytes = lines.join('\n') + '\n'
+    await writeFile(path, bytes)
+    await assert.rejects(open(), /invalid-wal/)
+    assert.equal(await readFile(path, 'utf8'), bytes)
+  }
+})
+
 test('short writes must complete and fsync must return before a permit is visible', { timeout: 15000 }, async t => {
   const { wal, open } = await fixture(t)
   await wal.close()
@@ -168,11 +215,70 @@ test('revocation during fsync withholds the permit, and the stored claim is neve
   const writer = await open({ async sync(file) { await file.sync(); allowed = false } }, () => allowed)
   await assert.rejects(writer.begin(op, payload), /unavailable/)
   assert.deepEqual(await writer.query(scope), [])
+  allowed = true
+  const same = await writer.begin(op, payload)
+  assert.equal(same.dispatch, false)
+  assert.equal(same.receipt.state, 'unknown')
+  assert.deepEqual(await writer.query(scope), [same.receipt])
   await writer.close()
   const again = await open()
   const retry = await again.begin(op, payload)
   assert.equal(retry.dispatch, false)
   assert.equal(retry.receipt.state, 'unknown')
+})
+
+test('admission and post-sync authorization both see only the stable identity', async t => {
+  const { wal, open } = await fixture(t)
+  await wal.close()
+  const seen: Operation[] = []
+  const writer = await open({}, current => { seen.push(current); return true })
+  const request = { ...op, generation: 'g1', callId: 'live-only' }
+  const attempt = writer.begin(request, payload)
+  request.actorId = 'B'
+  assert.equal((await attempt).dispatch, true)
+  assert.deepEqual(seen, [op, op])
+})
+
+test('a failed policy check after sync withholds the permit even if access later returns', async t => {
+  const { wal, open } = await fixture(t)
+  await wal.close()
+  let failed = false
+  const writer = await open({ async sync(file) { await file.sync(); failed = true } }, () => {
+    if (failed) throw new Error('policy unavailable')
+    return true
+  })
+  await assert.rejects(writer.begin(op, payload), /unavailable/)
+  failed = false
+  const retry = await writer.begin(op, payload)
+  assert.equal(retry.dispatch, false)
+  assert.equal(retry.receipt.state, 'unknown')
+})
+
+test('queued queries retain inherited actor filters', async t => {
+  const { wal } = await fixture(t)
+  const first = await wal.begin(op, payload)
+  await wal.begin({ ...other, actorId: 'B' }, payload)
+  class Filter {
+    workspaceId = scope.workspaceId
+    get actorId() { return op.actorId }
+  }
+  assert.deepEqual(await wal.query(new Filter()), [first.receipt])
+})
+
+test('queued lost evidence keeps a live ID supplied by a getter and rules out contradictory facts', async t => {
+  const { wal, open } = await fixture(t)
+  const first = await wal.begin(op, payload)
+  class Lost {
+    readonly type = 'lost'
+    get effectId() { return 'live-1' }
+  }
+  const observed = await wal.transition(first.receipt, new Lost())
+  assert.equal(observed.effectId, 'live-1')
+  await wal.close()
+  const restarted = await open()
+  assert.deepEqual(await restarted.query(scope), [observed])
+  await assert.rejects(restarted.transition(observed, { type: 'not-applied' }), /invalid-transition/)
+  await assert.rejects(restarted.transition(observed, accepted), /invalid-transition/)
 })
 
 test('queuing a request cannot silently discard invalid payload fields', async t => {
@@ -247,6 +353,109 @@ test('a lost fsync acknowledgement never authorizes a send or leaks an unconfirm
   assert.equal(confirmed.receipt.state, 'accepted')
 })
 
+for (const type of ['opened', 'adopted'] as const) {
+  test(`uncertain ${type} hides prior confirmation until verified recovery`, async t => {
+    const { path, wal, open } = await fixture(t)
+    const row = await wal.transition((await wal.begin(op, payload)).receipt, accepted)
+    const prior = type === 'opened' ? row : await wal.transition(row, { type: 'opened' })
+    await wal.close()
+    const prefix = await readFile(path)
+    for (const failure of ['zero', 'torn', 'sync']) {
+      await writeFile(path, prefix)
+      const writer = await open({
+        async write(file, bytes, position) {
+          if (failure === 'zero') return 0
+          if (failure === 'torn') {
+            await file.write(bytes, 0, 13, position)
+            throw new Error('interrupted write')
+          }
+          return (await file.write(bytes, 0, bytes.length, position)).bytesWritten
+        },
+        async sync() { throw new Error('interrupted flush') },
+      })
+      const result = await writer.transition(prior, { type })
+      assert.equal(writer.status, 'write-unknown')
+      assert.equal(result.state, 'unknown')
+      assert.deepEqual(await writer.query(scope), [result])
+      const bytes = await readFile(path)
+      assert.deepEqual(bytes.subarray(0, prefix.length), prefix)
+      await assert.rejects(writer.transition(prior, { type }), /wal-unavailable/)
+      await assert.rejects(writer.begin(other, payload), /wal-unavailable/)
+      await writer.close()
+
+      const recovered = await open()
+      assert.equal(recovered.status, failure === 'torn' ? 'partial-tail' : 'ready')
+      const [current] = await recovered.query(scope)
+      assert.deepEqual(current, failure === 'sync' ? { ...prior, state: type } : prior)
+      if (failure === 'torn') {
+        await assert.rejects(recovered.begin(other, payload), /wal-unavailable/)
+        await assert.rejects(recovered.transition(prior, { type }), /wal-unavailable/)
+      } else {
+        assert.deepEqual(await recovered.begin(op, payload), { dispatch: false, receipt: current })
+      }
+      await recovered.close()
+      assert.deepEqual(await readFile(path), bytes)
+    }
+  })
+}
+
+test('a failed flush fences already queued writes and close drains only admitted work', async t => {
+  const { wal, open } = await fixture(t)
+  await wal.close()
+  const writer = await open({ async sync() { throw new Error('flush failed') } })
+  const claim = writer.begin(op, payload)
+  const blocked = assert.rejects(writer.begin(other, payload), /wal-unavailable/)
+  const query = writer.query(scope)
+  const closing = writer.close()
+  assert.equal(writer.close(), closing)
+  await assert.rejects(writer.query(scope), /wal-unavailable/)
+  const result = await claim
+  assert.equal(result.dispatch, false)
+  assert.equal(result.receipt.state, 'unknown')
+  await blocked
+  assert.deepEqual(await query, [result.receipt])
+  await closing
+  assert.equal(writer.status, 'closed')
+  const again = await open()
+  assert.deepEqual(await again.query(scope), [result.receipt])
+  assert.equal((await again.begin(op, payload)).dispatch, false)
+})
+
+test('concurrent opens cannot claim a newly created file before its header is ready', async t => {
+  const { path } = await fixture(t)
+  const fresh = path + '.new'
+  const creation = ReceiptWal.create(fresh, allow)
+  const attempts = Array.from({ length: 8 }, () => ReceiptWal.open(fresh, allow))
+  const results = await Promise.allSettled([creation, ...attempts])
+  for (const result of results) if (result.status === 'fulfilled') await result.value.close()
+  assert.equal(results[0].status, 'fulfilled')
+  for (const result of results.slice(1)) {
+    assert.equal(result.status, 'rejected')
+    assert.equal(result.reason.message, 'wal-busy')
+  }
+  const ready = await ReceiptWal.open(fresh, allow)
+  await ready.close()
+})
+
+test('a close error after the descriptor was released does not strand the writer lease', async t => {
+  const { path } = await fixture(t)
+  const fresh = path + '.close'
+  const writer = await ReceiptWal.create(fresh, allow, {
+    async sync(file) {
+      await file.sync()
+      const close = file.close.bind(file)
+      t.mock.method(file, 'close', async () => {
+        await close()
+        throw new Error('close acknowledgement lost')
+      })
+    },
+  })
+  await assert.rejects(writer.close(), /close acknowledgement lost/)
+  await assert.rejects(writer.begin(op, payload), /wal-unavailable/)
+  const again = await ReceiptWal.open(fresh, allow)
+  await again.close()
+})
+
 test('one writer, concurrent claims, immediate input capture, and reauthorization after restart', async t => {
   const { path, wal, open } = await fixture(t)
   await assert.rejects(open(), /wal-busy/)
@@ -263,6 +472,8 @@ test('one writer, concurrent claims, immediate input capture, and reauthorizatio
   const denied = await open({}, () => false)
   assert.deepEqual(await denied.query(scope), [])
   await assert.rejects(denied.begin(op, payload), /unavailable/)
+  await assert.rejects(denied.begin(op, { ...payload, to: 'C' }), { message: 'unavailable' })
+  await assert.rejects(denied.begin({ ...op, requestId: 'new' }, payload), { message: 'unavailable' })
   await denied.close()
   assert.deepEqual(await readFile(path), bytes)
   const restarted = await open()
