@@ -9,6 +9,7 @@ import { SessionId } from '@deepseek-ai/dsh-session'
 import { Remote, TypertRemoteService, type PeerScope } from '@deepseek-ai/dsh-typert-protocol'
 import TypertRegistry from '@deepseek-ai/dsh-typert-registry'
 import { z } from 'zod'
+import { readMeshSnapshot } from '../../../src/mesh/observer.ts'
 
 declare module '@deepseek-ai/dsh-typert-protocol' {
   interface PrincipalMap {
@@ -41,8 +42,7 @@ function proof(origin: 'local' | 'remote' | 'api', loginEpoch: number) {
   }
 }
 
-// Red control only. Use DSH's native session-level authorization on local
-// history. This is a test receiver, not an installed Mesh service.
+// Test receiver for the plugin projection. Connection proof is supplied by the fixture.
 async function registerSessionBaseline(
   ctx: Context,
   load: (id: string) => Promise<ReturnType<typeof history> | undefined>,
@@ -56,27 +56,12 @@ async function registerSessionBaseline(
     async snapshot(request: typeof target) {
       const invocation = this.ctx.invocation
       const access = this.ctx.get('remoteAccess')
-      const initial = invocation === undefined ? undefined : connectionOf(invocation.peer)
-      if (invocation === undefined || invocation.peer.principal.kind !== 'owner'
-        || initial === undefined || initial.origin !== 'local'
-        || initial.loginEpoch !== currentLoginEpoch() || access === undefined
-        || !access.allows({ kind: 'session', id: request.sessionId })) return null
-      const record = await load(request.sessionId)
-      if (!record) return null
-      const current = connectionOf(invocation.peer)
-      if (current === undefined || current.origin !== 'local'
-        || current.loginEpoch !== currentLoginEpoch()
-        || current.workspaceId !== record.workspaceId || current.cwd !== record.cwd
-        || current.rootId !== record.rootId || current.runId !== record.runId
-        || !current.sessions.has(record.rootId) || !current.sessions.has(request.sessionId)) return null
-      return {
-        contacts: record.contacts
-          .filter(contact => current.sessions.has(contact.from) && current.sessions.has(contact.to))
-          .map(({ from, to, acceptedAt }) => ({ from, to, acceptedAt })),
-        reads: record.reads
-          .filter(read => current.sessions.has(read.by) && current.materials.get(read.material)?.has(read.version))
-          .map(({ by, material, version }) => ({ by, material, version })),
-      }
+      return readMeshSnapshot(request.sessionId, () => {
+        if (!invocation || invocation.peer.principal.kind !== 'owner' || !access
+          || !access.allows({ kind: 'session', id: request.sessionId })) return
+        const grant = connectionOf(invocation.peer)
+        if (grant?.origin === 'local' && grant.loginEpoch === currentLoginEpoch()) return grant
+      }, load)
     }
   }
   await ctx.plugin(SessionBaseline)
