@@ -10,3 +10,12 @@ export type {
   MeshRef,
   MeshResources,
 } from './runtime.ts'
+export { measureTrace, meterContext } from './context-meter.ts'
+export type {
+  ContextMeterReport,
+  ContextMetrics,
+  Trace,
+  TraceEvent,
+  TraceKind,
+  TraceRoute,
+} from './context-meter.ts'
