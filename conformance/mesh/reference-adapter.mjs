@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from 'node:util'
 
 const deny = code => ({ ok: false, code })
 const unavailable = () => deny('unavailable')
+const invalid = () => deny('invalid-arguments')
 
 export default function referenceAdapter() {
   return { open }
@@ -22,6 +23,9 @@ function open(seed) {
   }
 
   function query(args, sessionId) {
+    const allowed = args.view === 'fragment' ? ['view', 'ref', 'offset', 'bytes']
+      : args.view === 'receipt' ? ['view', 'key'] : ['view']
+    if (Object.keys(args).some(key => !allowed.includes(key))) return invalid()
     if (args.view === 'peers') return { ok: true, peers: seed.members.filter(p => p.id !== sessionId) }
     if (args.view === 'receipt') {
       const op = state.operations.find(o => o.reply.operationId === args.key && o.sessionId === sessionId)
@@ -31,7 +35,7 @@ function open(seed) {
     if (args.view === 'materials') {
       return { ok: true, materials: visible.map(({ id, version }) => ({ id, version })) }
     }
-    if (args.view !== 'fragment') return unavailable()
+    if (args.view !== 'fragment' || !args.ref) return invalid()
     const item = visible.find(m => m.id === args.ref.id && m.version === args.ref.version)
     if (!item) return unavailable()
     const data = Buffer.from(item.text)
@@ -47,12 +51,14 @@ function open(seed) {
 
   function contact(args, sessionId, number) {
     if (args.action === 'invite') {
+      if ('to' in args || 'text' in args || typeof args.question !== 'string') return invalid()
       const childId = 'child-' + number
       state.invited.push({ parent: sessionId, childId, question: args.question })
       return { ok: true, childId }
     }
+    if (args.action !== 'send' || !args.to || 'question' in args || typeof args.text !== 'string') return invalid()
     const target = seed.members.find(p => p.address === args.to)
-    if (args.action !== 'send' || !target) return unavailable()
+    if (!target) return unavailable()
     for (const ref of args.refs ?? []) {
       const owned = state.opened.some(p => p.sessionId === sessionId && p.id === ref.id &&
         p.version === ref.version && p.start <= ref.start && p.end >= ref.end)
