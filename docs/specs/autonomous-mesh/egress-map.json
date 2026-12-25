@@ -186,7 +186,7 @@
       "limit": "观察者抛错不能撤销日志或其他观察者所见。",
       "negative": "T1 组合负例捕获 19–27 号序列，首批已有开轮、认领和步事件。",
       "status": "proven",
-      "evidence": "t1-admission.md:38"
+      "evidence": "README.md:11"
     },
     {
       "id": "session.jsonl",

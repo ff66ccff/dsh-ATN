@@ -27,29 +27,41 @@ api.frames api.history api.wait api.follow api.control api.projections api.error
 client.cache sidebar.tasks remote.owner mesh.observer
 `.trim().split(/\s+/u)
 
-// Scope each observed failure to its own sinks. One trace may witness several
-// distinct publications. It cannot promote another sink just by being linked.
+// Each ID is licensed only for the named failure in the cited fixture.
 const observations = {
-  'README.md:12': ['依次出现 request/header、request/context', 'request.header request.context'],
-  't1-admission.md:31': ['分片声明与参数同时出现 | 9 | 11 | 19–27 | 各 1', 'session.jsonl tool.execute'],
-  't1-admission.md:38': ['20 agent/inbox/spliced', 'turn.start inbox.splice step.start session.event'],
-  't1-admission.md:39': ['23 assistant/message', 'request.messages assistant.message tool.call'],
-  't1-admission.md:40': ['25 tool/result', 'tool.result step.end'],
-  't1-admission.md:43': ['16–17 发出拆开的声明', 'assistant.stream'],
-  't1-admission.md:52': ['25 记录失败结果', 'tool.error'],
-  't1-admission.md:53': ['含原始流的 `assistant/attempt`', 'assistant.attempt'],
-  't1-admission.md:55': ['观察者收到 9 块', 'llm.stream'],
-  't1-admission.md:56': ['可读 cause', 'agent.error turn.end'],
-  't2-report.md:86': ["can still accept B's message", 'subagent.inbox'],
-  't2-report.md:89': ['revocation still leaves the old material', 'request.replay'],
+  'turn.start': ['t1-admission.md:38', '19 turn/start'],
+  'inbox.splice': ['t1-admission.md:38', '20 agent/inbox/spliced'],
+  'step.start': ['t1-admission.md:38', '21 step/start'],
+  'request.messages': ['t1-admission.md:39', '22 user/message'],
+  'request.header': ['README.md:12', '依次出现 request/header、request/context'],
+  'request.context': ['README.md:12', '依次出现 request/header、request/context'],
+  'request.replay': ['t2-report.md:89', "revocation still leaves the old material in A's\n   next model request"],
+  'llm.stream': ['t1-admission.md:55', '观察者收到 9 块，包含前缀、拆开的声明和参数'],
+  'assistant.stream': ['t1-admission.md:43', '16–17 发出拆开的声明'],
+  'assistant.message': ['t1-admission.md:39', '23 assistant/message'],
+  'assistant.attempt': ['t1-admission.md:53', '含原始流的 `assistant/attempt`'],
+  'session.event': ['README.md:11', '泄漏探针命中 frames、events、files、stream 和 recipient'],
+  'session.jsonl': ['t1-admission.md:31', '分片声明与参数同时出现 | 9 | 11 | 19–27 | 各 1'],
+  'tool.call': ['t1-admission.md:39', '24 tool/call'],
+  'tool.execute': ['t1-admission.md:31', '分片声明与参数同时出现 | 9 | 11 | 19–27 | 各 1'],
+  'tool.result': ['t1-admission.md:40', '25 tool/result'],
+  'tool.error': ['t1-admission.md:52', '25 记录失败结果，26 结束该步，27 再开一步，第二个请求携带探针'],
+  'agent.error': ['t1-admission.md:56', '`agent/error` 可读 cause'],
+  'step.end': ['t1-admission.md:40', '26 step/end'],
+  'turn.end': ['t1-admission.md:56', '`turn/end` 的 `error.message` 拼入前缀和完整声明'],
+  'subagent.inbox': ['t2-report.md:86', "Revocation during cold restoration can still accept B's message to A"],
 }
+
+// Review changes to ID-to-site bindings and V2 crosswalk independently of file contents.
+const bindingsDigest = '116ef2a01b9dc0023d0ae049ae5e444ff1b1d60e2225945ac39b7b747fdafec5'
+const channel = (data, id) => data.channels.find(row => row.id === id)
 
 function shape(value, fields, where) {
   assert.ok(value && typeof value === 'object' && !Array.isArray(value), where)
   assert.deepEqual(Object.keys(value).sort(), fields.split(' ').sort(), where + ' fields')
 }
 
-function validate(data) {
+function validate(data, readReport = read) {
   shape(data, 'version revisions sourceDigest channels legacy', 'map')
   assert.equal(data.version, 1)
   shape(data.revisions, 'dsh sidebar', 'revisions')
@@ -74,21 +86,26 @@ function validate(data) {
     shape(control, 'plugin disable atomic', id + ' control')
     assert.ok(['partial', 'yes', 'no'].includes(control.plugin), id + ' plugin')
     for (const key of ['disable', 'atomic']) assert.equal(typeof control[key], 'boolean', id + '.' + key)
-    assert.ok(Object.hasOwn(counts, status), id + ' status')
+    assert.ok(Object.keys(counts).includes(status), id + ' status')
     if (Object.values(risk).includes('unknown')) assert.equal(status, 'unverified', id + ' unknown risk')
     if (status === 'proven') {
-      assert.ok(Object.hasOwn(observations, evidence), id + ' evidence required')
-      const [marker, sinks] = observations[evidence]
-      assert.ok(sinks.split(' ').includes(id), id + ' unrelated evidence')
+      assert.ok(typeof evidence === 'string' && evidence.length, id + ' evidence required')
+      assert.equal(evidence, observations[id]?.[0], id + ' unrelated evidence')
       const [file, line] = evidence.split(':')
-      assert.ok(read(join(docs, file)).split('\n')[line - 1]?.includes(marker), id + ' stale evidence')
+      const marker = observations[id][1]
+      const start = Number(line) - 1
+      const lines = readReport(join(docs, file)).split('\n')
+      const cited = lines.slice(start, start + marker.split('\n').length).join('\n')
+      assert.ok(cited.includes(marker), id + ' stale evidence')
     } else {
+      assert.ok(!Object.hasOwn(observations, id), id + ' missing evidence')
       assert.equal(evidence, null, id + ' unobserved')
     }
     counts[status]++
 
     assert.ok(Array.isArray(row.sites) && row.sites.length > 0, id + ' sites')
     for (const [index, site] of row.sites.entries()) {
+      assert.equal(typeof site, 'string', id + ' site')
       const match = /^(dsh|sidebar):((?:[\w-]+\/)+[\w.-]+\.tsx?):([1-9]\d*)#([\w/-]+)$/u.exec(site)
       assert.ok(match, id + ' invalid source ' + site)
       const [, project, path, line, symbol] = match
@@ -112,6 +129,11 @@ function validate(data) {
     assert.ok(Array.isArray(targets) && targets.length && targets.length === new Set(targets).size
       && targets.every(id => ids.has(id)), name + ' legacy references')
   }
+  const anchors = required.toSorted().map(id => [id, channel(data, id).sites])
+  const legacy = CHANNELS.map(name => [name, data.legacy[name].toSorted()])
+  const bindings = createHash('sha256').update(JSON.stringify([anchors, legacy])).digest('hex')
+  assert.equal(bindings, bindingsDigest, 'review source and legacy bindings')
+
   const digest = createHash('sha256')
   for (const project of Object.keys(roots)) digest.update(project + ':' + data.revisions[project] + '\n')
   for (const key of [...files.keys()].sort()) digest.update(key + '\0' + files.get(key) + '\0')
@@ -126,7 +148,7 @@ test('egress inventory and pinned source sites (coverage only)', () => {
 function reject(label, edit, reason) {
   test('reject ' + label, () => {
     const copy = structuredClone(map)
-    edit(copy, copy.channels[0])
+    edit(copy, channel(copy, 'llm.stream'))
     assert.throws(() => validate(copy), reason)
   })
 }
@@ -142,7 +164,6 @@ reject('extra verdict', (_, row) => { row.pass = true }, /fields/)
 reject('nonexistent symbol', (_, row) => { row.sites[0] += 'Invented' }, /missing symbol/)
 reject('nonexistent file', (_, row) => { row.sites[0] = 'dsh:packages/missing.ts:1#absent' }, /ENOENT/)
 
-const channel = (data, id) => data.channels.find(row => row.id === id)
 reject('array coerced to proven', data => { channel(data, 'provider.http').status = ['proven'] }, /status/)
 reject('array coerced to a proof pointer', (_, row) => { row.evidence = [row.evidence] }, /evidence/)
 reject('promoting a static row with another trace', data => {
