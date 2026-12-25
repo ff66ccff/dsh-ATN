@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   blackboard, direct, simulate, star, type Scenario, type Strategy,
-} from './topology-subject.ts'
+} from '../../../experiments/mesh/topology/simulator.ts'
 
 const fact = { id: 'probe@r2', source: 'A', content: '测🟢' }
 const r = { id: 'r', at: 0, fact: fact.id, to: 'B' }
