@@ -25,6 +25,19 @@ node --import tsx/esm --test "tests/unit/mesh/*.test.ts"
 node --import tsx/esm experiments/mesh/simulate.ts --dry-run --out .artifacts/mesh/driver-demo-02 --plan pilot.json --corpus fixtures.json --sha256 $registeredSha256
 ```
 
+### 在首格前检查预算
+
+内置示例和外部计划都可加一次 `--preflight FILE`。文件格式见下文的[离线预算预检](#v2-真实实验前的离线预算预检)。以下示例故意缺价，预期退出码为 1，且不创建输出目录。
+
+```powershell
+node --import tsx/esm experiments/mesh/simulate.ts --dry-run --out .artifacts/mesh/driver-checked --preflight experiments/mesh/preflight.example.json
+```
+
+- 驱动用已核对摘要的计划预检。预算上界达到 24 美元时告警，达到 30 美元时硬停。硬停、价格未知、缺凭据或超出全树限额时，标准输出列出 `blockers`，退出码为 1。
+- 预检文件无法读取、格式无效或重复传入 `--preflight` 时，标准错误报告错误类别、拒绝状态和零请求计数，退出码为 2。两类拒绝均不启动脚本，也不创建输出目录。
+- 通过时，标准输出和 `result.json` 都增加 `preflight`。预算判断看 `preflight.maxCostMicroUsd`。摘要顶层的 `maxCostMicroUsd` 仍按计划中的每 token 上界计算。预检只查凭据变量名是否存在，不授予付费许可，也不改变模拟计费、评分或独立硬门。
+- 调用 `simulate` 时可在 `preflight` 字段传入解析后的清单。拒绝时抛出 `PreflightError`，可从 `error.report` 查看阻塞项。显式传入 `null` 或 `undefined` 会报 `invalid-preflight`。省略该字段或 CLI 选项时保留原有离线输出。
+
 ## 脚本适配器与边界
 
 [driver.ts](driver.ts) 的 `simulate({ manifest, registeredSha256, fixtures, drivers, checks })` 按计划块顺序调用 `drivers[arm]`。可用 `drivers: { ...scriptDrivers, M: myDriver }` 替换一组。每格新建一个同步 `ArmDriver`，只接收 `{ arm, seed, brief }`，返回 `(host, update) => void`。首次 `update` 为空。脚本只用 `host` 模拟操作，不传入评分或累计用量。仅运行受信任的本地脚本，进程内回调没有沙箱。

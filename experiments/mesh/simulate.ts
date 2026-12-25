@@ -3,19 +3,10 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { parseArgs } from 'node:util'
 import { generate, register } from './corpus/index.ts'
-import { simulate } from './driver.ts'
+import { PreflightError, simulate } from './driver.ts'
 import { scriptDrivers } from './stubs.ts'
 
-const { values } = parseArgs({
-  options: {
-    'dry-run': { type: 'boolean' }, out: { type: 'string' },
-    plan: { type: 'string' }, corpus: { type: 'string' }, sha256: { type: 'string' },
-  },
-})
-const { plan, corpus, sha256, out } = values
-if (!values['dry-run'] || !out) throw new Error('Expected --dry-run --out NEW_DIRECTORY')
-
-function inputs() {
+function inputs(plan?: string, corpus?: string, sha256?: string) {
   if (plan !== undefined || corpus !== undefined || sha256 !== undefined) {
     if (!plan || !corpus || !sha256) throw new Error('Expected --plan FILE --corpus FILE --sha256 DIGEST together')
     return {
@@ -40,14 +31,58 @@ function inputs() {
   }
 }
 
-const result = simulate({ ...inputs(), drivers: scriptDrivers })
-mkdirSync(dirname(out), { recursive: true })
-mkdirSync(out)
-writeFileSync(join(out, 'result.json'), JSON.stringify(result, null, 2) + '\n', { flag: 'wx' })
-const { mode, notice, issuedRequests, actualCostMicroUsd, report, rows } = result
-console.log(JSON.stringify({
-  mode, notice, sha256: result.plan.sha256, ...result.plan.bounds, issuedRequests, actualCostMicroUsd,
-  simulatedRequests: rows.reduce((sum, r) => sum + r.usage.requests, 0),
-  simulatedCostMicroUsd: rows.some(r => r.costMicroUsd === null) ? null : rows.reduce((sum, r) => sum + r.costMicroUsd!, 0),
-  decision: report.decision, reason: report.reason,
-}))
+function invalid(error: string) {
+  console.error(JSON.stringify({ error, executable: false, issuedRequests: 0, simulatedRequests: 0 }))
+  process.exitCode = 2
+}
+
+function main() {
+  let values
+  try {
+    values = parseArgs({
+      options: {
+        'dry-run': { type: 'boolean' }, out: { type: 'string' },
+        plan: { type: 'string' }, corpus: { type: 'string' }, sha256: { type: 'string' },
+        preflight: { type: 'string', multiple: true },
+      },
+    }).values
+  } catch {
+    return invalid('invalid-arguments')
+  }
+  const { plan, corpus, sha256, out, preflight } = values
+  if (!values['dry-run'] || !out) return invalid('invalid-arguments')
+
+  const sidecar: { preflight?: unknown } = {}
+  if (preflight !== undefined) {
+    if (preflight.length !== 1) return invalid('invalid-preflight')
+    try {
+      sidecar.preflight = JSON.parse(readFileSync(preflight[0], 'utf8'))
+    } catch {
+      return invalid('invalid-preflight')
+    }
+  }
+
+  let result
+  try {
+    result = simulate({ ...inputs(plan, corpus, sha256), ...sidecar, drivers: scriptDrivers })
+  } catch (error) {
+    if (!(error instanceof PreflightError)) throw error
+    if (!error.report) return invalid(error.message)
+    console.log(JSON.stringify({ ...error.report, simulatedRequests: 0 }))
+    process.exitCode = 1
+    return
+  }
+
+  mkdirSync(dirname(out), { recursive: true })
+  mkdirSync(out)
+  writeFileSync(join(out, 'result.json'), JSON.stringify(result, null, 2) + '\n', { flag: 'wx' })
+  const { mode, notice, issuedRequests, actualCostMicroUsd, report, rows } = result
+  console.log(JSON.stringify({
+    mode, notice, sha256: result.plan.sha256, ...result.plan.bounds, issuedRequests, actualCostMicroUsd,
+    simulatedRequests: rows.reduce((sum, r) => sum + r.usage.requests, 0),
+    simulatedCostMicroUsd: rows.some(r => r.costMicroUsd === null) ? null : rows.reduce((sum, r) => sum + r.costMicroUsd!, 0),
+    decision: report.decision, reason: report.reason, preflight: result.preflight,
+  }))
+}
+
+main()
