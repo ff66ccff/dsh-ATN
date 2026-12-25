@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import test from 'node:test'
+import { setImmediate as nextTurn } from 'node:timers/promises'
 import {
   MESH_CONTRACTS, runMeshConformance, type MeshConformanceAdapter, type MeshSeed, type MeshWorld,
 } from '../../conformance/mesh/index.mjs'
@@ -336,3 +337,59 @@ detects('commands.five-semantics', 'ignoring stale revisions for claim alone', w
     return w.command(tool, args, origin)
   },
 }))
+
+detects('binding.cross-workspace', 'an accepted message ID attached to a foreign denial', (w, seed) => ({
+  async command(tool, args, origin) {
+    const reply = await w.command(tool, args, origin)
+    if (origin.workspaceId !== seed.workspaceId && args.view === 'receipt') {
+      return { ...reply, messageId: (await w.snapshot()).received[0]?.messageId }
+    }
+    return reply
+  },
+}))
+
+detects('receipt.unknown-no-resend', 'requiring a receipt lookup to prevent a duplicate send', w => {
+  let lost = false
+  let recovered = false
+  return {
+    host(action, input) {
+      if (action === 'loseNextReceipt') lost = true
+      if (action === 'recover' && lost) recovered = true
+      return w.host(action, input)
+    },
+    command(tool, args, origin) {
+      if (args.view === 'receipt') recovered = false
+      if (recovered && args.action === 'send') origin.requestId += '-unrecognized'
+      return w.command(tool, args, origin)
+    },
+  }
+})
+
+test('Mesh waits for both concurrent calls before cleanup when one throws synchronously', async () => {
+  const premature: string[] = []
+  const result = await runMeshConformance({
+    async open(seed) {
+      const w = await referenceAdapter().open(seed)
+      let busy = ''
+      function delayed<T>(kind: string, fn: () => T | Promise<T>) {
+        if (busy) throw new Error('second ' + kind + ' failed')
+        busy = kind
+        return nextTurn().then<T>(fn).finally(() => { busy = '' })
+      }
+      return {
+        ...w,
+        command: (...args) => delayed('command', () => w.command(...args)),
+        host: (...args) => delayed('control', () => w.host(...args)),
+        close() {
+          if (busy) premature.push(busy)
+          return w.close()
+        },
+      }
+    },
+  })
+  assert.deepEqual(result.failures, [
+    { contract: 'keys.concurrent', message: 'second command failed' },
+    { contract: 'budget.concurrent-root', message: 'second control failed' },
+  ])
+  assert.deepEqual(premature, [])
+})
