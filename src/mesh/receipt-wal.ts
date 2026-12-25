@@ -2,19 +2,31 @@
 import { createHash } from 'node:crypto'
 import { open, type FileHandle } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
-import { copyReceiptPayload, ReceiptJournal, type Operation, type Receipt, type ReceiptEvent } from './receipts.ts'
+import {
+  copyReceiptEvent, copyReceiptOperation, copyReceiptPayload, ReceiptJournal,
+  type Operation, type Receipt, type ReceiptEvent,
+} from './receipts.ts'
 
 type Policy = (operation: Operation) => boolean
 type Scope = Parameters<ReceiptJournal['query']>[0]
 type Status = 'ready' | 'partial-tail' | 'write-unknown' | 'closed'
 
-/** Optional write fault injection. Recovery still flushes the verified file before reuse. */
+/** Test faults only. Hooks run inside the writer queue and must not await it. */
 export interface WalIO {
   write(file: FileHandle, bytes: Buffer, position: number): Promise<number>
   sync(file: FileHandle): Promise<void>
 }
 
+const startingPaths = new Set<string>()
 const writers = new Set<string>()
+
+async function release(file: FileHandle, lease?: string) {
+  try {
+    await file.close()
+  } finally {
+    if (lease && file.fd === -1) writers.delete(lease)
+  }
+}
 
 // Each LF-terminated frame stores only new entries, but its checksum covers the
 // entire history through this frame. Rebuild the core's v1 snapshot in one pass.
@@ -85,9 +97,14 @@ export class ReceiptWal {
   }
 
   static async #start(path: string, create: boolean, allow: Policy, io: Partial<WalIO>) {
-    const file = await open(path, create ? 'wx+' : 'r+', 0o600)
+    // Reserve the path before wx+ can expose an empty file to a racing open.
+    const name = process.platform === 'win32' ? path.toLowerCase() : path
+    if (startingPaths.has(name)) throw new Error('wal-busy')
+    startingPaths.add(name)
+    let file: FileHandle | undefined
     let leased: string | undefined
     try {
+      file = await open(path, create ? 'wx+' : 'r+', 0o600)
       const { dev, ino } = await file.stat({ bigint: true })
       const id = `${dev}:${ino}`
       if (writers.has(id)) throw new Error('wal-busy')
@@ -110,9 +127,10 @@ export class ReceiptWal {
       await syncDirectory(path)
       return wal
     } catch (error) {
-      if (leased) writers.delete(leased)
-      await file.close()
+      if (file) await release(file, leased)
       throw error
+    } finally {
+      startingPaths.delete(name)
     }
   }
 
@@ -131,7 +149,6 @@ export class ReceiptWal {
   async #append() {
     const { version, entries, checksum } = JSON.parse(await this.#journal.snapshot())
     if (version !== 1) throw new Error('invalid-snapshot')
-    if (this.#offset && entries.length === this.#count) return
     const line = JSON.stringify({ version, entries: entries.slice(this.#count), checksum })
     let bytes = Buffer.from(line + '\n')
     if ((await this.#file.stat()).size !== this.#offset) throw new Error('wal-changed')
@@ -161,25 +178,38 @@ export class ReceiptWal {
   }
 
   async begin(operation: Operation, payload: unknown) {
-    const op = Object.freeze({ ...operation })
+    const op = copyReceiptOperation(operation)
     const body = copyReceiptPayload(payload)
     return this.#serialize(async () => {
       const result = await this.#journal.begin(op, body)
       if (!result.dispatch) return result
       const receipt = await this.#commit(result.receipt)
-      if (this.#allow(op) !== true) throw new Error('unavailable')
+      try {
+        if (this.#allow(op) !== true) throw new Error('unavailable')
+      } catch (error) {
+        // Keep the claim, as on restart. No permit escaped and no compensating write is needed.
+        if (receipt.state === 'pending') this.#journal.transition(receipt, { type: 'lost' })
+        throw error
+      }
       return { dispatch: receipt.state === 'pending', receipt }
     })
   }
 
   transition(expected: Receipt, event: ReceiptEvent) {
-    const ticket = { ...expected }
-    const fact = { ...event }
-    return this.#serialize(() => this.#commit(this.#journal.transition(ticket, fact)))
+    const { key, fingerprint, state, effectId } = expected
+    const fact = copyReceiptEvent(event)
+    return this.#serialize(async () => {
+      // Recovery may already have added lost events in memory. A duplicate must not flush them.
+      const before = this.#journal.entryCount
+      const row = this.#journal.transition({ key, fingerprint, state, effectId }, fact)
+      if (this.#journal.entryCount === before) return row
+      return this.#commit(row)
+    })
   }
 
   query(scope: Scope) {
-    const filter = { ...scope }
+    const { workspaceId, rootId, runId, actorId } = scope
+    const filter = { workspaceId, rootId, runId, actorId }
     return this.#serialize(async () => this.#journal.query(filter).map(row =>
       this.#uncertain?.key === row.key ? this.#uncertain : row), true)
   }
@@ -187,8 +217,7 @@ export class ReceiptWal {
   close(): Promise<void> {
     this.#closing ??= this.#tail.then(async () => {
       this.#status = 'closed'
-      await this.#file.close()
-      writers.delete(this.#id)
+      await release(this.#file, this.#id)
     })
     return this.#closing
   }

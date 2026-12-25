@@ -45,6 +45,11 @@ function decodeKey(key: string): Operation {
   return Object.freeze({ workspaceId, rootId, runId, actorId, requestId, batchIndex })
 }
 
+/** Capture exactly the identity that admission and recovery pass to the policy. */
+export function copyReceiptOperation(operation: Operation): Operation {
+  return decodeKey(operationKey(operation))
+}
+
 // Only JSON data. Never let JSON.stringify silently omit a field or turn a hole into null.
 function canonical(value: unknown, ancestors = new Set<object>()): string {
   if (value === null || typeof value === 'string' || typeof value === 'boolean' || Number.isFinite(value)) {
@@ -91,6 +96,16 @@ export function copyReceiptPayload(payload: unknown): unknown {
   return JSON.parse(canonical(payload))
 }
 
+export function copyReceiptEvent(event: ReceiptEvent): ReceiptEvent {
+  const { type } = event
+  if (type === 'durable') return { type, effectId: event.effectId }
+  if (type === 'lost') {
+    const { effectId } = event
+    if (effectId !== undefined) return { type, effectId }
+  }
+  return { type }
+}
+
 function nextReceipt(receipt: Receipt, event: ReceiptEvent): Receipt {
   const { state, effectId } = receipt
   const unresolved = state === 'pending' || state === 'unknown'
@@ -130,6 +145,8 @@ export class ReceiptJournal {
     this.#allow = allow
   }
 
+  get entryCount(): number { return this.#entries.length }
+
   /** Authenticate and approve the whole operation before calling. Persist the claim before dispatch. */
   async begin(operation: Operation, payload: unknown): Promise<{ dispatch: boolean, receipt: Receipt }> {
     const key = operationKey(operation)
@@ -154,9 +171,7 @@ export class ReceiptJournal {
   /** Host-only compare-and-set. Reconciliation never grants dispatch, including after revocation. */
   transition(expected: Receipt, event: ReceiptEvent): Receipt {
     const { key, fingerprint, state, effectId } = expected
-    const fact: ReceiptEvent = event.type === 'durable' || (event.type === 'lost' && event.effectId !== undefined)
-      ? { type: event.type, effectId: event.effectId! }
-      : { type: event.type }
+    const fact = copyReceiptEvent(event)
     const current = this.#current.get(key)
     if (!current || current.fingerprint !== fingerprint) throw new Error('operation-conflict')
     const next = nextReceipt(current, fact)
