@@ -63,7 +63,10 @@ type Actor = Readonly<{ workspaceId: string, rootId: string, sessionId: string,
 type Receipt = { operationId: string, state: 'pending' | 'accepted' | 'unknown' | 'failed',
   messageId?: string, childId?: string, taskId?: string, revision?: number }
 type ReadTarget = { sessionId: string, cursor?: string }
+type VisibleRow = { kind: 'invited' | 'accepted' | 'opened' | 'task' | 'unknown',
+  at: string, actor: string, peer?: string, material?: { alias: string, version: string } }
 type MeshView = { epoch: string, revision: number, rows: readonly VisibleRow[],
+  active: number | null, remaining: Record<string, number | null>,
   next?: string, stop: 'open' | 'requested' | 'settled' | 'unknown' }
 interface ViewPort {
   snapshot(target: ReadTarget, signal: AbortSignal): Promise<MeshView>
@@ -117,7 +120,7 @@ interface ViewPort {
 
 ### 4.4 并发、回执与停止
 
-- **预算**。同一根使用一个可信原子账本。预留前满足 `已用 + 在途预留 + 本次上界 ≤ 硬限额`。模型以保守输入上界和实际强制的最大输出预留，每个重试重新检查。占用直到真实结算，再返还差额。计量未知保留上界。原生 running 是观测值，不可拿它代替原子预留。启动、驻留、停止和冷恢复都受限。超限返回剩余能力，模型决定改做什么。
+- **预算**。同一根使用一个可信原子账本。预留前满足 `已用 + 在途预留 + 本次上界 ≤ 硬限额`。保留已获准操作的查收和停机能力，不能靠轮询续命。模型以保守输入上界和实际强制的最大输出预留，每个重试重新检查。占用直到真实结算，再返还差额。计量未知保留上界。原生 running 是观测值，不可拿它代替原子预留。启动、驻留、停止和冷恢复都受限。超限返回剩余能力，模型决定改做什么。
 - **持久化**。首版单进程独占根，使用宿主支持持久事务的本地存储适配器，拟用 [Node 内置 SQLite](https://nodejs.org/api/sqlite.html) 的 `DatabaseSync` 的独立文件做首个验证，禁用扩展加载。事务中禁止网络等待，控制单次写入和锁等待时长。按工作区、根、run、调用者、原生稳定调用 ID 建唯一键，记录规范化请求指纹与最小回执。相同键相同内容返回已存状态，内容不同拒绝。运行代次用于鉴权，不能通过换代次绕过去重。恢复时若无法确认原调用 ID 的稳定性，保留未知，禁止自动重发。
 - **跨系统提交**。通过审查后，在一个本地事务内存 pending 和额度预留，再调用 DSH，取得受理 ID 后提交 accepted。能证明未生效的失败才标 failed 并释放预留。中间崩溃或信号丢失转 unknown。在调用 DSH 前禁止提交仍可因凭证缺失而失败的操作。若准入和宿主受理间无法保证授权稳定，须提供同一提交点的宿主支持，不能先写 pending 再用补偿满足拒绝原子性。用已知 childId、收件 ID、任务及版本对账，只有可证明同一操作的回执才能升级。读到可见任务不证明 flush 成功。没有可查询回执时保持未知。不得声称本地事务能让远端恰好执行一次。
 - **主动收缩**。普通结束交由原生完成，空闲与销毁分开统计。用户停止通过可信宿主事件将 run 改为 requested 并封锁新准入，向在途请求传递 abort，按持有的 activation 调用 dispose，追踪所有后代和已接受消息的可能唤醒。`interrupt` 仅请求中断。确认无在途、无可重启的旧代次才标 settled。进程重启默认封闭，未能证明状态显示 unknown。宿主普通停止能否可靠映射整树关闭须实测。
@@ -141,11 +144,36 @@ ctx.inject(['betterSidebar'], scope => {
 
 ## 5. 测试入口与验证命令
 
-当前核对版本行为可在仓库根运行以下命令，依赖已检出的两个上游和可解析的 semver。第一行应打印运行时版本及 undefined，第二行的模拟正式版应给出 engines 不匹配。
+以下 PowerShell 片段在仓库根运行，依赖已检出的两个上游和可解析的 semver。本次验证使用 Node 24.19.0 与 semver 7.8.6。六项投影断言只使用合成快照，六项清单断言只验证版本与范围。
 
 ```powershell
-node --input-type=module -e "import * as d from './upstream/deepseek-harness/packages/boot/app-boot/src/plugin-compatibility.ts'; import b from './upstream/DSH-better-sidebar/package.json' with {type:'json'}; console.log(d.getDshRuntimeVersion(),d.evaluatePluginCompatibility(b))"
-node --input-type=module -e "import * as d from './upstream/deepseek-harness/packages/boot/app-boot/src/plugin-compatibility.ts'; import b from './upstream/DSH-better-sidebar/package.json' with {type:'json'}; console.log(d.evaluatePluginCompatibility(b,{},'0.4.0'))"
+@'
+import {getDshRuntimeVersion,evaluatePluginCompatibility} from './upstream/deepseek-harness/packages/boot/app-boot/src/plugin-compatibility.ts'
+import semver from 'semver'
+import sidebar from './upstream/DSH-better-sidebar/package.json' with {type:'json'}
+import assert from 'node:assert/strict'
+import {teamProjectionOf} from './upstream/DSH-better-sidebar/src/client/tasks/team-projection.ts'
+import {subagentCatalogs} from './upstream/DSH-better-sidebar/src/client/tasks/subagent-catalog.ts'
+const root={state:'idle',values:{}}
+const p={r:root}
+assert.equal(teamProjectionOf(p,'r'), undefined)
+assert.equal(subagentCatalogs(p).r.state,'loading')
+root.values={agentTeam:{enabled:false,tasks:[]},subagentCatalog:[{id:'a'}]}
+assert.equal(teamProjectionOf(p,'r'), undefined)
+assert.equal(subagentCatalogs(p).r.state,'ready')
+root.values.agentTeam={enabled:true,tasks:[],failure:'fixture'}
+assert.equal(teamProjectionOf(p,'r').failure,'fixture')
+assert.equal(subagentCatalogs(p).r.entries[0].id,'a')
+console.log('six projection checks ok')
+const v=getDshRuntimeVersion()
+assert.equal(v,'0.4.0-alpha.1')
+assert.equal(sidebar.version,'0.36.0')
+assert.equal(evaluatePluginCompatibility(sidebar),undefined)
+assert.equal(evaluatePluginCompatibility(sidebar,{},'0.4.0').exempted,false)
+assert.equal(semver.satisfies(v,sidebar.engines.dsh),false)
+assert.equal(semver.satisfies(v,sidebar.peerDependencies['@deepseek-ai/dsh-agent'],{includePrerelease:true}),false)
+console.log('six manifest checks ok')
+'@ | node --input-type=module
 ```
 
 现有保护回归入口如下。仅在对应测试与环境就绪后运行，不能由此推断新方案通过。
