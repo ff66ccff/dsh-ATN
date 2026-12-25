@@ -13,7 +13,7 @@
 - 2026-12-25 UTC，本次按用户明确要求由顶层会话亲自完成设计阶段，未派发子任务。会话元数据的模型为 `ccs-pirte-copy/gpt-6.3-astra`。下方派发与 leader 约束继续保留。
 - 已分步提交并普通推送至 `origin/feat/autonomous-mesh`。`a0b5882` [独立调研](docs/specs/autonomous-mesh/research.md)，`62f4879` [产品设计](docs/specs/autonomous-mesh/design.md)，`a966530` [技术规格](docs/specs/autonomous-mesh/spec.md)，`7ec780f` [切片与基准](docs/specs/autonomous-mesh/tasks.md)，`5f68427` 补充可执行的 12 项检查与只读视图字段。四份均为 `draft (2026-12-25)`，未冻结。
 - 当前草案给模型看、邀、发、读、记五种操作，最后一项随原生 Team 开关提供。模型可独做或自主形成与收缩联系网络。首版建议用同根只读材料验证，用户在原生右栏区分受理与查阅。不得把读过等同于采纳。
-- 本轮只改设计文档与本交接单。下一代协议仅为草案，尚无业务源码、测试、benchmark 驱动或发布物。
+- 上一轮只改设计文档与本交接单。T2 已在独立 `feat/mesh-t2` worktree 完成红灯、最小适配器和宿主阻塞报告，设计稿仍为草案。
 
 ## 3. 已运行验证与真实结果
 
@@ -34,7 +34,17 @@
 
 新会话首句发送：`阅读 HANDOFF.md 继续执行`。
 
-## 5. 关键约束与已排雷结论
+## 5. T2 当前交接状态
+
+- 独立 worktree：`E:\dsh-ATN-t2`。分支：`feat/mesh-t2`。主工作树 `E:\dsh-ATN` 未编辑。
+- 红灯提交：`be9ae244d8c1bc2477b4047b832b5f9392989076`，`test(mesh): add native T2 peer routing red fixture [red]`。已推送 `origin/feat/mesh-t2`。
+- 绿灯提交：`09366e3be3cc9ea139845317b1eafb24cedad639`，`feat(mesh): add native T2 custody adapter`。已推送 `origin/feat/mesh-t2`。
+- 新增 `src/mesh/runtime.ts` 只负责按需读取凭证、受众、workspaceId 和 grant epoch 检查，邀请、名称解析、收件投递和冷恢复继续走 DSH 原生服务。未修改旧 CCE/VAF 或 Sidebar 白名单。
+- 原生基线通过 3 项。策略聚焦用例通过 10/10。固定上下文与信息边界保护通过 29/29。`npm run typecheck`、`npm run build` 和 `git diff --check` 通过。
+- 完整 T2 入口为 13 项，10 项通过、3 项保留红灯。红灯分别是未读拒发仍产生宿主 step/tool/retry 持久事件、撤权竞态仍可先接受冷恢复消息、撤权后旧正文仍进入下一次模型请求。详见 `docs/specs/autonomous-mesh/t2-report.md`。
+- 这 3 项需要 DSH 在 pre-step、inbox/activation admission 和恢复上下文过滤处提供宿主原子边界。不得在插件测试中改成 skip、删除快照断言或伪造通过。
+
+## 6. 关键约束与已排雷结论
 
 - **模型限制**：只能派发 `ccs-pirte-copy/gpt-6.3-astra`；禁止 `ccs-pirten/gpt-6.3-astra` 及其他槽位。该模型不启用自动上下文压缩，单会话约 78–80 轮或接近 180K–200K tokens 必须再次写 HANDOFF 并停下。短任务、限制工具调用数、及时落盘提交。
 - **Leader 约束**：leader 只负责拆解、派发、审查、集成和验收，不自行编码或调研；用户明确要求大改而非沿用旧 CCE/VAF 打补丁。
