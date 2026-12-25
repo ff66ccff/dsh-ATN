@@ -58,6 +58,8 @@ export type {
   TraceKind,
   TraceRoute,
 } from './mesh/index.ts'
+export { createCustodyGuard, meshLogExclusion, installMeshCustodyMiddleware } from './mesh/index.ts'
+export type { Claim, CustodyPolicy, CustodyChannel, CustodyVerdict, MeshCustodyPolicyForSession } from './mesh/index.ts'
 export type { MeshObserverSource, MeshObserverBinding, MeshObserverHistory } from './mesh/observer.ts'
 export type { MeshSnapshot } from './mesh/observer-schema.ts'
 export {
