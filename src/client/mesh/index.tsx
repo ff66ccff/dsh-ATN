@@ -1,5 +1,5 @@
 /** Minimal read-only mesh observer tab. Authorization and projection stay on the host. */
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client'
@@ -9,6 +9,8 @@ import { meshSnapshot, type MeshSnapshot } from '../../mesh/observer-schema.ts'
 type MeshNotice = 'revoked' | 'disconnected' | 'reconnected'
 /** The trusted client bridge reports grant, login, workspace and connection changes. */
 export interface MeshObserverLifecycle {
+  /** Versioned bridges read this from the live authority independently of the RPC response. */
+  currentEpoch?(sessionId: string): string | undefined
   /** Report an existing revocation or disconnect synchronously on subscription. */
   subscribe(listener: (notice: MeshNotice) => void): () => void
 }
@@ -35,6 +37,7 @@ export function apply(ctx: Context): void {
     const connection = inner.get('connection') as ConnectionHandle
     const lifecycle = inner.meshObserverLifecycle
     const observer: MeshObserver = {
+      currentEpoch: lifecycle.currentEpoch?.bind(lifecycle),
       subscribe: listener => lifecycle.subscribe(listener),
       async snapshot(target, signal) {
         const reply = await connection.rpc.call('/api', 'meshObserver/snapshot', { args: { target } }, signal)
@@ -100,6 +103,7 @@ function MeshPanel({ observer, sessionId, lifetime }: {
   const [snapshot, setSnapshot] = useState<MeshSnapshot | null>(null)
   const [error, setError] = useState('')
   const [refresh, setRefresh] = useState(0)
+  const revision = useRef(-1)
 
   useEffect(() => {
     if (lifetime.aborted) return
@@ -108,16 +112,36 @@ function MeshPanel({ observer, sessionId, lifetime }: {
     setSnapshot(null)
     setLoading(true)
     setError('')
-    void observer.snapshot({ sessionId }, signal).then(value => {
-      if (signal.aborted) return
-      setSnapshot(value)
-      if (value === null) setError('无权限查看协作记录。')
-      setLoading(false)
-    }, () => {
-      if (signal.aborted) return
-      setError('加载失败，请刷新重试。')
-      setLoading(false)
-    })
+    async function read() {
+      try {
+        const epoch = observer.currentEpoch?.(sessionId)
+        if (observer.currentEpoch && !epoch) {
+          setError('无权限查看协作记录。')
+          return
+        }
+        const value = await observer.snapshot({ sessionId }, signal)
+        if (signal.aborted) return
+        const view = value?.view
+        if (!value || view?.epoch !== epoch || observer.currentEpoch?.(sessionId) !== epoch
+          || (view && view.sessionId !== sessionId)) {
+          setError('无权限查看协作记录。')
+          return
+        }
+        if (view) {
+          if (!Number.isSafeInteger(view.revision) || view.revision < 0 || view.revision < revision.current) {
+            setError('记录版本过旧，请稍后刷新。')
+            return
+          }
+          revision.current = view.revision
+        }
+        setSnapshot(value)
+      } catch {
+        if (!signal.aborted) setError('加载失败，请刷新重试。')
+      } finally {
+        if (!signal.aborted) setLoading(false)
+      }
+    }
+    void read()
     return () => request.abort()
   }, [observer, sessionId, lifetime, refresh])
 
