@@ -9,7 +9,7 @@ const digest = (text: string) => createHash('sha256').update(text).digest('hex')
 export function fixture(n: number, selected: readonly typeof families[number][] = families) {
   return {
     version: 1, phase: 'holdout', tier: 'strong', protocolSha256: digest('synthetic protocol'),
-    orderSeed: 321, seeds: [17, 31, 47], minPerFamily: 30, maxMicroUsdPerToken: 5,
+    orderSeed: 321, seeds: [17, 31, 47], minPerFamily: 30, maxMicroUsdPerToken: 5 as number | null,
     limits: { tokens: 120000, requests: 64, elapsedMs: 600000, concurrency: 4, spawns: 8, readBytes: 262144 },
     questions: selected.flatMap(family => Array.from({ length: n }, (_, i) => {
       const id = family + '-' + i
