@@ -19,6 +19,7 @@ export function parseCommand(input: unknown): Command {
   const value = typeof input === 'string' ? parseJson(input) : dataCopy(input)
   const parsed = commandSchema.safeParse(value)
   if (!parsed.success) reject()
+  checkProjection(parsed.data)
   return parsed.data
 }
 
@@ -50,6 +51,18 @@ export type Fragment = z.infer<typeof fragmentSchema>
 export type RequestV1 = z.infer<typeof requestSchema>
 export type SignedRequest = RequestV1 & { signature: string }
 
+// The schema returns ordinary objects. An omitted optional field must stay absent.
+function checkProjection(command: Command, grant?: Grant): void {
+  for (const field of ['cursor', 'offset', 'bytes', 'refs']) {
+    if (field in command && !Object.hasOwn(command, field)) reject()
+  }
+  if (grant) {
+    for (const field of ['opened', 'share']) {
+      if (field in grant && !Object.hasOwn(grant, field)) reject()
+    }
+  }
+}
+
 export interface HostContext {
   readonly actor: Actor
   readonly publicKey: KeyObject
@@ -80,7 +93,7 @@ function admit(raw: string, host: HostContext) {
   if (typeof signature !== 'string' || !/^[\w-]{86}$/.test(signature)) reject('invalid-signature')
   const result = requestSchema.safeParse(body)
   if (!result.success) reject()
-  // Sign and authorize exactly the validated wire fields, before schema projection.
+  // Verify and authorize the original fields. Never substitute the schema's output.
   const request = body as RequestV1
   const bytes = requestSigningBytes(request)
   const proof = Buffer.from(signature, 'base64url')
@@ -94,7 +107,9 @@ function admit(raw: string, host: HostContext) {
   }
   if (!valid) reject('invalid-signature')
   if (canonicalJson(request.actor) !== fromHost(() => canonicalJson(host.actor))) reject('actor-mismatch')
-  return { request: result.data, range: authorize(request) }
+  const range = authorize(request)
+  checkProjection(result.data.command, result.data.grant)
+  return { request: result.data, range }
 }
 
 function sameVersion(a: Pointer, b: Pointer): boolean {
@@ -110,6 +125,11 @@ function covered(ref: Fragment, ranges: Fragment[] = []): boolean {
     if (cursor >= ref.end) return true
   }
   return false
+}
+
+// Only the host can attest UTF-8 boundaries without reopening a protected snapshot.
+function attestedEndpoint(ref: Fragment, offset: number, ranges: Fragment[] = []): boolean {
+  return ranges.some(r => sameVersion(r, ref) && (r.start === offset || r.end === offset))
 }
 
 function authorize({ actor, grant, command }: RequestV1): Fragment | undefined {
@@ -129,6 +149,11 @@ function authorize({ actor, grant, command }: RequestV1): Fragment | undefined {
     const refs = command.refs ?? []
     if (!refs.every(ref => covered(ref, grant.opened))) reject('evidence-not-owned')
     if (!refs.every(ref => covered(ref, grant.share))) reject('grant-denied')
+    for (const ref of refs) {
+      for (const offset of [ref.start, ref.end]) {
+        if (!attestedEndpoint(ref, offset, grant.opened) && !attestedEndpoint(ref, offset, grant.share)) reject('invalid-range')
+      }
+    }
   }
 }
 
@@ -161,8 +186,10 @@ export interface ControlledFragment {
 export function readFragment(raw: string, host: HostContext, snapshot: Pointer & { text: string }): ControlledFragment {
   const admitted = admit(raw, host)
   const { range } = admitted
-  if (!range || !fromHost(() => snapshot && Object.hasOwn(snapshot, 'id') && Object.hasOwn(snapshot, 'version')
-    && Object.hasOwn(snapshot, 'text') && sameVersion(range, snapshot))) reject('grant-denied')
+  if (!range) reject('grant-denied')
+  const matches = fromHost(() => snapshot && Object.hasOwn(snapshot, 'id') && Object.hasOwn(snapshot, 'version')
+    && Object.hasOwn(snapshot, 'text') && sameVersion(range, snapshot))
+  if (!matches) reject('grant-denied')
   checkHistory(admitted, host)
   const content = fromHost(() => snapshot.text)
   if (typeof content !== 'string' || /[\uD800-\uDFFF]/u.test(content)) reject('invalid-range')
