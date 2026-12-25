@@ -372,6 +372,31 @@ test('T5 a versioned bridge rejects unmarked, wrong-session, stale and delayed e
   assert.match(h.main.textContent!, /material-1/)
 })
 
+test('T5 reconnect while hidden resumes only the newly visible session', async t => {
+  const h = await mount(t)
+  await h.show('A')
+  await h.notify('disconnected')
+  await h.show('A', false)
+  await h.notify('reconnected')
+  assert.equal(h.requests.length, 1)
+  await h.show('B')
+  assert.deepEqual(h.requests.map(r => r.target), [{ sessionId: 'A' }, { sessionId: 'B' }])
+  await h.reply(1, response('fresh-B'))
+  await h.reply(0, response('stale-A'))
+  assert.match(h.main.textContent!, /fresh-B/)
+  assert.doesNotMatch(h.main.innerHTML, /stale-A/)
+})
+
+test('a bare Remote without invalidation support cannot render or read protected facts', async t => {
+  const h = await mount(t, offlineRegistry(), {}, false)
+  let calls = 0
+  h.ctx.provide('meshObserver', { snapshot: async () => { calls++; return response('UNBOUND') } })
+  await h.show('A')
+  assert.match(h.main.textContent!, /不可用/)
+  assert.doesNotMatch(h.main.innerHTML, /UNBOUND|CANARY/)
+  assert.equal(calls, 0)
+})
+
 const facts: MeshPage['rows'] = [
   { kind: 'received', actor: '甲', peer: '乙', at: '10:01', persistence: 'confirmed' },
   { kind: 'opened', actor: '乙', at: '10:02', material: { alias: '方案', version: 'v2' } },
