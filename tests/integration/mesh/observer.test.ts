@@ -100,6 +100,31 @@ test('T5 server — guessed and absent sessions and a granted ID in a different 
   success(missing, null)
 })
 
+test('T5 server — an authorized lookup cannot return a record for a different session', async t => {
+  const { rpc, owner, selected, records } = await observerHost(t)
+  records.set(target.sessionId, { ...selected, sessionId: 'A' })
+  success(await rpc(owner), null)
+})
+
+test('T5 server — malformed display fields cannot carry private data across the wire', async t => {
+  const { rpc, owner, selected } = await observerHost(t)
+  // Simulate corrupt history in a permitted field, alongside a valid read.
+  Object.assign(selected.contacts[0], { acceptedAt: { body: 'PRIVATE-MESSAGE' } })
+  success(await rpc(owner), null)
+})
+
+for (const changed of ['loginEpoch', 'grantEpoch'] as const) {
+  test(`T5 server — a request dispatched before a ${changed} rotation cannot use the new grant`, async t => {
+    const { rpc, owner, state, bindings } = await observerHost(t)
+    state.afterRead = () => {
+      if (changed === 'loginEpoch') state.loginEpoch++
+      bindings.get(owner)![changed]++
+    }
+    success(await rpc(owner), null)
+    success(await rpc(owner), visible)
+  })
+}
+
 for (const [revoked, expected] of [
   ['root', null],
   [target.sessionId, null],
