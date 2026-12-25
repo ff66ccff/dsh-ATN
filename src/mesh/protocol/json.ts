@@ -33,6 +33,7 @@ export function canonicalJson(value: unknown): string {
     const array = Array.isArray(item)
     const proto = Object.getPrototypeOf(item)
     if (array ? proto !== Array.prototype : proto !== Object.prototype && proto !== null) reject()
+    if ('toJSON' in item) reject()
     const keys = Object.keys(item)
     if (Reflect.ownKeys(item).length !== keys.length + (array ? 1 : 0)) reject()
     if (array && keys.length !== item.length) reject()
@@ -50,22 +51,28 @@ export function canonicalJson(value: unknown): string {
 
 // Schema validators can read inherited properties, even on JSON.parse results.
 // Keep records prototype-free until both validation and authorization finish.
-function decode(raw: string): unknown {
-  return JSON.parse(raw, (_, item: unknown) => {
-    if (item && typeof item === 'object' && !Array.isArray(item)) Object.setPrototypeOf(item, null)
-    return item
-  })
+function isolate(value: unknown, depth = 0): unknown {
+  if (depth > 32) reject()
+  if (!value || typeof value !== 'object') return value
+  if ('toJSON' in value) reject()
+  if (!Array.isArray(value)) Object.setPrototypeOf(value, null)
+  for (const [key, item] of Object.entries(value)) {
+    // A setter on an ordinary schema output could consume a verified field.
+    if (Object.hasOwn(Object.prototype, key)) reject()
+    isolate(item, depth + 1)
+  }
+  return value
 }
 
 export function dataCopy(value: unknown): unknown {
-  return decode(canonicalJson(value))
+  return isolate(JSON.parse(canonicalJson(value)))
 }
 
 export function parseJson(raw: string): unknown {
   if (typeof raw !== 'string') reject()
   let parsed: unknown
   try {
-    parsed = decode(raw)
+    parsed = JSON.parse(raw)
   } catch {
     reject()
   }
@@ -83,5 +90,5 @@ export function parseJson(raw: string): unknown {
       names.add(name)
     } else if (!token.startsWith('"') && (!/^-?\d+$/.test(token) || token === '-0')) reject()
   }
-  return parsed
+  return isolate(parsed)
 }
