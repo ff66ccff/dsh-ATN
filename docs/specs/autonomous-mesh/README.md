@@ -2,7 +2,7 @@ Status: draft (2026-12-25)
 
 # 自治协作出站审计
 
-[机器地图](egress-map.json) 对照 [规格 §4.3](spec.md)、[T1 复现](t1-admission.md)、[T2 结果](t2-report.md) 和 [宿主审查](review.md)。**整轮拒绝仍有可见副作用，生产 Mesh 保持关闭。** 所有统计从地图计算。校验命令成功只确认清单完整性和锚点一致性。
+[机器地图](egress-map.json) 对照 [规格 §4.3](spec.md)、[T1 复现](t1-admission.md)、[T2 结果](t2-report.md) 和 [宿主审查](review.md)。收尾统计见[出站地图收尾报告](egress-map-report.md)。**整轮拒绝仍有可见副作用，生产 Mesh 保持关闭。** 所有统计从地图计算。校验命令成功只确认清单完整性和锚点一致性。
 
 ## 此次负例复跑
 

@@ -14,15 +14,16 @@ const map = JSON.parse(read(join(docs, 'egress-map.json')))
 
 // Independent coverage floor. New boundaries require review here and in the map.
 const required = `
-turn.start inbox.splice step.start request.messages request.header request.context request.replay
+api.status turn.start inbox.splice agent.pre-step step.start agent.request request.messages request.header request.context request.replay
 llm.stream assistant.stream assistant.message assistant.attempt assistant.interrupted
 session.event session.jsonl session.checkpoint
-tool.call tool.approval tool.execute tool.observe tool.result tool.error tool.log
-request.finish agent.error step.end turn.end
+tool.call tool.pre tool.approval tool.execute tool.post tool.observe tool.result tool.context tool.error tool.log
+request.finish agent.error step.end agent.stopping turn.end
 provider.http provider.headers provider.files provider.failure provider.log provider.packages remote.log remote.accept
 telemetry.feedback telemetry.product title.request title.write compaction.request llm.retry
 subagent.directory subagent.start subagent.inbox subagent.settlement subagent.end subagent.result
 team.task team.read team.projection projection.live projection.cache
+api.activity api.lifecycle api.list api.search api.state api.attachment
 api.frames api.history api.wait api.follow api.control api.projections api.error api.rpc-error api.export
 client.cache sidebar.tasks remote.owner mesh.observer
 `.trim().split(/\s+/u)
@@ -53,7 +54,7 @@ const observations = {
 }
 
 // Review changes to ID-to-site bindings and V2 crosswalk independently of file contents.
-const bindingsDigest = '116ef2a01b9dc0023d0ae049ae5e444ff1b1d60e2225945ac39b7b747fdafec5'
+const bindingsDigest = '3a0af510d682de829d7813a75b151be5bb40c1db0a3bcdbfe6969f00ae733283'
 const channel = (data, id) => data.channels.find(row => row.id === id)
 
 function shape(value, fields, where) {
