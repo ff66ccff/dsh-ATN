@@ -16,6 +16,8 @@ import { FleetView } from '../../src/client/FleetView.tsx'
 import { ObserverHost } from '../../src/client/NetworkAction.tsx'
 import type { AtnFleetSnapshot } from '../../src/observer-schema.ts'
 import type { TabDescriptor } from 'dsh-better-sidebar'
+import { registerCceViewTests } from './cce-view.test.tsx'
+import { registerCceSidebarTests } from './cce-sidebar.test.tsx'
 
 let dom: JSDOM
 let root: Root
@@ -263,25 +265,28 @@ test('renders directed adjacency separately from birth links and node task resul
   assert.equal(source.calls.length, 1, 'Selection and view controls issue no network mutations')
 })
 
-test('SIDEBAR-ABSENT: apply registers a usable structured header fallback without the optional service', async () => {
+test('SIDEBAR-ABSENT: apply registers ATN, CCE, and VAF header fallbacks without the optional service', async () => {
   const ctx = new Context()
-  let headers = 0
+  const headers: { id: string }[] = []
   ctx.provide('slots', { inject: (_name: string, install: () => () => void) => ctx.effect(install),
-    register: () => { headers++; return () => { headers-- } } })
+    register: (descriptor: { id: string }) => { headers.push(descriptor); return () => { headers.splice(headers.indexOf(descriptor), 1) } } })
   ctx.provide('locale', { register: () => () => {}, bind: () => (key: keyof typeof zh) => zh[key] })
+  ctx.provide('sessions', { list: { getSnapshot: () => sessions, subscribe: subscribeSessions }, refreshProjections: async () => {} })
   ctx.provide('connection', { rpc: { call: async () => ({ ok: true, value: snapshot() }) } })
   try {
     await ctx.plugin(ClientPlugin)
-    assert.equal(headers, 1)
+    assert.deepEqual(headers.map(row => row.id), ['atn-network', 'cce-mesh', 'vaf-control-plane'])
+    assert.ok(document.querySelector('style[data-plugin="dsh-atn-vaf"]'), 'VAF owns its primary fallback styles')
     await render(async () => snapshot())
     await click(button(zh.trigger))
     assert.ok(document.querySelector('table'), 'fallback displays the node table')
     assert.match(document.body.textContent!, /Inspect actual network/)
   } finally { await ctx.fiber.dispose() }
-  assert.equal(headers, 0)
+  assert.equal(headers.length, 0)
+  assert.equal(document.querySelector('style[data-plugin="dsh-atn-vaf"]'), null)
 })
 
-test('SIDEBAR-PRESENT: registers one namespaced tab and releases it on plugin unload', async () => {
+test('SIDEBAR-PRESENT: registers ATN, CCE, and VAF tabs and releases all on plugin unload', async () => {
   const ctx = new Context()
   const registrations: { id: string }[] = []
   let disposed = 0
@@ -294,9 +299,9 @@ test('SIDEBAR-PRESENT: registers one namespaced tab and releases it on plugin un
   } })
   try {
     await ctx.plugin(ClientPlugin)
-    assert.deepEqual(registrations.map(row => row.id), ['atn-network'])
+    assert.deepEqual(registrations.map(row => row.id), ['atn-network', 'cce-mesh', 'vaf-control-plane'])
   } finally { await ctx.fiber.dispose() }
-  assert.equal(disposed, 1)
+  assert.equal(disposed, 3)
 })
 
 test('SIDEBAR-PENDING: a required missing module blocks its apply, but late optional child registration does not block the header', async () => {
@@ -314,18 +319,47 @@ test('SIDEBAR-PENDING: a required missing module blocks its apply, but late opti
   ctx.provide('connection', { rpc: { call: async () => ({ ok: true, value: snapshot() }) } })
   try {
     const plugin = await ctx.plugin(ClientPlugin)
-    assert.equal(headers, 1)
+    assert.equal(headers, 3)
     const provider = await ctx.plugin((inner: Context) => {
       inner.provide('betterSidebar', { registerTab: () => { tabs++; return () => { releases++ } } })
     })
     await new Promise(resolve => setTimeout(resolve, 0))
-    assert.equal(tabs, 1)
+    assert.equal(tabs, 3)
     await provider.dispose()
-    assert.equal(releases, 1)
-    assert.equal(headers, 1, 'losing the provider preserves the usable fallback')
+    assert.equal(releases, 3)
+    assert.equal(headers, 3, 'losing the provider preserves all usable fallbacks')
     await plugin.dispose()
     assert.equal(headers, 0)
   } finally { await ctx.fiber.dispose() }
+})
+
+test('VAF-SESSIONS-PENDING: late sessions add only VAF contributions and provider loss preserves ATN/CCE', async () => {
+  const ctx = new Context()
+  let headers = 0
+  ctx.provide('slots', { inject: (_name: string, install: () => () => void) => ctx.effect(install),
+    register: () => { headers++; return () => { headers-- } } })
+  ctx.provide('locale', { register: () => () => {}, bind: () => (key: keyof typeof zh) => zh[key] })
+  ctx.provide('connection', { rpc: { call: async () => ({ ok: true, value: snapshot() }) } })
+  let provider: Awaited<ReturnType<Context['plugin']>> | undefined
+  try {
+    const plugin = await ctx.plugin(ClientPlugin)
+    assert.equal(headers, 2, 'ATN and CCE do not depend on VAF sessions')
+    assert.equal(document.querySelector('style[data-plugin="dsh-atn-vaf"]'), null)
+    provider = await ctx.plugin((inner: Context) => {
+      inner.provide('sessions', { list: { getSnapshot: () => sessions, subscribe: subscribeSessions }, refreshProjections: async () => {} })
+    })
+    await new Promise(resolve => setTimeout(resolve, 0))
+    assert.equal(headers, 3, 'late sessions activate the isolated VAF header fallback')
+    assert.ok(document.querySelector('style[data-plugin="dsh-atn-vaf"]'))
+    await provider.dispose()
+    assert.equal(headers, 2, 'losing sessions removes VAF without removing ATN/CCE')
+    assert.equal(document.querySelector('style[data-plugin="dsh-atn-vaf"]'), null)
+    await plugin.dispose()
+    assert.equal(headers, 0)
+  } finally {
+    if (provider !== undefined) await provider.dispose()
+    await ctx.fiber.dispose()
+  }
 })
 
 test('SIDEBAR-VISIBLE: inactive tabs pause, active tabs serialize requests, and preset changes abort and reset', async () => {
@@ -389,16 +423,17 @@ test('VIEW-PROPS: displays quotas, bounded submission history, abandoned attempt
 
 test('SIDEBAR-MENU: descriptor gates non-ATN sessions and uses right sidebar rather than bottom-only', async () => {
   const ctx = new Context()
-  let tab: TabDescriptor | undefined
+  const tabs = new Map<string, TabDescriptor>()
   const localeSnapshot = {}
   ctx.provide('slots', { inject: (_name: string, install: () => () => void) => ctx.effect(install), register: () => () => {} })
   ctx.provide('locale', { register: () => () => {}, bind: () => (key: keyof typeof zh) => zh[key],
     getSnapshot: () => localeSnapshot, subscribe: () => () => {} })
   ctx.provide('sessions', { list: { getSnapshot: () => sessions, subscribe: subscribeSessions } })
   ctx.provide('connection', { rpc: { call: async () => ({ ok: true, value: snapshot() }) } })
-  ctx.provide('betterSidebar', { registerTab: (descriptor: TabDescriptor) => { tab = descriptor; return () => {} } })
+  ctx.provide('betterSidebar', { registerTab: (descriptor: TabDescriptor) => { tabs.set(descriptor.id, descriptor); return () => {} } })
   try {
     await ctx.plugin(ClientPlugin)
+    const tab = tabs.get('atn-network')!
     assert.ok(tab)
     await act(async () => setPreset('session-a', 'standard'))
     assert.equal(tab.available!(ctx, { sessionId: 'session-a' }, {}), false)
@@ -410,3 +445,6 @@ test('SIDEBAR-MENU: descriptor gates non-ATN sessions and uses right sidebar rat
     assert.match(document.body.textContent!, /Inspect actual network/)
   } finally { await act(async () => root.render(null)); await ctx.fiber.dispose() }
 })
+
+registerCceViewTests({ render: element => act(async () => { root.render(element) }) })
+registerCceSidebarTests({ render: element => act(async () => { root.render(element) }) })

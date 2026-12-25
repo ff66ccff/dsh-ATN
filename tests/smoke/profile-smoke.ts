@@ -16,8 +16,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { load } from 'js-yaml'
-import { entryListSchema } from '@deepseek-ai/cordis-plugin-include'
+import { parseEntryYaml } from '@deepseek-ai/cordis-plugin-include'
 
 /** Per-command timeout; the launcher must never wait for interactive input. */
 const TIMEOUT_MS = 180_000
@@ -84,7 +83,7 @@ async function dsh(home: string, args: string[]): Promise<{ exitCode: number; st
 
 /** Rows of a composed `--dump-config` document, keyed by row id. */
 function rowsOf(config: string): Map<string, string> {
-  const rows = load(config, { schema: entryListSchema }) as { id: string }[]
+  const rows = parseEntryYaml(config) as { id: string }[]
   // Keep each preset's children inside its own row. Repeated child ids such as
   // persona or tool-fs must not hide changes to a different preset.
   return new Map(rows.map(row => [row.id, JSON.stringify(row)]))
@@ -136,20 +135,23 @@ async function main(): Promise<void> {
     const after = await dsh(home, ['--profile', atnName, '--dump-config'])
     if (after.exitCode !== 0) throw new Error(`--dump-config failed: ${after.stderr}`)
     const composed = after.stdout
-    for (const needle of ['# == dsh-atn', 'name: dsh-atn', 'name: dsh-atn/tools']) {
+    for (const needle of ['# == dsh-atn', 'name: dsh-atn', 'name: dsh-atn/tools', 'name: dsh-atn/cce', 'name: dsh-atn/cce/tools', 'name: dsh-atn/cce/model-guard', 'name: dsh-atn/vaf', 'name: dsh-atn/vaf/tools']) {
       if (!composed.includes(needle)) throw new Error(`composed config is missing "${needle}"`)
     }
     if (!composed.includes('id: preset-atn')) throw new Error('ATN preset declaration is absent')
-    report.push({ step: 'PROFILE-02 loader composes the bundle layer', command: `dsh --profile ${atnName} --dump-config`, exitCode: 0, detail: 'host runtime and standalone ATN preset are present' })
+    if (!composed.includes('id: preset-cce')) throw new Error('CCE preset declaration is absent')
+    if (!composed.includes('id: preset-vaf')) throw new Error('VAF preset declaration is absent')
+    report.push({ step: 'PROFILE-02 loader composes the bundle layer', command: `dsh --profile ${atnName} --dump-config`, exitCode: 0, detail: 'host runtime, ATN/CCE/VAF services, presets, model tools and budget guard are present' })
 
     // Compare complete existing rows, including nested presets, permissions
     // and models. Only the disposable profile's own path is normalized.
     const baseRows = rowsOf(before.stdout)
     const atnRows = rowsOf(composed)
+    if (!atnRows.get('vaf')?.includes('"name":"dsh-atn/vaf"')) throw new Error('VAF service declaration is absent')
     const normalize = (row: string): string => row.replaceAll(baseName, '<profile>').replaceAll(atnName, '<profile>')
     const removed = [...baseRows.keys()].filter(id => !atnRows.has(id))
     if (removed.length > 0) throw new Error(`the bundle removed rows: ${removed.join(', ')}`)
-    const added = [...atnRows.keys()].filter((id) => !['atn', 'preset-atn'].includes(id) && !baseRows.has(id))
+    const added = [...atnRows.keys()].filter((id) => !['atn', 'preset-atn', 'cce', 'preset-cce', 'vaf', 'preset-vaf'].includes(id) && !baseRows.has(id))
     const changed = [...baseRows.keys()].filter((id) => atnRows.has(id) && normalize(atnRows.get(id)!) !== normalize(baseRows.get(id)!))
     if (added.length > 0) throw new Error(`the bundle added unexpected rows: ${added.join(', ')}`)
     if (changed.length > 0) {
@@ -159,26 +161,66 @@ async function main(): Promise<void> {
       step: 'PROFILE-04 bundle does not override existing rows',
       command: 'diff of --dump-config with and without the bundle',
       exitCode: 0,
-      detail: `${baseRows.size} complete pre-existing rows unchanged; only ATN runtime and preset added`,
+      detail: `${baseRows.size} complete pre-existing rows unchanged; only ATN/CCE/VAF runtime rows and presets added`,
     })
 
+    const sidebarTarball = process.env.ATN_SIDEBAR_TARBALL
+      ?? join(process.cwd(), '.artifacts', 'sidebar-package', 'dsh-better-sidebar-0.34.0-alpha.3.tgz')
+    let sidebarInstalled = false
+    if (existsSync(sidebarTarball)) {
+      const addSidebar = await dsh(home, ['plugin', '--profile', atnName, 'add', sidebarTarball])
+      if (addSidebar.exitCode !== 0) throw new Error(`Better Sidebar install failed: ${addSidebar.stderr || addSidebar.stdout}`)
+      const withSidebar = await readFile(join(home, 'profiles', atnName, 'package.json'), 'utf8')
+      if (!withSidebar.includes('dsh-better-sidebar')) {
+        throw new Error('Better Sidebar did not join the isolated profile manifest')
+      }
+      const installedSidebar = JSON.parse(await readFile(
+        join(home, 'profiles', atnName, 'node_modules', 'dsh-better-sidebar', 'package.json'), 'utf8',
+      )) as { version?: string }
+      if (installedSidebar.version !== '0.34.0-alpha.3') {
+        throw new Error(`Better Sidebar resolved to ${String(installedSidebar.version)} instead of 0.34.0-alpha.3`)
+      }
+      sidebarInstalled = true
+      report.push({ step: 'PROFILE-05 install optional Better Sidebar', command: `dsh plugin --profile ${atnName} add ${sidebarTarball}`, exitCode: 0, detail: 'dsh-better-sidebar@0.34.0-alpha.3 installed' })
+    }
+
     // A test-only observer runs after the real Web profile is ready. It uses a
-    // scripted adapter, so roster, isolation and ATN calls need no credentials.
+    // scripted adapter, so roster, isolation, ATN and CCE calls need no credentials.
     const observer = join(home, 'profiles', atnName, 'preset-observer.mjs')
     await copyFile(new URL('./preset-observer.mjs', import.meta.url), observer)
     const overlay = join(home, 'preset-smoke.patch.yml')
     await writeFile(overlay, `- insert:\n    - id: atn-smoke-observer\n      name: ${JSON.stringify(pathToFileURL(observer).href)}\n`, 'utf8')
     const boot = await dsh(home, ['--profile', atnName, '--patch', overlay, '--no-open', '--port', '0'])
     const bootText = `${boot.stdout}\n${boot.stderr}`.replace(/([?&]token=)[^\s&]+/g, '$1<redacted>')
-    if (/Cannot find (module|package)|ERR_MODULE_NOT_FOUND|Cannot find package|invalid plugin|SyntaxError/.test(bootText)) {
-      throw new Error(`the profile failed to load the bundle: ${bootText.trim()}`)
+    // Better Sidebar 0.34 imports `@deepseek-ai/dsh-session/surface`, which DSH
+    // 0.2.3 no longer exports. The host reports it as an inactive entry and keeps
+    // booting; any other load failure for the bundle is a real defect.
+    const sidebarFailure = /better-sidebar[^\n]*failed to import/i.test(bootText)
+    const knownSidebarGap = /ERR_PACKAGE_PATH_NOT_EXPORTED/.test(bootText)
+      && /\.\/surface/.test(bootText) && /dsh-session/.test(bootText)
+    const sidebarActivation = !sidebarInstalled ? 'not-installed'
+      : sidebarFailure ? (knownSidebarGap ? 'incompatible-dsh-session-surface' : 'failed')
+      : 'active'
+    if (sidebarActivation === 'failed') {
+      throw new Error(`Better Sidebar failed for an unclassified reason: ${bootText.trim().slice(-4000)}`)
     }
-    if (boot.exitCode !== 0 || !boot.stdout.includes('ATN_PRESET_SMOKE ')) throw new Error(`ATN preset smoke failed: ${bootText.trim().slice(-8000)}`)
+    const bundleFailure = bootText.split(/\r?\n/)
+      .filter(line => !line.includes('better-sidebar') && /Cannot find (module|package)|ERR_MODULE_NOT_FOUND|Cannot find package|invalid plugin|SyntaxError/.test(line))
+    if (bundleFailure.length > 0) {
+      throw new Error(`the profile failed to load the bundle: ${bundleFailure.join('\n')}`)
+    }
+    if (boot.exitCode !== 0 || !boot.stdout.includes('ATN_PRESET_SMOKE ') || !boot.stdout.includes('CCE_PRESET_SMOKE ')) {
+      throw new Error(`ATN/CCE preset smoke failed: ${bootText.trim().slice(-8000)}`)
+    }
     report.push({
-      step: 'PRESET Web roster, scoped model requests and child creation (partial PROFILE-03)',
+      step: 'PRESET Web roster, scoped model requests, child creation and CCE budget flow (partial PROFILE-03)',
       command: `dsh --profile ${atnName} --patch <observer> --no-open --port 0`,
       exitCode: boot.exitCode,
-      detail: boot.stdout.split(/\r?\n/).find(line => line.startsWith('ATN_PRESET_SMOKE '))!,
+      detail: [
+        boot.stdout.split(/\r?\n/).find(line => line.startsWith('ATN_PRESET_SMOKE '))!,
+        boot.stdout.split(/\r?\n/).find(line => line.startsWith('CCE_PRESET_SMOKE '))!,
+        `betterSidebar: ${sidebarActivation}`,
+      ].join(' | '),
     })
 
     const patchAfter = await readFile(join(home, 'profiles', atnName, 'cordis.patch.yml'), 'utf8').catch(() => '')

@@ -4,8 +4,7 @@ import test from 'node:test'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { load } from 'js-yaml'
-import { entryListSchema } from '@deepseek-ai/cordis-plugin-include'
+import { parseEntryYaml } from '@deepseek-ai/cordis-plugin-include'
 import type { PresetDefinition } from '@deepseek-ai/dsh-agent-preset-registry'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { bootKernel, createHostAgent, drive, settle, type Kernel } from '../fixtures/kernel.ts'
@@ -13,6 +12,7 @@ import { SHARED_RULES } from '../../src/tools.ts'
 
 const goal = { objective: 'Check ATN mode.', successCriteria: 'Scoped tools survive spawn and recovery.', constraints: 'Scripted model only.' }
 const atnTools = ['atn_finish', 'atn_publish', 'atn_search', 'atn_send', 'atn_spawn', 'atn_start', 'atn_status', 'atn_visit']
+const cceTools = ['cce_claim', 'cce_create_mission', 'cce_publish', 'cce_status', 'cce_submit']
 
 async function withPresets(run: (kernel: Kernel) => Promise<void>): Promise<void> {
   const scratch = await mkdtemp(join(tmpdir(), 'dsh-atn-preset-'))
@@ -28,11 +28,11 @@ function toolsFor(kernel: Kernel, sessionId: string): string[] {
 }
 
 test('PRESET-01: bundle declares a standalone ATN card and scopes all model-facing rows', async () => {
-  const patch = load(await readFile(new URL('../../cordis.patch.yml', import.meta.url), 'utf8'), { schema: entryListSchema }) as {
+  const patch = parseEntryYaml(await readFile(new URL('../../cordis.patch.yml', import.meta.url), 'utf8')) as {
     insert: { id: string; name: string; config?: PresetDefinition }[]
   }[]
   const hostRows = patch.flatMap(row => row.insert)
-  assert.deepEqual(hostRows.map(row => row.id), ['atn', 'preset-atn'])
+  assert.deepEqual(hostRows.map(row => row.id), ['atn', 'preset-atn', 'cce', 'preset-cce', 'vaf', 'preset-vaf'])
   const declaration = hostRows[1]!
   assert.equal(declaration.name, '@deepseek-ai/dsh-agent-preset')
   assert.equal(declaration.config?.id, 'atn')
@@ -42,26 +42,47 @@ test('PRESET-01: bundle declares a standalone ATN card and scopes all model-faci
   assert.ok(declaration.config.plugins.some(row => row.name === '@deepseek-ai/dsh-tool-fs'))
   assert.ok(declaration.config.plugins.some(row => row.name === '@deepseek-ai/dsh-tool-pwsh'))
   assert.ok(!declaration.config.plugins.some(row => row.name === '@deepseek-ai/dsh-tool-subagent'))
+  const cce = hostRows[3]!
+  assert.equal(cce.name, '@deepseek-ai/dsh-agent-preset')
+  assert.equal(cce.config?.id, 'cce')
+  assert.equal(cce.config?.name, 'CCE Mesh')
+  assert.ok(cce.config.plugins.some(row => row.name === '@deepseek-ai/dsh-tool-fs'))
+  assert.ok(cce.config.plugins.some(row => row.name === 'dsh-atn/cce/tools'))
+  assert.ok(cce.config.plugins.some(row => row.name === 'dsh-atn/cce/model-guard'))
+  assert.ok(!cce.config.plugins.some(row => row.name === 'dsh-atn/tools'))
+  const vafService = hostRows[4]!
+  assert.equal(vafService.id, 'vaf')
+  assert.equal(vafService.name, 'dsh-atn/vaf')
+  const vaf = hostRows[5]!
+  assert.equal(vaf.name, '@deepseek-ai/dsh-agent-preset')
+  assert.equal(vaf.config?.id, 'vaf')
+  assert.equal(vaf.config?.name, 'VAF')
+  assert.ok(vaf.config.plugins.some(row => row.name === 'dsh-atn/vaf/tools'))
+  assert.ok(vaf.config.plugins.some(row => row.name === '@deepseek-ai/dsh-tool-fs'))
+  assert.ok(!vaf.config.plugins.some(row => row.name === 'dsh-atn/tools'))
 })
 
 test('PRESET-02: the UI roster exposes ATN; Standard has no ATN tools or prompt', async () => {
   await withPresets(async kernel => {
     const { presets } = await kernel.ctx.agentPresets.remoteExportList()
     assert.deepEqual(presets.map(row => [row.id, row.name, row.isDefault, row.broken]), [
-      ['atn', 'ATN', false, undefined], ['standard', 'Standard', true, undefined],
+      ['atn', 'ATN', false, undefined], ['cce', 'CCE Mesh', false, undefined], ['standard', 'Standard', true, undefined],
     ])
     const document = await kernel.ctx.agentPresets.readDocument('atn')
     assert.equal(document.name, 'ATN')
     assert.match(document.content, /atn-tools/)
     const standard = await createHostAgent(kernel, 'standard', 'standard')
     const atn = await createHostAgent(kernel, 'atn', 'atn')
+    const cce = await createHostAgent(kernel, 'cce', 'cce')
     // Domain initialization is asynchronous; inspect only after it is open.
     await kernel.ctx.atn.openStore()
     assert.deepEqual(await kernel.ctx.atn.networkIds(), [], 'selecting a mode does not start a network')
     await drive(standard, 'hello')
     await drive(atn, 'hello')
+    await drive(cce, 'hello')
     assert.deepEqual(toolsFor(kernel, 'standard'), [])
     assert.deepEqual(toolsFor(kernel, 'atn'), atnTools)
+    assert.deepEqual([...toolsFor(kernel, 'cce')].sort(), [...cceTools].sort())
     const requestText = (id: string) => JSON.stringify(kernel.model.requests.find(row => row.sessionId === id)!.options.messages)
     assert.ok(!requestText('standard').includes('You are in ATN mode'))
     assert.ok(requestText('atn').includes('You are in ATN mode'))

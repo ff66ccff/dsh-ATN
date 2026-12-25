@@ -25,12 +25,14 @@ ctx.provide('slots', { inject: (_key, callback) => ctx.effect(callback), registe
 ctx.provide('locale', { register: () => () => {}, bind: () => key => key })
 ctx.provide('sessions', { list: { getSnapshot: () => ({ byId: {
   'atn-session': { projectionValues: { agentPreset: 'atn' } },
+  'cce-session': { projectionValues: { agentPreset: 'cce' } },
+  'vaf-session': { projectionValues: { agentPreset: 'vaf' } },
   'other-session': { projectionValues: { agentPreset: 'standard' } },
 } }), subscribe: () => () => {} } })
 ctx.provide('connection', { rpc: { call: async () => { throw new Error('Registration must not fetch') } } })
 try {
   const fiber = await ctx.plugin(plugin)
-  assert.equal(service.getTabs().length, 1)
+  assert.equal(service.getTabs().length, 3)
   const tab = service.getTab('atn-network')!
   assert.equal(tab.id, 'atn-network')
   assert.equal(tab.single, true)
@@ -38,15 +40,32 @@ try {
   assert.equal(tab.available?.(ctx, { sessionId: 'atn-session' }, store.getSnapshot().state), true)
   assert.equal(tab.available?.(ctx, { sessionId: 'other-session' }, store.getSnapshot().state), false)
   assert.equal(tab.available?.(ctx, { sessionId: 'missing-session' }, store.getSnapshot().state), false)
+  const cce = service.getTab('cce-mesh')!
+  assert.equal(cce.id, 'cce-mesh')
+  assert.equal(cce.single, true)
+  assert.equal('bottomOnly' in cce, false, 'CCE must remain available to the native right Sidebar')
+  assert.equal(cce.available?.(ctx, { sessionId: 'cce-session' }, store.getSnapshot().state), true)
+  assert.equal(cce.available?.(ctx, { sessionId: 'other-session' }, store.getSnapshot().state), false)
+  const vaf = service.getTab('vaf-control-plane')!
+  assert.equal(vaf.id, 'vaf-control-plane')
+  assert.equal(vaf.single, true)
+  assert.equal('bottomOnly' in vaf, false, 'VAF must remain available to the native right Sidebar')
+  assert.equal(vaf.available?.(ctx, { sessionId: 'vaf-session' }, store.getSnapshot().state), true)
+  assert.equal(vaf.available?.(ctx, { sessionId: 'other-session' }, store.getSnapshot().state), false)
+  assert.equal(vaf.available?.(ctx, { sessionId: 'missing-session' }, store.getSnapshot().state), false)
   assert.throws(() => service.registerTab(tab), /already registered/)
+  assert.throws(() => service.registerTab(vaf), /already registered/)
   await fiber.dispose()
   assert.equal(service.getTabs().length, 0)
   await ctx.plugin(plugin)
-  assert.equal(service.getTabs().length, 1)
-  console.log('SIDEBAR_REAL_REGISTRY '+JSON.stringify({ version: service.version, registered: true, duplicateRejected: true, disposed: true, remounted: true, presetGating: true, bottomOnly: false, modelCalls: 0, implementationBasis: 'provider src/client/service.ts and src/client/state.ts', hostUi: 'fixture-only; not rendered', hostActivation: 'not-tested-by-this-check' }))
+  assert.equal(service.getTabs().length, 3)
+  console.log('SIDEBAR_REAL_REGISTRY '+JSON.stringify({ version: service.version, registered: true, tabIds: service.getTabs().map(tab => tab.id), duplicateRejected: true, disposed: true, remounted: true, presetGating: true, bottomOnly: false, modelCalls: 0, implementationBasis: 'provider src/client/service.ts and src/client/state.ts', hostUi: 'fixture-only; not rendered', hostActivation: 'not-tested-by-this-check' }))
 } finally { await ctx.fiber.dispose(); dom.window.close() }
 `)
 await build({ entryPoints: [entry], outfile: output, bundle: true, format: 'esm', platform: 'node',
-  packages: 'external', jsx: 'automatic', alias: { '@deepseek-ai/dsh-client-ui-primitives': resolve('tests/client/modal-fixture.tsx') } })
+  packages: 'external', jsx: 'automatic', alias: {
+    '@deepseek-ai/dsh-client-ui-primitives/client': resolve('tests/client/modal-fixture.tsx'),
+    '@deepseek-ai/dsh-client-ui-primitives': resolve('tests/client/modal-fixture.tsx'),
+  } })
 const child = spawn(process.execPath, [output], { stdio: 'inherit' })
 await new Promise((done, reject) => { child.on('error', reject); child.on('exit', code => { process.exitCode = code ?? 1; done() }) })

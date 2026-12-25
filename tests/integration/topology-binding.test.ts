@@ -52,7 +52,7 @@ test('BIND-ACL: a relayed result fails atomically; a directly connected genuine 
       assert.deepEqual(node.modelRoute, nodes[0].modelRoute)
       assert.deepEqual(JSON.parse(JSON.stringify(node.permissionSeed ?? {})), {}, 'no node acquires permission overrides')
     }
-    const toolSets = network.agents.map(agent => ctx.tools.schemas(agent.id).map(tool => tool.name).sort())
+    const toolSets = network.agents.map(agent => ctx.tools.getAll(agent.id).map(tool => tool.name).sort())
     assert.equal(toolSets[0].length, 5)
     for (const tools of toolSets) assert.deepEqual(tools, toolSets[0])
     for (const agent of network.agents) assert.deepEqual(JSON.parse(JSON.stringify(agent.options)), JSON.parse(JSON.stringify(entry.options)))
@@ -62,7 +62,7 @@ test('BIND-ACL: a relayed result fails atomically; a directly connected genuine 
 test('BIND-CHANNELS: removed board, notes and extra request fields cannot carry relayed facts', async () => {
   await fixture(async ({ ctx, entry }, scenario, network) => {
     const fact = scenario.task.phases[0].facts[0]
-    assert.equal(ctx.tools.schemas(entry.id).some(tool => tool.name === 'atn_board'), false)
+    assert.equal(ctx.tools.getAll(entry.id).some(tool => tool.name === 'atn_board'), false)
     assert.equal('board' in ctx.atn, false)
     await assert.rejects(ctx.atn.send(entry, { to: network.ids[1], kind: 'note', body: JSON.stringify(fact) }), /fact-requests-and-owner-results-only/)
     await assert.rejects(ctx.atn.send(entry, { to: network.ids[1], kind: 'task', body: JSON.stringify({ phase: 1, key: fact.key, proof: fact.proof }) }), /invalid-fact-request/)

@@ -1,12 +1,13 @@
 # dsh-ATN 文档库索引指南
 
-本版 **0.7.0**：Harness **>=0.2.2-rc.2**（验证基准 rc.2）；Better Sidebar **0.32.0 发布包与固定上游源码**；Node.js **>=24.9.0**。新增宿主侧 `full` / `coarse` / `minimal` 协作者披露配置，默认完整响应不变。安装与能力说明以[主 README](../README.md)和[CHANGELOG](../CHANGELOG.md)为准。以下阶段报告保留各自执行时的版本、计数及发布边界；[0.6.3 发布记录](RELEASE_0_6_3.md)对应旧 Harness `0.2.1-rc.3` 基线，[0.6.2 发布记录](RELEASE_0_6_2.md)适用于 `0.2.1-rc.2` 历史宿主。
+本版 **1.0.0-alpha.1**：Harness **>=0.2.3-alpha.4**（验证基准 alpha.4）；Cordis **4.2.0-alpha.3**；Better Sidebar **0.34.0-alpha.3**；Node.js **>=24.9.0**。新主线为 [CCE Mesh 设计](specs/greenfield-collaborative-os/design.md) 与 [Phase 1 实施报告](specs/greenfield-collaborative-os/implementation-report.md)；旧 ATN preset 保留用于迁移与对照。以下阶段报告保留各自执行时的版本、计数及发布边界，不代表现行 CCE 行为。
 
 - [V2 合并实施计划](MASTER_EXECUTION_PLAN_V2.md)：用户批准的阶段顺序与停止条件。
 - [V2 阶段 0 证据](execution-evidence/round-v2-phase0/README.md)：依赖处置与命令闸门。
 - [V2 阶段 1 证据](execution-evidence/round-v2-phase1/README.md)：分区与授权两张判定表，结构和 live/RPC 两层。
 - [V2 阶段 2 证据](execution-evidence/round-v2-phase2/README.md)：可选读侧策略、关闭对照与重放。
 - [宿主一致性套件接入](../conformance/README.md)：随 npm 包交付的 CLI/API、46 个结构用例与负例。
+- [CCE 一致性套件](CONFORMANCE_CCE.md)：11 条协议契约、10 个负例与自检方式。
 - [舰队观察与计数契约](FLEET_OBSERVATION_CONTRACT.md)：独立授权、计数口径、易失性与 UI 分区。
 - [拒绝日志设计稿](REFUSAL_LOG_DESIGN.md)：仅设计，三种一致性/丢失策略、内容最小化与 B-REFUSAL-LOG。
 - [V2 总实施报告](ROUND_V2_IMPLEMENTATION_REPORT.md)：各阶段结果、证据与明确未验证范围。

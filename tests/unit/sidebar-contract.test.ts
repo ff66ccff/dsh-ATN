@@ -39,9 +39,9 @@ test('SIDEBAR-PACKAGE: provider is an optional peer with no installation or runt
   const verified = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e',
     "import { VERIFIED_SIDEBAR_VERSIONS, VERIFIED_SIDEBAR_RANGE } from './scripts/sidebar-compatibility.mjs'; console.log(JSON.stringify({ versions: VERIFIED_SIDEBAR_VERSIONS, range: VERIFIED_SIDEBAR_RANGE }))"],
   { cwd: new URL('../../', import.meta.url), encoding: 'utf8' }))
-  assert.deepEqual(verified.versions, ['0.32.0'])
+  assert.deepEqual(verified.versions, ['0.34.0-alpha.3'])
   const verifiedRange = verified.range
-  assert.equal(verifiedRange, '0.32.0')
+  assert.equal(verifiedRange, '0.34.0-alpha.3')
   assert.equal(manifest.peerDependencies['dsh-better-sidebar'], verifiedRange)
   const lock = JSON.parse(readFileSync(new URL('../../package-lock.json', import.meta.url), 'utf8')).packages['']
   assert.equal(lock.peerDependencies['dsh-better-sidebar'], verifiedRange)
@@ -66,7 +66,7 @@ test('SIDEBAR-SOURCE: source-only compatibility rejects drift and unreviewed rel
   try {
     installReactRuntimeFixture(provider)
     mkdirSync(join(provider, 'src/client'), { recursive: true })
-    writeFileSync(join(provider, 'package.json'), JSON.stringify({ name: 'dsh-better-sidebar', version: '0.32.0' }))
+    writeFileSync(join(provider, 'package.json'), JSON.stringify({ name: 'dsh-better-sidebar', version: '0.34.0-alpha.3' }))
     writeFileSync(join(provider, 'src/client/scope.ts'), fixtureScope)
     writeFileSync(join(provider, 'src/client/service.ts'), service)
     const check = () => spawnSync(process.execPath, ['scripts/verify-sidebar-contract.mjs'], {
@@ -95,7 +95,7 @@ test('SIDEBAR-SOURCE: source-only compatibility rejects drift and unreviewed rel
     const invalid = check()
     assert.equal(invalid.status, 1)
     assert.match(invalid.stderr, /源码声明编译失败/)
-    for (const version of ['0.28.0', '0.32.1']) {
+    for (const version of ['0.34.0-alpha.2', '0.34.0-alpha.4']) {
       writeFileSync(join(provider, 'package.json'), JSON.stringify({ name: 'dsh-better-sidebar', version }))
       const unverified = check()
       assert.equal(unverified.status, 1)
@@ -116,7 +116,7 @@ test('SIDEBAR-PUBLISHED: shipped declarations override source and reject transit
     installReactRuntimeFixture(provider)
     mkdirSync(join(provider, 'lib/types/client'), { recursive: true })
     mkdirSync(join(provider, 'src/client'), { recursive: true })
-    writeFileSync(join(provider, 'package.json'), JSON.stringify({ name: 'dsh-better-sidebar', version: '0.32.0', type: 'module' }))
+    writeFileSync(join(provider, 'package.json'), JSON.stringify({ name: 'dsh-better-sidebar', version: '0.34.0-alpha.3', type: 'module' }))
     writeFileSync(join(provider, 'lib/types/client/service.d.ts'), service)
     writeFileSync(join(provider, 'lib/types/client/scope.d.ts'), fixtureScope)
     // Passing must use the shipped declarations, never a lookalike source fallback.

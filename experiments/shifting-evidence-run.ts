@@ -3,12 +3,14 @@ import { Context } from '@deepseek-ai/cordis'
 import AgentRegistry, { type Agent } from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import LlmRuntime, { createUserMessage, ReasoningEffortId, type LlmAdapter } from '@deepseek-ai/dsh-llm'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionStore } from '@deepseek-ai/dsh-session-store'
 import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import ToolRuntime, { defineTool } from '@deepseek-ai/dsh-tools'
-import * as NativeExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import ToolRuntime, { defineTool, projectToolSchema } from '@deepseek-ai/dsh-tools'
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import Storage from '@deepseek-ai/dsh-storage'
 import * as JsonStorageBackend from '@deepseek-ai/dsh-storage-json'
 import * as StorageDomain from '@deepseek-ai/dsh-storage-domain'
@@ -217,7 +219,7 @@ export async function runShiftingEvidence(options: ShiftingOptions, testSeam?: {
   }
   try {
     await ctx.plugin(LlmRuntime); await ctx.plugin(SessionStore); await ctx.plugin(SessionProjectionRegistry)
-    await ctx.plugin(SystemPrompt); await ctx.plugin(ToolRuntime); await ctx.plugin(NativeExecutor); await ctx.plugin(AgentRegistry)
+    await ctx.plugin(SystemPrompt); await ctx.plugin(ToolRuntime); await ctx.plugin(NativeToolRegistry); await ctx.plugin(AgentRegistry)
     ctx.on('tools/pre-execute', (execution, next) => {
       if (execution.name === 'atn_status' && execution.agent && statusArguments(execution.arguments).rewire !== undefined) {
         const attempt: typeof rewireAttempts[number] = { callId: String(execution.callId), sessionId: String(execution.agent.id),
@@ -247,6 +249,7 @@ export async function runShiftingEvidence(options: ShiftingOptions, testSeam?: {
       return undefined
     }, { global: true })
     await ctx.plugin(JsonlSessionPersistence, { root: join(directory, 'sessions'), compression: 'none' })
+    await ctx.plugin(PersistedSessionDataService)
     await ctx.plugin(AgentLoop, { agents: [], maxParallelToolCalls: 1 })
     if (testSeam) ctx.llm.registerAdapter([OpenCodeGo.PROVIDER_ID], testSeam.adapter)
     else if (liveProvider) await liveProvider.liveProviderMount(ctx)
@@ -345,7 +348,7 @@ export async function runShiftingEvidence(options: ShiftingOptions, testSeam?: {
         outputTokens: options.maxOutputTokens, timeoutMs: options.timeoutMs, observedTokenLimit: options.observedTokenLimit },
       reference, bindingReference, sourceHashes: hashes, initialTopology: network.topology,
       initialPeerIds: network.initialPeerIds, staticSelection: network.staticSelection,
-      fixedContext: AtnTools.measureAtnFixedContext(ctx.tools.schemas()),
+      fixedContext: AtnTools.measureAtnFixedContext(ctx.tools.getAll().map(definition => projectToolSchema(definition, false))),
       phaseTrigger: options.autoAdvance ? 'checkpoint or automatic half-budget/quiescence advance' : 'phase-1 checkpoint only',
       evidenceAccess: 'host-enforced local snapshot holder ACL, including stable stale copies; no fixture file tool access',
       discoveryAccess: 'canonical current local metadata only; no task/result prose or content search; task reads restricted to holder/requester; no orphan claims or early retirement',

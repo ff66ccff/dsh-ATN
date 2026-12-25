@@ -1,28 +1,58 @@
-# dsh-ATN：企业级多智能体自适应拓扑网络与数据边界引擎
+# dsh-ATN / CCE Mesh：可编程多智能体协作 OS
 
 <div align="center">
 
-### **布线自适应，边界强管控**
-#### *Topology adapts, boundaries hold.*
+### **合同、能力、证据：让协作成为可验证的计算**
+#### *Contract–Capability–Evidence Mesh for DeepSeek Harness.*
 
-**面向高安全、多租户与严格合规场景打造的 DeepSeek Harness 智能体拓扑治理与零信任数据边界基础设施。**
+**面向开发者与企业的多智能体协作运行时：静态合同 DAG、宿主授权、信息流控制、证据溯源、预算账本与 Better Sidebar 控制面。**
 
-[![Version](https://img.shields.io/badge/version-0.7.0-blue.svg)](package.json)
+[![Version](https://img.shields.io/badge/version-1.0.0--alpha.1-blue.svg)](package.json)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green.svg)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-646%20passed-brightgreen.svg)](tests/)
-[![Zero-Paid-Calls](https://img.shields.io/badge/test%20cost-$0.00-success.svg)](tests/)
-[![Empirical Grounding](https://img.shields.io/badge/empirical-11%20rounds%20archived-orange.svg)](docs/)
-[![Harness Compatibility](https://img.shields.io/badge/dsh-%3E%3D0.2.2--rc.2-purple.svg)](package.json)
+[![Checks](https://img.shields.io/badge/typecheck%20%2F%20unit%20%2F%20client%20%2F%20build-passing-brightgreen.svg)](docs/specs/greenfield-collaborative-os/implementation-report.md)
+[![Audit](https://img.shields.io/badge/npm%20audit-0%20vulnerabilities-brightgreen.svg)](package-lock.json)
+[![Harness Compatibility](https://img.shields.io/badge/dsh-%3E%3D0.2.3--alpha.4-purple.svg)](package.json)
 
-**0.7.0：适配 Harness `0.2.2-rc.2` 与 Better Sidebar `0.32.0`，增加宿主侧 `full` / `coarse` / `minimal` 协作者信息披露控制；默认行为不变，不宣称真实模型编码收益。**
+**1.0.0-alpha.1：固定 Harness `0.2.3-alpha.4`、Cordis `4.2.0-alpha.3`、Better Sidebar `0.34.0-alpha.3`。旧 ATN preset 保留用于迁移与对照；新能力通过 `cce` preset 与 `dsh-atn/cce` 入口提供。**
 
-[核心优势](#-核心产品优势) • [为什么选择 ATN](#-为什么选择-dsh-atn) • [安全责任模型](#-零信任安全责任共担模型) • [实测数据背书](#-严谨实测背书-显著节省调用开销) • [快速上手](#-快速上手) • [文档中心](docs/README.md)
+[CCE Mesh](#-cce-mesh新主线) • [实施报告](docs/specs/greenfield-collaborative-os/implementation-report.md) • [性能基线](docs/specs/greenfield-collaborative-os/perf.md) • [快速上手](#-快速上手) • [文档中心](docs/README.md)
 
 </div>
 
 ---
 
-## 💡 为什么选择 dsh-ATN？
+## 🚀 CCE Mesh（新主线）
+
+CCE 将多智能体协作从“聊天协议”重构为可验证的运行时：
+
+| 原语 | 作用 |
+|---|---|
+| **Contract** | 前置/后置条件、依赖、预算、期限与验收器 |
+| **Capability** | 宿主签发的最小权限、委托衰减、TTL、epoch 与撤销 |
+| **Evidence** | 内容寻址 Artifact、Attestation、provenance 与信息流标签 |
+
+核心模块包括事件日志、统一 admission broker、静态 DAG/FCFS 市场、预算账本、确定性重放、Typert 只读观察 API 与 Better Sidebar `cce-mesh` 控制面。CCE preset 暴露 `cce_create_mission`、`cce_claim`、`cce_publish`、`cce_submit`、`cce_status` 五个模型工具，并在模型步骤前预留预算。
+
+```bash
+npm ci --ignore-scripts --force
+npm run typecheck
+npm run test:unit
+npm run test:client
+npm run build
+npm run verify:sidebar
+npm run verify:packaged   # 干净项目安装 tarball 并跑 13 条一致性契约
+npm run experiment:live-free-cce -- --seed 17   # 需 OPENCODE_API_KEY：零价格真实模型端到端
+```
+
+安装后选择 **CCE Mesh** preset，或在 Host 插件中挂载 `dsh-atn/cce`。真实 DSH `0.2.3-alpha.4` Profile 已验证安装、合成与启动（见 [Profile 证据](docs/specs/greenfield-collaborative-os/profile-evidence.md)）。当前为 alpha：真实模型端到端质量/成本与 1000×/99% 目标尚未证明，详见 [Phase 1 实施报告](docs/specs/greenfield-collaborative-os/implementation-report.md) 与 [性能基线](docs/specs/greenfield-collaborative-os/perf.md)。
+
+> **声明边界**：对外声明的逐条状态与证据见 [声明审计](docs/specs/greenfield-collaborative-os/claims-audit.md)；成本、质量与 Better Sidebar 激活三项**未验证**。
+>
+> **Better Sidebar 现状**：`dsh-better-sidebar@0.34.0-alpha.3`（npm 最新）在 DSH 0.2.3 上因 `@deepseek-ai/dsh-session/surface` 子路径被移除而**无法激活**；这是上游生态缺口。本插件保持可选 peer，无 Sidebar 时使用顶栏回退。
+
+---
+
+## 💡 为什么选择 dsh-ATN？（Legacy preset）
 
 在多智能体系统（Multi-Agent Systems）深入企业生产环境的过程中，架构师与工程师普遍面临着**协同与安全不可兼得**的三重严峻困境：
 
@@ -85,7 +115,7 @@ dsh-ATN 专为对**数据边界可证明性**、**调用经济性**与**系统�
 - **两阶段平滑下线**：节点按 `Draining`（处理在途义务、停收新任务）→ `Retired`（注销资源）两阶段优雅离线，保障复杂链路有序收拢。
 
 ### 6. 📊 原生 Web GUI 全景可视化与舰队态势感知（Observability）
-- **原生深度集成**：在 DeepSeek Harness Web GUI 中点击顶栏 **「ATN 网络状态」**，即可实时查看节点拓扑、出边谱系与任务流；并原生集成 `dsh-better-sidebar@0.32.0` 侧边栏 Tab。
+- **原生深度集成**：在 DeepSeek Harness Web GUI 中点击顶栏 **「ATN 网络状态」**，即可实时查看节点拓扑、出边谱系与任务流；并原生集成 `dsh-better-sidebar@0.34.0-alpha.3` 侧边栏 Tab。
 - **只读轻量观察**：观察端复用严格 RPC 机制，串行读取、零网络写入、不唤醒模型、不产生额外模型 Token。
 - **多网络舰队观察（Fleet Observation）**：在获得授权的前提下，支持跨网络统一监控各执行网络的健康状态、步数吞吐、容量及有界拒绝遥测。
 
@@ -107,7 +137,7 @@ dsh-ATN 专为对**数据边界可证明性**、**调用经济性**与**系统�
 
 ## 🧪 严谨实测背书：显著节省调用开销
 
-在行业普遍充斥个例跑分与过度宣传的背景下，dsh-ATN 坚持实事求是。我们在严格对齐的等预算约束下，使用 `deepseek-v4.1-flash` 完成了五臂各 14 个配对 seed、共 **70 次真实模型调用**的终轮基准评测：
+在行业普遍充斥个例跑分与过度宣传的背景下，dsh-ATN 坚持实事求是。我们在严格对齐的等预算约束下，使用 `deepseek-v4.1-flash` 完成了五臂各 14 个配对 seed、共 **70 次运行（每次运行包含多次模型调用）**的终轮基准评测：
 
 | 评估臂 (Arm) | 精确任务通过率 | Wilson 95% 置信区间 | 任务墙钟耗时中位数（秒） | **配对模型调用次数相对差** |
 |---|:---:|:---:|:---:|:---:|
@@ -118,8 +148,8 @@ dsh-ATN 专为对**数据边界可证明性**、**调用经济性**与**系统�
 | 🚀 **`atn-adaptive` (自适应拓扑网络)** | **10/14** | **45.35% – 88.28%** | **156.96** | **较原生 Team 显著少 21 次** (p=0.00366) |
 
 ### 📊 核心业务结论：
-1. 💰 **显著降低 API 调用开销**：在完成多智能体协同任务时，ATN 凭借精简的自适应拓扑控制，**比原生 Team 显著节省 21 次模型调用开销（p=0.00366）**，帮助企业大幅削减推理成本。
-2. 🛡️ **隔离性无可替代**：虽然在单任务纯单体场景下单智能体更简单，但**单智能体完全无法提供企业级职责隔离与多租户安全边界**。当业务必须使用多智能体协同以满足隔离合规诉求时，ATN 是兼具**高安全**与**低成本**的最佳选择。
+1. 💰 **调用次数存在差异，但成本优势未成立**：ATN 模型中位数比 native-team 少 21 次调用（p=0.00366），但墙钟与完整 token 中位数仍高于 single/pool；不能据此推断推理成本或任务质量优势。
+2. 🛡️ **隔离是独立价值，不是成本证明**：多智能体职责隔离与宿主保管边界有独立产品价值，但本基准未证明 ATN 在质量、墙钟或 token 成本上优于原生 Team。
 3. 🔬 **数据透明公开**：所有对照实验数据与判定标准均完整存档留档，详见 [第 11 轮五臂评测报告](docs/EQUAL_BUDGET_BENCHMARK_IMPLEMENTATION_REPORT_V3.md)。
 
 ---
@@ -136,7 +166,7 @@ ATN 深度融合 DeepSeek Harness Web GUI，提供直观的可视化网络拓扑
 
 - **拓扑邻接与谱系分组**：清晰区分实时协作出边与节点出生谱系，联动查看上下文邻居与实时活动流。
 - **节点状态与配额监控**：直观展示节点当前负载、已挂载工具、剩余步数配额与连接额度。
-- **双重入口随心切换**：支持原生顶栏入口快速呼出，若安装了 `dsh-better-sidebar@0.32.0` 则自动挂载为右侧原生 Tab 页面。
+- **双重入口随心切换**：支持原生顶栏入口快速呼出，若安装了 `dsh-better-sidebar@0.34.0-alpha.3` 则自动挂载为右侧原生 Tab 页面。
 
 ---
 
@@ -161,26 +191,26 @@ ATN 提供清晰、紧凑的模型交互工具集（默认启用 8 个核心工�
 
 ### 源码环境要求
 - **Node.js** >= 24.9.0
-- **DeepSeek Harness** `>=0.2.2-rc.2`
-- **Cordis** 4.1.0；schemastery 3.19.0；Zod 4.6.6
-- **可选 Better Sidebar** 0.32.0
+- **DeepSeek Harness** `>=0.2.3-alpha.4`
+- **Cordis** 4.2.0-alpha.3；schemastery 3.20.0-alpha.3；Zod 4.6.6
+- **可选 Better Sidebar** 0.34.0-alpha.3（见上方兼容性说明：在 DSH 0.2.3 上不可激活）
 
-开发依赖固定 Harness `0.2.2-rc.2`，也是本版验证基准；最低版本声明不代表所有未来版本均已实测。该发布线当前位于 npm 的 `next` 标签，不应把较旧的 `latest` 当作本次目标。Sidebar 发布声明与固定源码分别检查，完整验证范围见下方工程验证。
+开发依赖固定 Harness `0.2.3-alpha.4`，也是本版验证基准；最低版本声明不代表所有未来版本均已实测。官方 prerelease 包的 peer 范围存在 semver 排除冲突，干净安装使用 `npm ci --ignore-scripts --force`；安装后必须运行 `npm audit`。Sidebar 发布声明与真实 registry 分别检查，完整验证范围见下方工程验证。
 
 旧版 ATN `0.6.3` 对应 Harness `0.2.1-rc.3` / Cordis `4.0.5` / Sidebar `0.28.0`，旧宿主用户可继续使用该版本，详见 [0.6.3 发布记录](docs/RELEASE_0_6_3.md)。
 
-### 1. 安装 0.7.0
+### 1. 安装 1.0.0-alpha.1
 
 在兼容的 Harness Web Profile 中安装发布版本：
 
 ```bash
-dsh plugin --profile web add dsh-atn@0.7.0
+dsh plugin --profile web add dsh-atn@1.0.0-alpha.1
 ```
 
 也可在源码目录中安装、构建并打包：
 
 ```bash
-npm ci --ignore-scripts
+npm ci --ignore-scripts --force
 ```
 
 ```bash
@@ -194,11 +224,11 @@ npm run pack:tarball
 将本地 tarball 安装到新版 Harness 的目标 Profile：
 
 ```bash
-dsh plugin --profile web add ./.artifacts/dsh-atn-0.7.0.tgz
+dsh plugin --profile web add ./.artifacts/dsh-atn-1.0.0-alpha.1.tgz
 ```
 
 ```bash
-dsh plugin --profile web add dsh-better-sidebar@0.32.0
+dsh plugin --profile web add dsh-better-sidebar@0.34.0-alpha.3
 ```
 
 ```bash
@@ -318,19 +348,19 @@ node --import tsx/esm examples/information-boundary.ts
 
 dsh-ATN 恪守极致严苛的工程交付标准，配备全方位的自动化静态分析与单元/集成测试：
 
-0.7.0 发布检查在干净源码副本中通过：正常解析锁文件、类型检查、内核/单元测试 630 项（629 通过、1 项可选历史归档审计跳过）、客户端 17 项全部通过及生产构建。保留的本地旧归档在修改前审计代码下也存在计数不一致；不改写历史文件来满足测试。发布 tarball 已在隔离 Harness `0.2.2-rc.2` Web Profile 中通过安装、八工具及子节点 preset 继承、substrate 发布/读取和原配置保持；Sidebar `0.32.0` 联合启动通过挂载、未认证请求拒绝、只读观察和舰队授权烟测。浏览器登录仍被本地自动权限策略阻止，交互式 Web GUI 联合验证未完成。
+1.0.0-alpha.1 当前检查：干净锁文件安装、类型检查、单元测试 **463/463**、客户端 **36/36**、生产构建与 tarball 打包通过；全量回归 **807 项 / 806 通过**（唯一失败为 AGENTS 已记录的历史归档分类差异）；`npm run verify:packaged` 在干净项目安装 tarball 后经 `dsh-atn/cce` 跑通 13/13 契约；真实 DSH `0.2.3-alpha.4` Profile 冒烟通过；`npm audit` 0 vulnerabilities。声明审计 23 条：19 已验证 / 1 部分验证 / 3 未验证（99% 成本、质量不劣、Better Sidebar 激活）；另含**真实免费模型端到端验证**与 **single vs cce 配对**（7 seed：7/7 vs 6/7，p=1.0，未见差异）。详见 [交接说明](docs/specs/greenfield-collaborative-os/handoff.md) 与 [声明审计](docs/specs/greenfield-collaborative-os/claims-audit.md)。
 
 ```bash
-npm install              # 安装依赖
+npm ci --ignore-scripts --force  # 安装固定 prerelease 依赖
 npm run typecheck        # 严格 TypeScript 类型检查
 npm test                 # 执行当前自动化回归（隔离脚本与本地 HTTP 夹具，不调用付费模型）
-npm run verify:sidebar   # 验证与 Better Sidebar 0.32.0 的声明和实际注册生命周期
+SIDEBAR_PACKAGE_DIR=/path/to/dsh-better-sidebar npm run verify:sidebar  # 验证 0.34.0-alpha.3 声明与真实注册生命周期
 npm run build            # 构建生产分发产物
 npm run pack:tarball     # 构建生产 tgz 发布包
 npm run smoke:profile    # 运行真实 DSH Profile 完整集成烟测
 ```
 
-- **620+ 项自动化测试**：全面覆盖自适应拓扑演化、14 通道出站拦截、状态并发竞争、回放自愈与 Web GUI 响应。
+- **777 项自动化回归**：覆盖 CCE 模型工具、预算闸门、重启恢复、Session 隔离、依赖 DAG、增量 UI，以及旧 ATN 的拓扑演化、14 通道出站拦截、状态并发与回放自愈。
 - **红灯先行的测试文化**：所有功能迭代与边界漏洞修复，严格遵守“先提交失败测试留档、再实施代码修复”的测试驱动开发规范（留档于 [`docs/information-boundary/`](docs/information-boundary/)）。
 
 ---

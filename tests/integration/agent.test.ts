@@ -37,7 +37,7 @@ async function withKernel(run: (kernel: Kernel) => Promise<void>): Promise<void>
 test('M2: the bundle rows load into a real kernel and register the ATN tools', async () => {
   await withKernel(async (kernel) => {
     assert.ok(kernel.ctx.atn, 'the runtime service is reachable as ctx.atn')
-    const names = kernel.ctx.tools.schemas().map((schema) => schema.name)
+    const names = kernel.ctx.tools.getAll().map((schema) => schema.name)
     assert.deepEqual(names.filter(name => name.startsWith('atn_')).sort(), [
       'atn_finish', 'atn_publish', 'atn_search', 'atn_send', 'atn_spawn', 'atn_start', 'atn_status', 'atn_visit',
     ])

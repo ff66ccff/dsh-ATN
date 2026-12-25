@@ -9,9 +9,13 @@ import { NS, en, zh, type AtnKey } from './locales.ts'
 import { styles } from './styles.ts'
 import { createSnapshotReader, createFleetReader, transportInject } from './transport.ts'
 import { SidebarObserver } from './SidebarObserver.tsx'
+import { registerCceSidebar } from './cce/CceSidebar.tsx'
+import { registerCceHeader } from './cce/CceAction.tsx'
+import { cceEn, cceZh, type CceKey } from './cce/locales.ts'
+import { apply as applyVaf } from './vaf/index.tsx'
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
-  interface LocaleNamespaceMap { 'atn-network': AtnKey }
+  interface LocaleNamespaceMap { 'atn-network': AtnKey; 'cce': CceKey }
 }
 
 /** Services needed by native UI registration and the observer transport. */
@@ -23,6 +27,7 @@ export const inject = ['slots', 'locale', ...transportInject]
  */
 export function apply(ctx: Context): void {
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'atn observer: dictionaries')
+  ctx.effect(() => ctx.locale.register('cce', { zh: cceZh, en: cceEn }), 'cce: dictionaries')
   ctx.effect(() => {
     const sheet = document.createElement('style')
     sheet.dataset.plugin = 'dsh-atn'
@@ -36,6 +41,7 @@ export function apply(ctx: Context): void {
     name: 'conversation.session.header.actions', id: 'atn-network', order: 10, locale: NS,
     inject: (): NetworkActionInjected => ({ readSnapshot, readFleet }),
   }, NetworkAction)), 'atn observer: header action')
+  registerCceHeader(ctx)
   // A pending child scope cannot prevent the parent header, styles or locale from activating.
   ctx.inject(['betterSidebar', 'sessions'], inner => {
     const sidebar = inner.betterSidebar
@@ -49,5 +55,9 @@ export function apply(ctx: Context): void {
       component: ({ scope, visible }) => <SidebarObserver sessionId={scope.sessionId} visible={visible}
         sessions={sessions} locale={locale} t={t} readSnapshot={readSnapshot} readFleet={readFleet} />,
     }), 'atn observer: optional sidebar tab')
+    registerCceSidebar(inner)
   })
+  // VAF owns its header/Modal and optional Sidebar; isolate it so late or lost
+  // sessions cannot block the existing ATN/CCE contributions.
+  ctx.inject(['sessions'], vafCtx => applyVaf(vafCtx))
 }

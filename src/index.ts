@@ -11,6 +11,9 @@ import { assertConfigRelations, Config, type Config as AtnConfig } from './confi
 import { AtnRuntime } from './runtime.ts'
 import { AtnObserver } from './observer.ts'
 
+export { default as CcePlugin } from './cce/index.ts'
+export * from './cce/index.ts'
+
 export const name = 'atn'
 /** Services the runtime needs before it can own networks. */
 export const inject = ['agents', 'tools', 'sessions']

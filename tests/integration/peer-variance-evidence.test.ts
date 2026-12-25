@@ -31,7 +31,7 @@ test('PEER-03: identical capabilities expose both copy holders; real same-query 
     installShiftingEvidenceAccess(kernel.ctx.atn, network.networkId, id => scenario.knowledgeHints(id))
     const permissions = network.agents.map(agent => JSON.parse(JSON.stringify(agent.options)))
     permissions.forEach(options => assert.deepEqual(options, permissions[0], 'all agents keep the same model route and capabilities'))
-    const tools = network.agents.map(agent => kernel.ctx.tools.schemas(agent.id).map(tool => tool.name).sort())
+    const tools = network.agents.map(agent => kernel.ctx.tools.getAll(agent.id).map(tool => tool.name).sort())
     assert.equal(tools[0].length, 5)
     tools.forEach(names => assert.deepEqual(names, tools[0]))
     await kernel.ctx.atn.refreshCustody(network.networkId)

@@ -254,7 +254,7 @@ test('native-team runner uses the current task board and continuable result rece
   assert.equal(report.protocolTransferBytes, report.metrics!.nativeTeam!.totalTransferBytes)
   const manifest = JSON.parse(await readFile(join(directory, 'native-current', 'manifest.json'), 'utf8'))
   assert.deepEqual(manifest.nativeTeamVersion, report.nativeTeamVersion)
-  assert.equal(manifest.packages.harness, '0.2.2-rc.2')
+  assert.equal(manifest.packages.harness, '0.2.3-alpha.4')
   assert.equal(report.cleanup, 'released')
 })
 

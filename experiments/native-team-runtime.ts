@@ -1,11 +1,20 @@
 /** Experiment-side directory and birth admission over official continuable providers. */
 import type { Context } from '@deepseek-ai/cordis'
+import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { SubagentProvider } from '@deepseek-ai/dsh-subagent'
 import LocalFileSystem from '@deepseek-ai/dsh-fs-local'
 import WorkingDirectory from '@deepseek-ai/dsh-working-directory'
 
 export const NATIVE_TEAM_PROTOCOL = 'task-board-continuable-subagents-v1' as const
-export const NATIVE_TEAM_BASELINE = 'harness-0.2.2-rc.2-native-team-v1' as const
+export const NATIVE_TEAM_BASELINE = 'harness-0.2.3-alpha.4-native-team-v1' as const
+
+/** Marker appended by Harness to a parent-delivered child's initial task. */
+export const INITIAL_DELEGATION_GUIDANCE = 'Your final answer is delivered automatically if your parent is still online.'
+
+/** Initial delegation is activation input, not a peer relay or evidence transport. */
+export function isInitialDelegation(content: readonly ContentBlock[]): boolean {
+  return content.some(block => block.type === 'text' && block.text.includes(INITIAL_DELEGATION_GUIDANCE))
+}
 
 export async function installTeamDirectory(ctx: Context, cwd: string): Promise<void> {
   await ctx.plugin(LocalFileSystem, { cwd })
