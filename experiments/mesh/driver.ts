@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util'
 import { register, start, type Fixture, type Ref } from './corpus/index.ts'
 import { arms, integer, makePlan, type Arm, type Plan, type Usage } from './plan.ts'
+import { preflight } from './preflight.ts'
 import { analyze, type Run } from './stats.ts'
 
 type Message = { from: number, to: number, via: 'native' | 'ref' | 'text' }
@@ -27,6 +28,30 @@ interface Simulation {
   fixtures: readonly Fixture[]
   drivers: Readonly<Record<Arm, ArmDriver>>
   checks?: Parameters<typeof analyze>[3]
+  preflight?: unknown
+}
+
+export class PreflightError extends Error {
+  readonly report?: ReturnType<typeof preflight>
+
+  constructor(report?: ReturnType<typeof preflight>) {
+    super(report ? 'preflight-blocked' : 'invalid-preflight')
+    this.report = freeze(report)
+  }
+}
+
+function checkBudget(plan: Plan, input: Simulation) {
+  // Only omission selects the original unchecked simulation.
+  if (!Object.hasOwn(input, 'preflight')) return
+  let report
+  try {
+    report = preflight(plan, input.preflight)
+  } catch {
+    // Validation errors can include raw input, including rejected secret fields.
+    throw new PreflightError()
+  }
+  if (!report.executable) throw new PreflightError(report)
+  return report
 }
 
 function checkInjection(fixture: Fixture, schedule: Plan['manifest']['counterexampleInjection']) {
@@ -204,6 +229,7 @@ export function simulate(input: Simulation) {
   if (typeof input.registeredSha256 !== 'string') throw new Error('Missing registered SHA-256')
   const plan = makePlan(input.manifest, input.registeredSha256)
   const fixtures = bind(plan, input.fixtures)
+  const budget = checkBudget(plan, input)
   const drivers = { ...input.drivers }
   for (const arm of arms) if (typeof drivers[arm] !== 'function') throw new Error('Missing driver for ' + arm)
   const checks = { ...input.checks }
@@ -221,5 +247,8 @@ export function simulate(input: Simulation) {
   if (!('v2' in report)) throw new Error('Expected v2 statistics')
   const mode = 'stub/simulation'
   const notice = '仅用于验证离线流程，脚本模拟不能证明模型性能。'
-  return freeze({ mode, notice, issuedRequests: 0, actualCostMicroUsd: 0, plan, checks, rows, traces, report })
+  return freeze({
+    mode, notice, issuedRequests: 0, actualCostMicroUsd: 0, plan, checks, rows, traces, report,
+    ...(budget && { preflight: budget }),
+  })
 }
