@@ -19,17 +19,18 @@ llm.stream assistant.stream assistant.message assistant.attempt assistant.interr
 session.event session.jsonl session.checkpoint
 tool.call tool.approval tool.execute tool.observe tool.result tool.error tool.log
 request.finish agent.error step.end turn.end
-provider.http provider.headers provider.files provider.failure provider.log remote.log remote.accept
-telemetry.feedback telemetry.product title.request compaction.request llm.retry
-subagent.start subagent.inbox subagent.settlement subagent.end subagent.result
-team.task team.projection projection.live projection.cache
-api.frames api.history api.follow api.control api.projections api.error api.rpc-error api.export
+provider.http provider.headers provider.files provider.failure provider.log provider.packages remote.log remote.accept
+telemetry.feedback telemetry.product title.request title.write compaction.request llm.retry
+subagent.directory subagent.start subagent.inbox subagent.settlement subagent.end subagent.result
+team.task team.read team.projection projection.live projection.cache
+api.frames api.history api.wait api.follow api.control api.projections api.error api.rpc-error api.export
 client.cache sidebar.tasks remote.owner mesh.observer
 `.trim().split(/\s+/u)
 
 // Scope each observed failure to its own sinks. One trace may witness several
 // distinct publications. It cannot promote another sink just by being linked.
 const observations = {
+  'README.md:12': ['依次出现 request/header、request/context', 'request.header request.context'],
   't1-admission.md:31': ['分片声明与参数同时出现 | 9 | 11 | 19–27 | 各 1', 'session.jsonl tool.execute'],
   't1-admission.md:38': ['20 agent/inbox/spliced', 'turn.start inbox.splice step.start session.event'],
   't1-admission.md:39': ['23 assistant/message', 'request.messages assistant.message tool.call'],
