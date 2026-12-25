@@ -1,7 +1,7 @@
 /**
  * Portable Mesh protocol probes. The adapter binds the trusted third argument of
  * command(tool, args, origin) to a live caller. Only args are model input.
- * Commands return plain data { ok: true, ...result } or { ok: false, code, ... }.
+ * Commands return plain data { ok: true, ...result } or { ok: false, code }.
  * Keep all observable fields. Native exceptions outside the protocol fail the test.
  */
 import assert from 'node:assert/strict'
@@ -64,6 +64,7 @@ function refused(reply, code) {
   assert.equal(reply?.ok, false, 'expected refusal ' + code + ', got success or no decision')
   const codes = Array.isArray(code) ? code : [code]
   assert.ok(codes.includes(reply.code), 'expected ' + codes.join(' or ') + ', got ' + reply.code)
+  assert.deepEqual(Object.keys(reply).sort(), ['code', 'ok'], 'refusal disclosed extra fields')
 }
 
 async function atomic(world, code, invoke) {
@@ -134,6 +135,15 @@ async function oneSend(world, messageId) {
   assert.ok(typeof entry.messageId === 'string' && entry.messageId.length, 'missing native message ID')
   if (messageId) assert.equal(entry.messageId, messageId, 'receipt must identify the inbox append')
   return entry
+}
+
+// A synchronous throw must not abandon another call or race world.close().
+async function concurrent(inputs, invoke) {
+  const outcomes = await Promise.allSettled(inputs.map(async input => invoke(input)))
+  return outcomes.map(outcome => {
+    if (outcome.status === 'rejected') throw outcome.reason
+    return outcome.value
+  })
 }
 
 const CHECKS = {
@@ -246,8 +256,8 @@ const CHECKS = {
 
   async 'keys.concurrent'(open) {
     const w = await open()
-    const [a, b] = await Promise.all(['try-1', 'try-2'].map(attemptId =>
-      command(w, 'contact', send, 'overlap', { attemptId })))
+    const [a, b] = await concurrent(['try-1', 'try-2'], attemptId =>
+      command(w, 'contact', send, 'overlap', { attemptId }))
     receipt(a, 'accepted', 'messageId')
     receipt(b, 'accepted', 'messageId')
     assert.equal(a.operationId, b.operationId, 'concurrent replay got a new operation')
@@ -397,25 +407,29 @@ const CHECKS = {
   },
 
   async 'receipt.unknown-no-resend'(open) {
-    const w = await open()
-    // Lose confirmation after native append. No durable proof is available on restart.
-    await control(w, 'loseNextReceipt')
-    const first = receipt(await command(w, 'contact', send, 'c1'), 'unknown')
-    const original = await oneSend(w)
-    assert.deepEqual(original, inbox(original.messageId, send.text, []))
-    await recover(w)
-    assert.deepEqual(await oneSend(w), original, 'recovery replaced the original inbox entry')
-    const lookup = { view: 'receipt', key: first.operationId }
-    for (const [tool, args, id] of [['query', lookup, 'q1'], ['contact', send, 'c1'], ['query', lookup, 'q2']]) {
-      const result = receipt(await command(w, tool, args, id, recovered), 'unknown')
-      assert.equal(result.operationId, first.operationId, 'lost receipt must keep its original key')
-      assert.deepEqual(await oneSend(w), original, 'lookup or replay changed the original inbox entry')
+    // A lookup can populate a cache. Exercise direct retry on a separate cold world.
+    for (const lookupFirst of [true, false]) {
+      const w = await open()
+      await control(w, 'loseNextReceipt')
+      const first = receipt(await command(w, 'contact', send, 'c1'), 'unknown')
+      const original = await oneSend(w)
+      assert.deepEqual(original, inbox(original.messageId, send.text, []))
+      await recover(w)
+      assert.deepEqual(await oneSend(w), original, 'recovery replaced the original inbox entry')
+      const lookup = { view: 'receipt', key: first.operationId }
+      const calls = [['contact', send, 'c1'], ['query', lookup, 'q2']]
+      if (lookupFirst) calls.unshift(['query', lookup, 'q1'])
+      for (const [tool, args, id] of calls) {
+        const result = receipt(await command(w, tool, args, id, recovered), 'unknown')
+        assert.equal(result.operationId, first.operationId, 'lost receipt must keep its original key')
+        assert.deepEqual(await oneSend(w), original, 'lookup or replay changed the original inbox entry')
+      }
     }
   },
 
   async 'budget.concurrent-root'(open) {
     const w = await open()
-    const results = await Promise.all(['A', 'B'].map(id => reserve(w, id, id, 7)))
+    const results = await concurrent(['A', 'B'], id => reserve(w, id, id, 7))
     const winners = results.filter(result => result.ok)
     assert.equal(winners.length, 1, 'two siblings must share one remaining reservation of seven')
     assert.ok(success(winners[0], 'winning reservation').ticket, 'missing reservation ticket')
