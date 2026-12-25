@@ -1,0 +1,218 @@
+import assert from 'node:assert/strict'
+import { mkdtemp, mkdir, readdir, readFile, rm } from 'node:fs/promises'
+import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { TestContext } from 'node:test'
+import { format } from 'node:util'
+import { Context } from '@deepseek-ai/cordis'
+import AgentRegistry from '@deepseek-ai/dsh-agent'
+import AgentLoop from '@deepseek-ai/dsh-agent-loop'
+import TeamService from '@deepseek-ai/dsh-agent-team'
+import LocalFileSystem from '@deepseek-ai/dsh-fs-local'
+import LlmRuntime, {
+  createUserMessage, isAgentLoopRequest, LlmAdapter, ToolCallId,
+  type GenerateOptions, type StreamChunk,
+} from '@deepseek-ai/dsh-llm'
+import { SessionId, type SessionEvent } from '@deepseek-ai/dsh-session'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
+import * as Jsonl from '@deepseek-ai/dsh-session-persistence-jsonl'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import Subagents from '@deepseek-ai/dsh-subagent'
+import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
+import * as Native from '@deepseek-ai/dsh-tool-registry-native'
+import Tools from '@deepseek-ai/dsh-tools'
+import WorkingDirectory from '@deepseek-ai/dsh-working-directory'
+
+export const manifest = { id: 'manifest', version: '1' }
+export const loader = { id: 'loader', version: '1' }
+export const materials = new Map([
+  ['manifest@1', 'fixture manifest: release 7'],
+  ['loader@1', 'fixture loader: accepts release 7'],
+])
+
+export interface Reply {
+  text?: string[]
+  call?: { name: string, args: object }
+}
+
+class Script extends LlmAdapter {
+  readonly queue: Reply[] = []
+  readonly requests: GenerateOptions[] = []
+  readonly emitted: StreamChunk[][] = []
+
+  async *stream(request: GenerateOptions): AsyncIterable<StreamChunk> {
+    this.requests.push(request)
+    const reply = this.queue.shift()
+    if (!reply) throw new Error('unexpected additional request')
+    const chunks: StreamChunk[] = []
+    this.emitted.push(chunks)
+    const { text, call } = reply
+    const frames: StreamChunk[] = []
+    if (text) {
+      frames.push({ type: 'block-start', index: 0, blockType: 'text' })
+      for (const part of text) frames.push({ type: 'text-delta', index: 0, text: part })
+      frames.push({ type: 'block-end', index: 0, block: { type: 'text', text: text.join('') } })
+    }
+    if (call) {
+      const index = text ? 1 : 0
+      const id = ToolCallId(`call-${this.requests.length}`)
+      const args = JSON.stringify(call.args)
+      frames.push(
+        { type: 'block-start', index, blockType: 'tool-call' },
+        { type: 'tool-call-delta', index, id, name: call.name, argumentsDelta: args },
+        { type: 'block-end', index, block: { type: 'tool-call', id, name: call.name, arguments: args } },
+      )
+    }
+    frames.push({ type: 'finish', reason: { kind: call ? 'tool-calls' : 'stop' } })
+    for (const frame of frames) {
+      request.signal?.throwIfAborted()
+      chunks.push(frame)
+      yield frame
+    }
+  }
+}
+
+export async function boot(t: TestContext) {
+  assert.equal(createRequire(import.meta.url)('@deepseek-ai/dsh-agent-loop/package.json').version,
+    '0.4.0-alpha.1', 'Run npm ci --ignore-scripts --prefix tests/integration/mesh')
+  const home = await mkdtemp(join(tmpdir(), 'mesh-admission-'))
+  const cwd = join(home, 'workspace')
+  const root = join(home, 'sessions')
+  const ctx = new Context()
+  t.after(async () => {
+    try { await ctx.fiber.dispose() } finally { await rm(home, { recursive: true, force: true }) }
+  })
+  await mkdir(cwd)
+  ctx.baseUrl = import.meta.url
+  const logs: string[] = []
+  ctx.logger.exporter({ export: ({ args }) => { logs.push(format(...args)) } })
+  await ctx.plugin(LlmRuntime)
+  await ctx.plugin(SessionStore)
+  await ctx.plugin(SessionProjectionRegistry)
+  await ctx.plugin(SystemPrompt)
+  await ctx.plugin(Tools)
+  await ctx.plugin(Native)
+  await ctx.plugin(AgentRegistry)
+  await ctx.plugin(Jsonl, { root, compression: 'none' })
+  await ctx.plugin(PersistedSessionDataService)
+  await ctx.plugin(AgentLoop)
+  await ctx.plugin(LocalFileSystem)
+  await ctx.plugin(WorkingDirectory, { defaultDirectory: cwd })
+  await ctx.plugin(Subagents)
+  await ctx.plugin(TeamService, { defaultEnabled: false })
+
+  const model = new Script()
+  ctx.llm.registerAdapter(['fixture'], model)
+  const events: SessionEvent[] = []
+  const frames: string[] = []
+  const errors: string[] = []
+  const created: string[] = []
+  ctx.on('session/created', session => { created.push(session.id) })
+  ctx.on('session/event', (_, event) => { events.push(event) })
+  ctx.on('agent/assistant-stream', ({ frame }) => { frames.push(JSON.stringify(frame)) })
+  ctx.on('agent/error', ({ error }) => { errors.push(error instanceof Error ? error.message : String(error)) })
+
+  // Synthetic read service and local recipient. Only real tool executions change these facts.
+  const reads: string[] = []
+  const deliveries: unknown[] = []
+  const receipts: number[] = []
+  let operation = 0
+  const output = {
+    schema: { type: 'string' as const },
+    render: (_: unknown, value: unknown) => [{ type: 'text' as const, text: String(value) }],
+  }
+  const ref = {
+    type: 'object', properties: { id: { type: 'string' }, version: { type: 'string' } },
+    required: ['id', 'version'], additionalProperties: false,
+  }
+  ctx.tools.register({
+    name: 'mesh_look', description: 'List fixture sources.',
+    parameters: { type: 'object', properties: { view: { type: 'string' } }, required: ['view'] },
+    output, async execute() { return JSON.stringify([manifest, loader]) },
+  })
+  ctx.tools.register({
+    name: 'mesh_open', description: 'Open a fixture source.',
+    parameters: { type: 'object', properties: { ref }, required: ['ref'] },
+    output: {
+      ...output,
+      presentationMeta(args) {
+        const { id, version } = (args as { ref: typeof loader }).ref
+        return { kind: 'opened', alias: id, version }
+      },
+    },
+    async execute(args, exec) {
+      const { id, version } = (args as { ref: typeof loader }).ref
+      const key = `${id}@${version}`
+      const text = materials.get(key)
+      if (!text || exec.agent !== agent) throw new Error('unavailable')
+      reads.push(key)
+      exec.concludeTurn()
+      return text
+    },
+  })
+  ctx.tools.register({
+    name: 'fixture_deliver', description: 'Deliver to the test recipient.',
+    parameters: {
+      type: 'object', properties: { text: { type: 'string' }, refs: { type: 'array', items: ref } },
+      required: ['text', 'refs'],
+    },
+    output, async execute(args, exec) {
+      const id = ++operation
+      deliveries.push(args)
+      receipts.push(id)
+      exec.concludeTurn()
+      return String(id)
+    },
+  })
+  const { agent } = await ctx.agents.create({
+    sessionId: SessionId('root'), meta: { cwd }, agentOptions: { provider: 'fixture', model: 'script' },
+  })
+  const { session } = agent
+  const enqueue = () => agent.send(createUserMessage({
+    source: { kind: 'user' }, content: [{ type: 'text', text: 'Check release 7.' }],
+  }), 'next-turn', false)
+
+  async function run(...replies: Reply[]) {
+    model.queue.push(...replies)
+    agent.wake()
+    await agent.whenIdle()
+    assert.equal(model.queue.length, 0, JSON.stringify(errors))
+    for (const request of model.requests) {
+      assert.ok(isAgentLoopRequest(request))
+      assert.equal(request.sessionId, agent.id)
+      assert.deepEqual(request.tools?.map(tool => tool.name).sort(), ['fixture_deliver', 'mesh_look', 'mesh_open'])
+    }
+  }
+
+  async function snapshot() {
+    assert.equal(await ctx.sessions.flush(session), true, 'missing persistence listener')
+    await ctx.sessionPersistence.flush()
+    const files: Record<string, string> = {}
+    for (const entry of await readdir(root, { recursive: true, withFileTypes: true })) {
+      if (entry.isFile()) {
+        const path = join(entry.parentPath, entry.name)
+        files[path] = await readFile(path, 'utf8')
+      }
+    }
+    const history = await session.readEvents()
+    const opened = history.flatMap(event =>
+      event.type === 'tool/result' && !event.data.message.isError && event.data.meta ? [event.data.meta] : [])
+    const projection = ctx.sessionProjections.getProjections(session)
+    assert.equal(projection.error, undefined)
+    return {
+      history, files, messages: session.deriveMessages(),
+      steps: history.filter(event => event.type === 'step/start').length,
+      inbox: { turn: [...agent.inbox.nextTurn], step: [...agent.inbox.nextStep] },
+      created: [...created], live: ctx.agents.list().map(a => a.id),
+      stored: (await ctx.sessionPersistence.list()).map(item => item.header.id),
+      children: await ctx.subagents.listDescendants(agent.id),
+      team: projection.values.agentTeam,
+      projection: JSON.stringify(projection), observer: JSON.stringify({ opened }),
+      operations: structuredClone({ operation, reads, deliveries, receipts }),
+      requests: model.requests.length, events: events.length, frames: frames.length, logs: logs.length,
+    }
+  }
+  return { model, events, frames, logs, errors, enqueue, run, snapshot }
+}

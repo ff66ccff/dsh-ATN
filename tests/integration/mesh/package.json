@@ -1,0 +1,24 @@
+{
+  "name": "mesh-admission-fixture",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@deepseek-ai/cordis": "4.2.2-alpha.3",
+    "@deepseek-ai/dsh-agent": "0.4.0-alpha.1",
+    "@deepseek-ai/dsh-agent-loop": "0.4.0-alpha.1",
+    "@deepseek-ai/dsh-agent-team": "0.4.0-alpha.1",
+    "@deepseek-ai/dsh-fs-local": "0.4.0-alpha.1",
+    "@deepseek-ai/dsh-llm": "0.4.0-alpha.1",
+    "@deepseek-ai/dsh-session": "0.4.0-alpha.1",
+    "@deepseek-ai/dsh-session-data-persisted": "0.4.0-alpha.1",
+    "@deepseek-ai/dsh-session-persistence": "0.4.0-alpha.1",
+    "@deepseek-ai/dsh-session-persistence-jsonl": "0.4.0-alpha.1",
+    "@deepseek-ai/dsh-session-projection": "0.4.0-alpha.1",
+    "@deepseek-ai/dsh-session-store": "0.4.0-alpha.1",
+    "@deepseek-ai/dsh-subagent": "0.4.0-alpha.1",
+    "@deepseek-ai/dsh-system-prompt": "0.4.0-alpha.1",
+    "@deepseek-ai/dsh-tool-registry-native": "0.4.0-alpha.1",
+    "@deepseek-ai/dsh-tools": "0.4.0-alpha.1",
+    "@deepseek-ai/dsh-working-directory": "0.4.0-alpha.1"
+  }
+}
