@@ -4,13 +4,9 @@ import { spawnSync } from 'node:child_process'
 import { copyFile, mkdir, mkdtempDisposable } from 'node:fs/promises'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { VERIFIED_SIDEBAR_VERSIONS } from '../../scripts/sidebar-compatibility.mjs'
 import { createMeshTab } from '../../src/client/mesh/MeshSidebar.tsx'
 import { loadSidebar } from '../../tests/client/mesh/registry.ts'
-
-// Red baseline: apply the existing package policy to the reported service version.
-// Replace this binding with the independent detector import in the green change.
-const isSidebar036 = service => VERIFIED_SIDEBAR_VERSIONS.includes(service?.version)
+import { isSidebar036 } from './detector.mjs'
 
 const root = new URL('../../', import.meta.url)
 const directory = process.env.SIDEBAR_PACKAGE_DIR
