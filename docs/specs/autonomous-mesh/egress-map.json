@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "revisions": {
+    "dsh": "e018ed8b99eca2bef24dcd5299146e4e9ab002c4",
+    "sidebar": "3116c5f34f2a6d439efc7deca474c8474c7b0f9a"
+  },
+  "sourceDigest": "",
+  "channels": [
+    {
+      "id": "llm.stream",
+      "direction": "适配器 → 其他 llm/stream 监听器",
+      "data": "原始增量、推理、参数、终止块与块数",
+      "sites": ["dsh:packages/llm/llm/src/index.ts:1194#llm/stream"],
+      "phase": "stream",
+      "timing": "默认 waterfall 在整包裁决前可向内层监听器逐块交付。",
+      "risk": { "body": "possible", "metadata": "possible", "count": "possible" },
+      "control": { "plugin": "partial", "disable": false, "atomic": true },
+      "limit": "外层缓冲只保护其下游，宿主须在普通监听器前隔离原始流。",
+      "negative": "T1 buffer-first 调换注册顺序，旁路观察者收到含拆分声明和参数的 9 块。",
+      "status": "proven",
+      "evidence": "t1-admission.md:55"
+    }
+  ],
+  "legacy": {}
+}
