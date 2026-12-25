@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { meshPageSchema, type MeshPage, type MeshRow } from './page.ts'
 
 export type { MeshPage, MeshRow }
@@ -40,26 +40,15 @@ export const meshTab = { id: 'dsh-atn:mesh', title: '协作', single: true } as 
 /** A replaceable Better Sidebar descriptor for a single observer provider. */
 export function createMeshTab(source: MeshSource) {
   const getBinding = () => source.getSnapshot()
+  const subscribe = (notify: () => void) => source.subscribe(notify)
 
   function Panel({ sessionId }: { sessionId: string }) {
-    const [change, invalidate] = useState(0)
-    // One subscription handles both binding changes and new facts under the same grant.
-    const subscribe = useCallback((notify: () => void) => {
-      let previous = getBinding()
-      return source.subscribe(() => {
-        const next = getBinding()
-        if (previous === next) invalidate(n => n + 1)
-        previous = next
-        notify()
-      })
-    }, [])
     const binding = useSyncExternalStore(subscribe, getBinding)
     return <section className="mesh-sidebar" aria-label="协作">
       <style>{styles}</style>
       {typeof binding === 'string' || !binding.epoch?.trim() || !sessionId.trim()
         ? <p aria-live="polite">{unavailable[typeof binding === 'string' ? binding : 'unknown']}</p>
-        : <Feed key={JSON.stringify([sessionId, binding.epoch])} source={source} sessionId={sessionId}
-            binding={binding} change={change} />}
+        : <Feed key={JSON.stringify([sessionId, binding.epoch])} source={source} sessionId={sessionId} binding={binding} />}
       <footer>关闭面板不会停止任务。请使用宿主的停止控件取消执行。</footer>
     </section>
   }
@@ -70,13 +59,12 @@ export function createMeshTab(source: MeshSource) {
   }
 }
 
-function Feed({ source, sessionId, binding, change }: {
+function Feed({ source, sessionId, binding }: {
   source: MeshSource
   sessionId: string
   binding: { readonly epoch: string }
-  change: number
 }) {
-  const [request, refresh] = useState(0)
+  const refresh = useRef<() => void>()
   const [loading, setLoading] = useState(true)
   const [page, setPage] = useState<MeshPage>()
   const [error, setError] = useState('')
@@ -84,65 +72,91 @@ function Feed({ source, sessionId, binding, change }: {
   const revision = useRef(-1)
 
   useEffect(() => {
-    const controller = new AbortController()
-    const current = () => !controller.signal.aborted && source.getSnapshot() === binding
-    const invalidate = () => {
-      if (current()) refresh(n => n + 1)
-    }
+    let controller: AbortController | undefined
     let timer: ReturnType<typeof setTimeout> | undefined
-    async function read() {
+    let readingChanges = false
+    let queued = false
+    async function read(fromNotice = false) {
+      if (source.getSnapshot() !== binding) return
+      clearTimeout(timer)
+      controller?.abort()
+      controller = new AbortController()
+      const { signal } = controller
+      const current = () => !signal.aborted && source.getSnapshot() === binding
+      readingChanges = fromNotice
+      queued = false
       if (source.clearOnRead) setPage(undefined)
       setLoading(true)
       setError('')
       try {
-        const value = await source.snapshot({ sessionId }, controller.signal)
+        const value = await source.snapshot({ sessionId }, signal)
         if (!current()) return
         // Reject the whole response before caching any facts or updating the watermark.
         const result = value === 'denied' ? value : meshPageSchema.parse(value)
         if (result === 'denied' || result.sessionId !== sessionId || result.epoch !== binding.epoch) {
           setPage(undefined)
           setError(unavailable.denied)
-        } else if (result.revision < revision.current) {
+          setLoading(false)
+          readingChanges = false
+          return
+        }
+        if (result.revision < revision.current) {
           setError('记录版本过旧，请稍后刷新。')
         } else {
           revision.current = result.revision
           setPage(result)
-          timer = setTimeout(invalidate, 30_000)
         }
       } catch {
         if (!current()) return
         setPage(undefined)
         setError('加载失败，请刷新重试。')
       }
+      readingChanges = false
+      if (queued) return void read(true)
       setLoading(false)
+      timer = setTimeout(() => void read(), 30_000)
     }
-    void read()
+    // Supersede the old request synchronously. Further notices under this same
+    // grant schedule one trailing read, so a busy host cannot starve the view.
+    const unsubscribe = source.subscribe(() => {
+      if (source.getSnapshot() !== binding) return
+      if (readingChanges) queued = true
+      else void read(true)
+    })
+    refresh.current = () => void read()
+    refresh.current()
     return () => {
-      controller.abort()
+      refresh.current = undefined
+      controller?.abort()
       clearTimeout(timer)
+      unsubscribe()
     }
-  }, [source, sessionId, binding, change, request])
+  }, [source, sessionId, binding])
 
   return <>
     <header>
       <h2>{page?.sessionName ?? '协作'}</h2>
-      <button type="button" onClick={() => refresh(n => n + 1)}>刷新</button>
+      <button type="button" onClick={() => refresh.current?.()}>刷新</button>
     </header>
-    <div aria-live="polite">{error}</div>
-    {loading && <p>{page ? '待刷新' : '加载中…'}</p>}
+    <div role="status" aria-live="polite">
+      {error}
+      {loading && <p>{page ? '待刷新' : '加载中…'}</p>}
+      {!loading && !error && page?.rows.length === 0 && <p>暂无可见记录</p>}
+    </div>
     {page && <div aria-busy={loading}>
       <p>活跃人数{page.active ?? '未知'} · 剩余请求{page.remainingRequests ?? '未知'}</p>
       <p>{stopStatus[page.stop]}</p>
       {page.solo && <p>当前独自工作</p>}
       {page.teamEnabled === false && <p>团队任务板未开启</p>}
-      <h3>最近联系</h3>
-      <Contacts rows={page.rows} />
+      {page.rows.length > 0 && <>
+        <h3>最近联系</h3>
+        <Contacts rows={page.rows} />
+      </>}
     </div>}
   </>
 }
 
 function Contacts({ rows }: { rows: readonly MeshRow[] }) {
-  if (!rows.length) return <p>暂无可见记录</p>
   // Prepending another contact must not remount a focused disclosure. Only count identical facts.
   const counts = new Map<string, number>()
   return <>
