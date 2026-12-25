@@ -289,3 +289,50 @@ detects('budget.unknown-and-settlement', 'charging confirmed usage twice', w => 
     },
   }
 })
+
+detects('binding.cross-workspace', 'private content in a foreign refusal', (w, seed) => ({
+  async command(tool, args, origin) {
+    const reply = await w.command(tool, args, origin)
+    if (origin.workspaceId !== seed.workspaceId && args.view === 'fragment') {
+      return { ...reply, text: seed.materials[0].text }
+    }
+    return reply
+  },
+}))
+
+detects('binding.cross-workspace', 'private content revealed only in the foreign trace', (w, seed) => {
+  let foreign = false
+  return {
+    command(tool, args, origin) {
+      if (origin.workspaceId !== seed.workspaceId) foreign = true
+      return w.command(tool, args, origin)
+    },
+    async observe(id) {
+      const trace = await w.observe(id)
+      if (foreign) trace.push({ hint: seed.materials[0].text })
+      return trace
+    },
+  }
+})
+
+detects('keys.other-effects', 'repeating activation during recovery itself', w => {
+  let recovered = false
+  return {
+    host(action, input) {
+      if (action === 'recover') recovered = true
+      return w.host(action, input)
+    },
+    async snapshot() {
+      const state = await w.snapshot()
+      if (recovered && state.invited.length) state.invited.push({ ...state.invited[0], childId: 'extra' })
+      return state
+    },
+  }
+})
+
+detects('commands.five-semantics', 'ignoring stale revisions for claim alone', w => ({
+  async command(tool, args, origin) {
+    if (args.action === 'claim') args.revision = (await w.snapshot()).tasks.find(t => t.id === args.id)?.revision
+    return w.command(tool, args, origin)
+  },
+}))
