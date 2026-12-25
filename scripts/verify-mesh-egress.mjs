@@ -141,3 +141,28 @@ reject('invented pass', (_, row) => { row.status = 'pass' }, /status/)
 reject('extra verdict', (_, row) => { row.pass = true }, /fields/)
 reject('nonexistent symbol', (_, row) => { row.sites[0] += 'Invented' }, /missing symbol/)
 reject('nonexistent file', (_, row) => { row.sites[0] = 'dsh:packages/missing.ts:1#absent' }, /ENOENT/)
+
+const channel = (data, id) => data.channels.find(row => row.id === id)
+reject('array coerced to proven', data => { channel(data, 'provider.http').status = ['proven'] }, /status/)
+reject('array coerced to a proof pointer', (_, row) => { row.evidence = [row.evidence] }, /evidence/)
+reject('promoting a static row with another trace', data => {
+  Object.assign(channel(data, 'provider.log'), { status: 'proven', evidence: 't1-admission.md:56' })
+}, /unrelated evidence/)
+reject('downgrading a known failure', (_, row) => {
+  Object.assign(row, { status: 'static', evidence: null })
+}, /missing evidence/)
+reject('replacing a required sink with a nearby real symbol', data => {
+  channel(data, 'provider.http').sites = [channel(data, 'provider.headers').sites[1]]
+}, /bindings/)
+reject('duplicate primary site', (data, row) => {
+  channel(data, 'provider.http').sites[0] = row.sites[0]
+}, /duplicate primary site/)
+reject('missing legacy channel', data => delete data.legacy.renew, /legacy fields/)
+reject('unknown legacy target', data => { data.legacy.start = ['missing'] }, /legacy references/)
+reject('empty semantic coverage of legacy', data => {
+  for (const name of CHANNELS) data.legacy[name] = ['llm.stream']
+}, /bindings/)
+
+test('reject evidence missing the event under review', () => {
+  assert.throws(() => validate(map, path => read(path).replace('19 turn/start', '19 unrelated')), /stale evidence/)
+})
