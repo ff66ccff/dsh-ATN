@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { ReceiptJournal, type Operation, type ReceiptEvent, type ReceiptState } from './receipt-subject.ts'
+import { ReceiptJournal, type Operation, type ReceiptEvent, type ReceiptState } from '../../../src/mesh/receipts.ts'
 
 const allow = () => true
 const op = {
