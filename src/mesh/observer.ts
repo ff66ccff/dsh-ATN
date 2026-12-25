@@ -11,6 +11,8 @@ interface Scope {
   readonly cwd: string
   readonly rootId: string
   readonly runId: string
+  /** Opaque, public binding ID rotated on connection, scope, login or grant changes. */
+  readonly viewEpoch?: string
 }
 
 interface Epochs {
@@ -27,6 +29,8 @@ export interface MeshObserverBinding extends Scope, Epochs {
 
 export interface MeshObserverHistory extends Scope {
   readonly sessionId: string
+  /** Monotonic within the visible session view. Hidden rows must not advance it. */
+  readonly revision?: number
   readonly contacts: readonly MeshSnapshot['contacts'][number][]
   readonly reads: readonly MeshSnapshot['reads'][number][]
 }
@@ -45,6 +49,7 @@ declare module '@deepseek-ai/cordis' {
 
 function sameScope(a: Scope, b: Scope): boolean {
   return a.workspaceId === b.workspaceId && a.cwd === b.cwd && a.rootId === b.rootId && a.runId === b.runId
+    && a.viewEpoch === b.viewEpoch
 }
 
 const result = meshSnapshot.nullable()
@@ -84,7 +89,7 @@ export class MeshObserver extends TypertRemoteService {
     const authorize = () => {
       if (signal.aborted) return
       const grant = source.connectionOf(peer)
-      if (grant?.origin !== 'local') return
+      if (grant?.origin !== 'local' || grant.viewEpoch === '') return
       const epochs = source.currentEpochs(peer)
       if (!epochs || !Number.isSafeInteger(grant.loginEpoch) || !Number.isSafeInteger(grant.grantEpoch)
         || grant.loginEpoch !== epochs.loginEpoch || grant.grantEpoch !== epochs.grantEpoch
@@ -97,14 +102,16 @@ export class MeshObserver extends TypertRemoteService {
       const initial = authorize()
       if (!initial) return null
       // Capture scalars. A live binding can rotate in place while storage is pending.
-      const { workspaceId, cwd, rootId, runId, loginEpoch, grantEpoch } = initial
-      const scope = Object.freeze({ workspaceId, cwd, rootId, runId })
+      const { workspaceId, cwd, rootId, runId, loginEpoch, grantEpoch, viewEpoch } = initial
+      const scope = Object.freeze({ workspaceId, cwd, rootId, runId, viewEpoch })
       const record = await source.load(sessionId, scope, signal)
       const grant = authorize()
       if (!grant || grant.loginEpoch !== loginEpoch || grant.grantEpoch !== grantEpoch
         || !sameScope(grant, scope) || !record || record.sessionId !== sessionId || !sameScope(record, scope)) return null
+      if ((viewEpoch === undefined) !== (record.revision === undefined)) return null
 
       return meshSnapshot.parse({
+        ...(viewEpoch === undefined ? {} : { view: { sessionId, epoch: viewEpoch, revision: record.revision } }),
         contacts: record.contacts
           .filter(row => allowed(grant, row.from) && allowed(grant, row.to))
           .map(({ from, to, acceptedAt }) => ({ from, to, acceptedAt })),
