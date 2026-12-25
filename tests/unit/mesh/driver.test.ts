@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { generate, register, type Fixture } from '../../../experiments/mesh/corpus/index.ts'
-import { simulate, type ArmDriver } from '../../../experiments/mesh/driver.ts'
+import { simulate, type ArmDriver, type ArmHost } from '../../../experiments/mesh/driver.ts'
 import { scriptDrivers } from '../../../experiments/mesh/stubs.ts'
 import { arms, fixture, gates } from './cases.ts'
 import { analyze, makePlan } from './subject.ts'
@@ -74,6 +74,52 @@ test('all eight stubs exercise different deployment, routing and repeated read c
   assert.ok(cell('text').repeatReads > cell('no-board').repeatReads)
   assert.ok(cell('text').readBytes > cell('no-board').readBytes)
   assert.notEqual(cell('fixed').spawns, cell('no-board').spawns)
+  assert.deepEqual(cell('S').messages, [])
+  assert.deepEqual(cell('no-board').readsByMember, [0, 3, 3])
+  assert.deepEqual(cell('fixed').readsByMember, [0, 2, 2, 2])
+  const paths = (arm: typeof arms[number]) => cell(arm).messages.map(m => [m.from, m.to, m.via])
+  assert.deepEqual(paths('no-board'), [[1, 2, 'ref'], [2, 0, 'ref']])
+  assert.deepEqual(paths('M'), paths('no-board'))
+  assert.deepEqual(paths('tree'), [[1, 0, 'ref'], [0, 2, 'ref'], [2, 0, 'ref']])
+  assert.deepEqual(paths('text'), [[1, 2, 'text'], [2, 0, 'text']])
+  assert.deepEqual(paths('fixed'), [[1, 0, 'ref'], [2, 0, 'ref'], [3, 0, 'ref']])
+  assert.deepEqual(paths('P'), [[1, 2, 'native'], [2, 0, 'native']])
+  assert.deepEqual(paths('N'), paths('P'))
+  assert.ok(cell('text').repeatReads > cell('P').repeatReads)
+})
+
+test('a retained host cannot charge a previous cell after its trial closes', () => {
+  let previous: ArmHost | undefined
+  let refused = 0
+  const driver: ArmDriver = () => host => {
+    if (previous) {
+      try { previous.batch([8], 12) } catch { refused++ }
+      try { previous.spawn(1) } catch { refused++ }
+    }
+    host.batch([1], 10)
+    previous = host
+  }
+  const result = simulate({ ...pilot(['serial']), drivers: { ...scriptDrivers, S: driver } })
+  assert.equal(refused, 4)
+  for (const row of result.rows.filter(r => r.arm === 'S')) {
+    assert.equal(row.usage.tokens, 1)
+    assert.equal(row.costMicroUsd, 5)
+    assert.equal(row.usage.spawns, 0)
+  }
+})
+
+test('the first batch boundary after release interrupts the old turn before another blind request', () => {
+  const driver: ArmDriver = () => (host, update) => {
+    if (update) return host.batch([1], 3)
+    host.batch([7], 60_001)
+    host.batch([5], 600_000)
+  }
+  const result = simulate({ ...pilot(['counterexample']), drivers: { ...scriptDrivers, S: driver } })
+  const index = result.rows.findIndex(r => r.arm === 'S')
+  assert.equal(result.traces[index].injection?.visibleAtMs, 60_001)
+  assert.equal(result.rows[index].usage.tokens, 8)
+  assert.equal(result.rows[index].usage.elapsedMs, 60_004)
+  assert.equal(result.rows[index].outcome, 'failure')
 })
 
 test('an idle early answer and a busy root both get one exogenous update, with no hidden input', () => {
@@ -196,6 +242,12 @@ test('fail closed before dispatch on an unregistered plan, holdout, bad cluster,
   assert.throws(() => run(manifest, changed), /fixture/i)
   assert.throws(() => run({ ...manifest, counterexampleInjection: { mode: 'external-time', atMs: 59_000 } }), /injection/i)
   assert.throws(() => run({ ...manifest, counterexampleInjection: { mode: 'equal-time-version', version: 'r3' } }), /injection/i)
+  const broken = structuredClone(fixtures)
+  broken[0].injection!.index = []
+  assert.throws(() => run({ ...manifest, questions: broken.map(register) }, broken), /injection/i)
+  const leaked = structuredClone(fixtures)
+  leaked[0].brief.index.push(leaked[0].injection!.index[0])
+  assert.throws(() => run({ ...manifest, questions: leaked.map(register) }, leaked), /injection/i)
   assert.equal(calls, 0)
 })
 
@@ -220,6 +272,31 @@ test('dry-run writes a reproducible standalone result to a new directory only', 
     assert.deepEqual(result.report, analyze(result.plan.manifest, summary.sha256, result.rows, result.checks))
     assert.notEqual(cli('--dry-run').status, 0)
     assert.equal(readFileSync(file, 'utf8'), saved)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('CLI accepts an independently registered v2 pilot with an exact corpus and no partial inputs', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mesh-custom-'))
+  const out = join(dir, 'run'), plan = join(dir, 'plan.json'), corpus = join(dir, 'corpus.json')
+  const { manifest, fixtures } = pilot(['counterexample'])
+  const custom = { ...manifest, counterexampleInjection: { mode: 'equal-time-version', version: 'r2' } }
+  const sha256 = makePlan(custom).sha256
+  const cli = (...args: string[]) => spawnSync(process.execPath,
+    ['--import', 'tsx/esm', 'experiments/mesh/simulate.ts', '--dry-run', '--out', out, '--plan', plan, ...args],
+    { encoding: 'utf8' })
+  try {
+    writeFileSync(plan, JSON.stringify(custom))
+    writeFileSync(corpus, JSON.stringify(fixtures))
+    assert.notEqual(cli('--corpus', corpus).status, 0)
+    assert.notEqual(cli('--corpus', corpus, '--sha256', '0'.repeat(64)).status, 0)
+    const ran = cli('--corpus', corpus, '--sha256', sha256)
+    assert.equal(ran.status, 0, ran.stderr)
+    const result = JSON.parse(readFileSync(join(out, 'result.json'), 'utf8'))
+    assert.equal(result.plan.sha256, sha256)
+    assert.equal(result.rows.length, 24)
+    assert.equal(result.traces[0].injection.openedAtMs, 60_000)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
