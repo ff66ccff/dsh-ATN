@@ -267,3 +267,35 @@ test('ordinary middleware failures retain their checked message without forwardi
   assert.equal(error.message, 'provider unavailable')
   assert.ok(!('metadata' in error))
 })
+
+test('a clean adapter failure reaches the host error handler and a retry is checked again', async t => {
+  const k = await setup(t)
+  let valid = true
+  const failures: string[] = []
+  k.atn.installMeshCustody('mesh-net', { ...policy, current: () => valid })
+  k.model.stream = async function* () { throw new Error('provider unavailable') }
+  k.ctx.on('agent/request-error', async ({ failure }, next) => {
+    failures.push(failure.message)
+    if (!valid) return next()
+    valid = false
+    return { kind: 'retry' }
+  })
+  await drive(k.agent, 'public')
+  assert.deepEqual(failures, ['provider unavailable'])
+  assert.deepEqual(k.downstream, [k.agent.id])
+  assert.deepEqual(k.frames, ['start', 'chunk', 'end', 'start', 'end'])
+  assert.deepEqual(k.errors.map(String), ['Error: ' + denied])
+})
+
+test('a terminal failure containing an unowned claim cannot reach the retry handler', async t => {
+  const k = await setup(t)
+  // A stream grant alone does not authorize the failure or diagnostic sinks.
+  k.atn.installMeshCustody('mesh-net', { ...policy, owns: (_, channel) => channel === 'stream' })
+  k.model.stream = async function* () { throw new Error(secret) }
+  let failures = 0
+  k.ctx.on('agent/request-error', (_, next) => { failures++; return next() })
+  await drive(k.agent, 'public')
+  assertRefused(k)
+  assert.equal(failures, 0)
+  assert.ok(!JSON.stringify(k.agent.session.snapshotEvents()).includes(secret))
+})
