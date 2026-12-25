@@ -57,22 +57,28 @@ function checkTime(n: number) {
 }
 
 function prepare(s: Scenario) {
+  if (s.links !== undefined && !Array.isArray(s.links)) throw new Error('Invalid links')
+  if (s.changes !== undefined && !Array.isArray(s.changes)) throw new Error('Invalid changes')
   const nodes = new Set(s.nodes)
   if (nodes.size !== s.nodes.length || nodes.has(store)) throw new Error('Duplicate or reserved node')
   function checkNode(node: string) {
-    if (!node || !nodes.has(node)) throw new Error('Unknown node')
+    if (typeof node !== 'string' || !node || !nodes.has(node)) throw new Error('Unknown node')
   }
+  s.nodes.forEach(checkNode)
   checkNode(s.root)
-  for (const [from, to] of s.links ?? []) {
-    checkNode(from)
-    checkNode(to)
+  for (const link of s.links ?? []) {
+    if (!Array.isArray(link) || link.length !== 2) throw new Error('Invalid link')
+    checkNode(link[0])
+    checkNode(link[1])
   }
   const ticks = { send: 1, read: 1, publish: 1, ...s.ticks }
   for (const cost of Object.values(ticks)) if (!checkTime(cost)) throw new Error('Expected positive cost')
   const facts = new Map<string, Fact>()
   const grants = new Map<string, Set<string>>()
   for (const fact of s.facts) {
-    if (!fact.id || facts.has(fact.id)) throw new Error('Duplicate or empty fact id')
+    if (typeof fact.id !== 'string' || !fact.id || facts.has(fact.id)) throw new Error('Duplicate or invalid fact id')
+    if (typeof fact.content !== 'string') throw new Error('Invalid material')
+    if (fact.allowed !== undefined && !Array.isArray(fact.allowed)) throw new Error('Invalid grant')
     checkNode(fact.source)
     fact.allowed?.forEach(checkNode)
     facts.set(fact.id, fact)
@@ -82,13 +88,15 @@ function prepare(s: Scenario) {
   for (const c of changes) {
     checkTime(c.at)
     checkNode(c.node)
+    if (!['fail', 'reconnect', 'revoke'].includes(c.kind)) throw new Error('Unknown change')
     if (c.kind === 'revoke' && !facts.has(c.fact)) throw new Error('Unknown revocation')
   }
   const requests = new Map<string, Request>()
   for (const r of [...s.requests].sort((a, b) => a.at - b.at)) {
     checkTime(r.at)
     checkNode(r.to)
-    if (!r.id || !facts.has(r.fact)) throw new Error('Invalid request')
+    if (typeof r.id !== 'string' || !r.id || !facts.has(r.fact)) throw new Error('Invalid request')
+    if (r.verify !== undefined && typeof r.verify !== 'boolean') throw new Error('Invalid verification flag')
     const previous = requests.get(r.id)
     if (!previous) requests.set(r.id, r)
     else if (previous.fact !== r.fact || previous.to !== r.to || !!previous.verify !== !!r.verify) {
@@ -164,7 +172,8 @@ export function simulate(s: Scenario, strategy: Strategy) {
     for (const [step, a] of flight) {
       if (a.end !== now) continue
       flight.delete(step)
-      if (!allowed(step.fact, step.grants)) a.result = 'denied'
+      // Revocation still denies the request, without erasing a physical loss.
+      if (a.result !== 'lost' && !allowed(step.fact, step.grants)) a.result = 'denied'
       if (a.result === 'ok') step.done = true
     }
     while (requests[r]?.at === now) arrive(requests[r++])
@@ -174,6 +183,7 @@ export function simulate(s: Scenario, strategy: Strategy) {
       if (!allowed(request.fact, path)) {
         outcome.status = 'denied'
       } else if (!step) {
+        if (offline.has(s.root) || offline.has(request.to)) continue
         outcome.status = 'delivered'
         outcome.latency = now - request.at
       } else {
