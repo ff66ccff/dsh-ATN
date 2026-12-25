@@ -57,7 +57,14 @@ async function mount(t: TestContext, sidebar: Registry | null = offlineRegistry(
       meshObserver: { ...response('PROJECTION_CANARY'), restrictedCount: 98765 },
     } } },
   }
-  ctx.provide('sessions', { list: { getSnapshot: () => list, subscribe: () => () => {} } })
+  const sessionListeners = new Set<() => void>()
+  ctx.provide('sessions', { list: {
+    getSnapshot: () => list,
+    subscribe(listener: () => void) {
+      sessionListeners.add(listener)
+      return () => sessionListeners.delete(listener)
+    },
+  } })
   if (sidebar) ctx.provide('betterSidebar', sidebar)
   if (bound) ctx.provide('meshObserver', bound === true ? {
     subscribe(listener: (notice: Notice) => void) {
@@ -72,6 +79,10 @@ async function mount(t: TestContext, sidebar: Registry | null = offlineRegistry(
   const tab = () => sidebar?.getTab(id)
   return {
     ctx, tab, fiber, install, main, requests,
+    leaveMesh: () => act(async () => {
+      list.byId.A = { projectionValues: { agentPreset: 'atn' } }
+      for (const listener of [...sessionListeners]) listener()
+    }),
     async notify(notice: Notice) {
       assert.equal(listeners.size, 1, 'visible tab must subscribe to observer invalidations')
       await act(async () => { for (const listener of [...listeners]) listener(notice) })
@@ -366,6 +377,18 @@ test('registered MeshSource distinguishes failure, empty success and server deni
   assert.doesNotMatch(h.main.innerHTML, /协作调查|暂无可见记录/)
 })
 
+test('an open tab releases the source if the current session changes preset in place', async t => {
+  const h = await mountRemote(t)
+  await h.reply(0, { rows: facts })
+  await h.refresh()
+  await h.leaveMesh()
+  assert.ok(h.read(1).signal.aborted)
+  assert.equal(h.listeners.size, 0)
+  await h.reply(1, { rows: facts })
+  assert.equal(h.main.innerHTML, '')
+  assert.equal(h.tab()?.available?.(h.ctx, { sessionId: 'A' }, {}), false)
+})
+
 test('registered MeshSource rejects the entire malformed page instead of stripping extra fields', async t => {
   const h = await mountRemote(t)
   const malformed = { ...facts[1], body: 'BODY_CANARY' }
@@ -385,4 +408,22 @@ test('an open Mesh tab follows late service registration and removal without a h
   assert.equal(h.listeners.size, 0)
   assert.match(h.main.textContent!, /不可用/)
   assert.doesNotMatch(h.main.innerHTML, /协作调查|方案|已采纳|CANARY|PRIVATE_MEMBER|98765/)
+})
+
+test('replacing a provider with the same epoch cannot reuse its page or pending read', async t => {
+  const h = await mountRemote(t, true)
+  let remove!: () => void
+  await act(async () => { remove = h.ctx.provide('meshObserver', h.source) })
+  await h.reply(0, { revision: 100, rows: facts })
+  await h.refresh()
+  await act(async () => {
+    await remove()
+    h.ctx.provide('meshObserver', { ...h.source })
+  })
+  assert.ok(h.read(1).signal.aborted)
+  assert.doesNotMatch(h.main.innerHTML, /协作调查|方案|已采纳/)
+  await h.reply(2, { sessionName: '新来源' })
+  await h.reply(1, { revision: 101, rows: facts })
+  assert.match(h.main.textContent!, /新来源/)
+  assert.doesNotMatch(h.main.innerHTML, /协作调查|方案|已采纳/)
 })

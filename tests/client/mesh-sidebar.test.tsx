@@ -231,6 +231,31 @@ test('Mesh remembers the highest revision after read failure without holding on 
   assert.match(mount.textContent!, /协作已停止/)
 })
 
+test('Mesh rejects unsafe pages before storing rows or advancing the revision', async () => {
+  const f = fixture()
+  await f.render()
+  await f.reply(0, { rows: [opened] })
+  const invalid = [
+    { restrictedCount: 98765 },
+    { active: -1 },
+    { stop: 'complete' },
+    { rows: [received, { ...opened, material: { alias: '别名', version: 'v1', body: 'PRIVATE' } }] },
+    { rows: [{ ...adopted, source: 'inferred' }] },
+    { rows: [{ ...received, kind: 'opened' }] },
+    { rows: [{ ...opened, actor: { name: 'PRIVATE' } }] },
+  ]
+  for (const [index, fields] of invalid.entries()) {
+    await refresh()
+    await f.reply(index + 1, { revision: 99, sessionName: '违规页面', ...fields } as Partial<MeshPage>)
+    assert.match(mount.textContent!, /加载失败/)
+    assert.equal(mount.querySelectorAll('li').length, 0)
+    assert.doesNotMatch(mount.innerHTML, /违规页面|升级调查|清单|PRIVATE|98765|采纳/)
+  }
+  await refresh()
+  await f.reply(invalid.length + 1, { revision: 2, rows: [received] })
+  assert.match(mount.textContent!, /宿主已接收/)
+})
+
 test('Mesh rereads on a host notification even when the authorization binding is unchanged', async () => {
   const f = fixture()
   await f.render()
