@@ -28,7 +28,7 @@
 | 方向 | 当前状态 | 入口 |
 |---|---|---|
 | Legacy `1.0.0-alpha.1`、CCE/VAF 与旧 ATN | Alpha WIP。历史发布快照、实验和旧报告继续保留，各自的版本与计数不能外推到新 Mesh | [实施报告](docs/specs/greenfield-collaborative-os/implementation-report.md) · [声明审计](docs/specs/greenfield-collaborative-os/claims-audit.md) |
-| Clean-sheet `autonomous-mesh` | Draft/实验阶段。生产入口关闭。T1 证明在当前公开宿主钩子下插件无法独立提供整轮原子拒绝，T2 插件侧策略用例通过但完整切片仍有 3 个宿主侧红灯，审查按 P0 处理，Mesh 真实 benchmark 尚未执行 | [调研](docs/specs/autonomous-mesh/research.md) · [设计](docs/specs/autonomous-mesh/design.md) · [规格](docs/specs/autonomous-mesh/spec.md) · [任务](docs/specs/autonomous-mesh/tasks.md) · [审查](docs/specs/autonomous-mesh/review.md) · [理论](docs/specs/autonomous-mesh/theory.md) · [T1](docs/specs/autonomous-mesh/t1-admission.md) · [T2](docs/specs/autonomous-mesh/t2-report.md) |
+| Clean-sheet `autonomous-mesh` | Draft/实验阶段。生产入口关闭。T1 证明在当前公开宿主钩子下插件无法独立提供整轮原子拒绝，T2 插件侧策略用例通过但完整切片仍有 3 个宿主侧红灯，T4 已集成但完整套件仍保留 3 个宿主红灯，审查按 P0 处理，Mesh 真实 benchmark 尚未执行 | [调研](docs/specs/autonomous-mesh/research.md) · [设计](docs/specs/autonomous-mesh/design.md) · [规格](docs/specs/autonomous-mesh/spec.md) · [任务](docs/specs/autonomous-mesh/tasks.md) · [审查](docs/specs/autonomous-mesh/review.md) · [理论](docs/specs/autonomous-mesh/theory.md) · [T1](docs/specs/autonomous-mesh/t1-admission.md) · [T2](docs/specs/autonomous-mesh/t2-report.md) |
 
 Mesh 文档中的宿主原子性、真实出站覆盖、恢复、停止、Sidebar 挂载和效用基准都必须以各自验收证据为准。现阶段不能把 CCE/VAF 的局部通过、旧 ATN 的 custody 套件或 Lean 证明写成 autonomous-mesh 已通过。
 
@@ -367,14 +367,14 @@ dsh-ATN 恪守极致严苛的工程交付标准，配备全方位的自动化静
 
 现行入口不把历史发布快照写成当前绿灯。`CHANGELOG.md` 的 1.0.0-alpha.1 条目日期为 2026-12-06，来源提交为 `69e96ff`，记录了 22 条声明、449 项单元测试和 807 项全量回归。同期的 [声明审计](docs/specs/greenfield-collaborative-os/claims-audit.md) 与 [实施报告](docs/specs/greenfield-collaborative-os/implementation-report.md) 也来自 `69e96ff`，记录了 23 条声明、463 项单元测试、36 项客户端测试和 807 项全量回归。它们属于不同报告快照，不能合并成一个当前计数。
 
-基于当前工作树基线 `3918dfe` 的本轮复核实测为类型检查失败 3 个 Mesh 夹具类型错误，单元测试 696 项中 693 通过、3 失败，客户端 121/121 通过，全量 1371 项中 1350 通过、20 失败、1 跳过，生产构建通过，`npm audit` 报告 3 个 high severity。失败边界包括声明审计文件的 CRLF/LF 匹配问题和 Mesh 独立夹具的 DSH 版本守卫。完整命令与验证边界见 [AGENTS.md](AGENTS.md)。
+当前验证以主线文档快照 `8183b3b`（2026-12-26）和 custody 基线 `5c87371`（2026-12-26）为准。主线本轮真实验证为 custody 22/22、旧 fixed-context + information-boundary 29/29、typecheck 通过、build 通过。T4 已集成，但完整切片仍有 3 个宿主红灯。真实 Mesh benchmark、未合入主线的其他新分支结果和生产启用条件仍未通过。完整边界见 [AGENTS.md](AGENTS.md)。
 
 ```bash
 npm ci --ignore-scripts --force  # 安装固定 prerelease 依赖
-npm run typecheck        # 严格 TypeScript 类型检查
-npm test                 # 执行当前自动化回归（隔离脚本与本地 HTTP 夹具，不调用付费模型）
+npm run typecheck        # 主线快照已通过
+npm test                 # 完整套件仍保留 Mesh 宿主红灯，不作为全绿证据
 SIDEBAR_PACKAGE_DIR=/path/to/dsh-better-sidebar npm run verify:sidebar  # 验证 0.34.0-alpha.3 公共声明与 fixture registry 生命周期，不验证宿主激活；本轮未复跑
-npm run build            # 构建生产分发产物
+npm run build            # 主线快照已通过
 npm run pack:tarball     # 构建生产 tgz 发布包；本轮未复跑
 npm run smoke:profile    # 运行真实 DSH Profile 完整集成烟测；本轮未复跑
 ```
