@@ -1,34 +1,14 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { meshPageSchema, type MeshPage, type MeshRow } from './page.ts'
 
-/** Display facts already authorized by the server. Never accept a raw session or message. */
-export type MeshRow = {
-  readonly at: string
-  readonly actor: string
-  readonly material?: { readonly alias: string; readonly version: string }
-} & (
-  | { readonly kind: 'received'; readonly peer: string; readonly persistence: 'confirmed' | 'unknown' }
-  | { readonly kind: 'opened' }
-  | { readonly kind: 'adopted'; readonly source: 'member' }
-  | { readonly kind: 'unknown' }
-)
-
-export interface MeshPage {
-  readonly sessionId: string
-  readonly epoch: string
-  readonly revision: number
-  readonly sessionName: string
-  readonly active: number | null
-  readonly remainingRequests: number | null
-  readonly stop: 'open' | 'cancel-requested' | 'cancelled' | 'requested' | 'settled' | 'unknown'
-  readonly solo?: boolean
-  readonly teamEnabled?: boolean
-  readonly rows: readonly MeshRow[]
-}
+export type { MeshPage, MeshRow }
 
 /** A stable snapshot. Rotate epoch on connection, login, workspace, run or grant changes. */
 export type MeshBinding = 'offline' | 'unknown' | 'denied' | { readonly epoch: string }
 
 export interface MeshSource {
+  /** T5 snapshots must drop displayed rows while refreshing authority. */
+  readonly clearOnRead?: boolean
   getSnapshot(): MeshBinding
   /** Notify on either a binding change or a change to the visible facts. */
   subscribe(listener: () => void): () => void
@@ -55,34 +35,46 @@ const stopStatus = {
   unknown: '停止状态未知',
 }
 
-/** A replaceable Better Sidebar descriptor. Registration and the read adapter belong to the host. */
+export const meshTab = { id: 'dsh-atn:mesh', title: '协作', single: true } as const
+
+/** A replaceable Better Sidebar descriptor for a single observer provider. */
 export function createMeshTab(source: MeshSource) {
-  const subscribe = (listener: () => void) => source.subscribe(listener)
   const getBinding = () => source.getSnapshot()
 
   function Panel({ sessionId }: { sessionId: string }) {
+    const [change, invalidate] = useState(0)
+    // One subscription handles both binding changes and new facts under the same grant.
+    const subscribe = useCallback((notify: () => void) => {
+      let previous = getBinding()
+      return source.subscribe(() => {
+        const next = getBinding()
+        if (previous === next) invalidate(n => n + 1)
+        previous = next
+        notify()
+      })
+    }, [])
     const binding = useSyncExternalStore(subscribe, getBinding)
     return <section className="mesh-sidebar" aria-label="协作">
       <style>{styles}</style>
-      {typeof binding === 'string' || !binding.epoch || !sessionId
+      {typeof binding === 'string' || !binding.epoch?.trim() || !sessionId.trim()
         ? <p aria-live="polite">{unavailable[typeof binding === 'string' ? binding : 'unknown']}</p>
-        : <Feed key={JSON.stringify([sessionId, binding.epoch])} source={source} sessionId={sessionId} binding={binding} />}
+        : <Feed key={JSON.stringify([sessionId, binding.epoch])} source={source} sessionId={sessionId}
+            binding={binding} change={change} />}
       <footer>关闭面板不会停止任务。请使用宿主的停止控件取消执行。</footer>
     </section>
   }
 
   return {
-    id: 'dsh-atn:mesh',
-    title: '协作',
-    single: true,
+    ...meshTab,
     component: ({ scope, visible }: TabProps) => visible ? <Panel sessionId={scope.sessionId} /> : null,
   }
 }
 
-function Feed({ source, sessionId, binding }: {
+function Feed({ source, sessionId, binding, change }: {
   source: MeshSource
   sessionId: string
   binding: { readonly epoch: string }
+  change: number
 }) {
   const [request, refresh] = useState(0)
   const [loading, setLoading] = useState(true)
@@ -97,18 +89,20 @@ function Feed({ source, sessionId, binding }: {
     const invalidate = () => {
       if (current()) refresh(n => n + 1)
     }
-    const unsubscribe = source.subscribe(invalidate)
     let timer: ReturnType<typeof setTimeout> | undefined
     async function read() {
+      if (source.clearOnRead) setPage(undefined)
       setLoading(true)
       setError('')
       try {
-        const result = await source.snapshot({ sessionId }, controller.signal)
+        const value = await source.snapshot({ sessionId }, controller.signal)
         if (!current()) return
+        // Reject the whole response before caching any facts or updating the watermark.
+        const result = value === 'denied' ? value : meshPageSchema.parse(value)
         if (result === 'denied' || result.sessionId !== sessionId || result.epoch !== binding.epoch) {
           setPage(undefined)
           setError(unavailable.denied)
-        } else if (!Number.isSafeInteger(result.revision) || result.revision < 0 || result.revision < revision.current) {
+        } else if (result.revision < revision.current) {
           setError('记录版本过旧，请稍后刷新。')
         } else {
           revision.current = result.revision
@@ -126,9 +120,8 @@ function Feed({ source, sessionId, binding }: {
     return () => {
       controller.abort()
       clearTimeout(timer)
-      unsubscribe()
     }
-  }, [source, sessionId, binding, request])
+  }, [source, sessionId, binding, change, request])
 
   return <>
     <header>
@@ -159,9 +152,9 @@ function Contacts({ rows }: { rows: readonly MeshRow[] }) {
       const occurrence = counts.get(fact) ?? 0
       counts.set(fact, occurrence + 1)
       return <li key={fact + occurrence}>
-        <time>{row.at}</time> <strong>{row.actor}</strong>
+        {row.at && <time>{row.at} </time>}<strong>{row.actor}</strong>
         {row.kind === 'received' && <> → <strong>{row.peer}</strong> · 宿主已接收
-          {row.persistence === 'unknown' && '（保存未确认）'}</>}
+          {row.persistence === 'unknown' && '（仅确认受理，保存未确认）'}</>}
         {row.kind === 'opened' && ' · 已查阅（宿主已提供片段）'}
         {row.kind === 'adopted' && row.source === 'member' && ' · 成员自述已采纳'}
         {row.kind === 'unknown' && ' · 结果待确认'}
