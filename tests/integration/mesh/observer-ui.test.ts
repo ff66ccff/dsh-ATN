@@ -38,8 +38,19 @@ test('T5 RPC → Mesh sidebar keeps receipts and reads separate and clears revok
   client.provide('betterSidebar', {
     registerTab(tab: { component: Tab }) { component = tab.component; return () => {} },
   })
+  // DSH's owner access baseline does not carry Mesh grants. The provider must
+  // signal grant loss separately from Gateway invalidation.
+  type Notice = 'revoked' | 'reconnected'
+  const listeners = new Set<(notice: Notice) => void>()
+  const notify = (notice: Notice) => act(async () => {
+    assert.equal(listeners.size, 1)
+    for (const listener of listeners) listener(notice)
+  })
   client.provide('meshObserver', {
-    subscribe: () => () => {},
+    subscribe(listener: (notice: Notice) => void) {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
     snapshot: (request: typeof target) => new Promise(resolve => requests.push({ request, resolve })),
   })
   await client.plugin({ apply })
@@ -64,15 +75,29 @@ test('T5 RPC → Mesh sidebar keeps receipts and reads separate and clears revok
   const first = await reply({ contacts, reads })
   assert.equal(first.raw, baseline, 'unauthorized members and materials must not change response bytes')
 
+  // Hold a real successful RPC response in transit across invalidation.
+  await act(async () => main.querySelector('button')!.click())
+  const pending = requests.shift()!
+  assert.deepEqual(pending.request, target)
+  const late = await rpc(owner, { target: pending.request })
+  assert.equal(late, baseline)
   const grant = bindings.get(owner)!
   grant.materials.delete('manifest')
   ctx.remoteAccess.invalidate()
-  await act(async () => main.querySelector('button')!.click())
+  await notify('revoked')
+  assert.match(main.textContent!, /无权限/)
+  assert.doesNotMatch(main.innerHTML, /manifest|已查阅|宿主已接收/)
+  assert.equal(requests.length, 0)
+  await notify('reconnected')
   const restricted = await reply({ contacts, reads: [] })
+  await act(async () => pending.resolve(JSON.parse(late).result.value))
+  assert.equal(main.textContent, restricted.text)
 
   grant.sessions.delete(target.sessionId)
   ctx.remoteAccess.invalidate()
-  await act(async () => main.querySelector('button')!.click())
+  await notify('revoked')
+  assert.doesNotMatch(main.innerHTML, /宿主已接收|manifest|已查阅/)
+  await notify('reconnected')
   const denied = await reply(null)
 
   assert.equal(first.rows.length, 2, 'expected two .mesh-sidebar rows, rendered: ' + first.text)
