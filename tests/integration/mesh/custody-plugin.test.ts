@@ -145,26 +145,80 @@ test('cold network membership is protected while another network and uninstalled
   assert.deepEqual(k.model.requests.map(r => r.sessionId), [other.id, k.agent.id])
 })
 
+test('without an installation the original synchronous waterfall is untouched', async t => {
+  const k = await setup(t)
+  const request = { provider: 'atn-script', model: 'deterministic', messages: [], sessionId: k.agent.id }
+  k.ctx.llm.stream(request)
+  assert.deepEqual(k.downstream, [k.agent.id])
+  k.atn.installMeshCustody('mesh-net', policy)()
+  k.ctx.llm.stream(request)
+  assert.deepEqual(k.downstream, [k.agent.id, k.agent.id])
+})
+
 test('an auxiliary request checks historical declarations before calling any downstream listener', async t => {
   const k = await setup(t)
-  k.atn.installMeshCustody('mesh-net', policy)
-  const chunks = k.ctx.llm.stream({
-    provider: 'atn-script', model: 'deterministic', messages: [], sessionId: k.agent.id,
-    toolHistory: { tools: [{ name: 'old', description: secret, parameters: {} }], updates: [] },
+  const checks: string[] = []
+  k.atn.installMeshCustody('mesh-net', {
+    ...policy, owns: (_, channel) => { checks.push(channel); return false },
   })
+  const tool = Object.freeze({ name: 'old', description: secret, parameters: Object.freeze({}) })
+  const request = {
+    provider: 'atn-script', model: 'deterministic', messages: [], sessionId: k.agent.id,
+    toolHistory: Object.freeze({ tools: Object.freeze([tool]), updates: Object.freeze([]) }),
+  }
+  Object.freeze(request.messages)
+  const chunks = k.ctx.llm.stream(Object.freeze(request))
   await assert.rejects(chunks[Symbol.asyncIterator]().next(), { message: denied })
+  assert.deepEqual(checks, ['provider'])
   assert.deepEqual(k.downstream, [])
   assert.equal(k.model.requests.length, 0)
+})
+
+test('the host dispatches the original options, so guarded auxiliary data must be immutable', async t => {
+  const k = await setup(t)
+  k.atn.installMeshCustody('mesh-net', policy)
+  const request = { provider: 'atn-script', model: 'deterministic', messages: [], sessionId: k.agent.id }
+  const first = () => k.ctx.llm.stream(request)[Symbol.asyncIterator]().next()
+  await assert.rejects(first(), { message: denied })
+  Object.freeze(request)
+  await assert.rejects(first(), { message: denied })
+  assert.deepEqual(k.downstream, [])
+  Object.freeze(request.messages)
+  assert.equal((await first()).value.type, 'block-start')
+  assert.deepEqual(k.downstream, [k.agent.id])
+})
+
+test('shutdown keeps the binding closed while active work drains', async t => {
+  const k = await setup(t)
+  k.atn.installMeshCustody('mesh-net', policy)
+  const request = { provider: 'atn-script', model: 'deterministic', messages: [], sessionId: k.agent.id }
+  Object.freeze(request.messages)
+  const closing = k.atn.shutdown()
+  const chunks = k.ctx.llm.stream(Object.freeze(request))
+  await assert.rejects(chunks[Symbol.asyncIterator]().next(), { message: denied })
+  await closing
+  assert.deepEqual(k.downstream, [])
+})
+
+test('withdrawal during buffered playback stops the next chunk', async t => {
+  const k = await setup(t)
+  const remove = k.atn.installMeshCustody('mesh-net', policy)
+  const request = { provider: 'atn-script', model: 'deterministic', messages: [], sessionId: k.agent.id }
+  Object.freeze(request.messages)
+  const stream = k.ctx.llm.stream(Object.freeze(request))[Symbol.asyncIterator]()
+  assert.equal((await stream.next()).value.type, 'block-start')
+  remove()
+  await assert.rejects(stream.next(), { message: denied })
 })
 
 test('the provider check rejects accessors without invoking them or serializing the request', async t => {
   const k = await setup(t)
   k.atn.installMeshCustody('mesh-net', policy)
   let reads = 0
-  const chunks = k.ctx.llm.stream({
+  const chunks = k.ctx.llm.stream(Object.freeze({
     provider: 'atn-script', model: 'deterministic', messages: [], sessionId: k.agent.id,
     get system() { reads++; return 'public' },
-  })
+  }))
   await assert.rejects(chunks[Symbol.asyncIterator]().next(), { message: denied })
   assert.equal(reads, 0)
   assert.deepEqual(k.downstream, [])
