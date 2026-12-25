@@ -46,14 +46,15 @@ export interface Reply {
   call?: { name: string, args: object }
 }
 
-class Script extends LlmAdapter {
+export class Script extends LlmAdapter {
+  respond?: (request: GenerateOptions) => Promise<Reply>
   readonly queue: Reply[] = []
   readonly requests: GenerateOptions[] = []
   readonly emitted: StreamChunk[][] = []
 
   async *stream(request: GenerateOptions): AsyncIterable<StreamChunk> {
     this.requests.push(request)
-    const reply = this.queue.shift()
+    const reply = this.respond ? await this.respond(request) : this.queue.shift()
     if (!reply) throw new Error('unexpected additional request')
     const chunks: StreamChunk[] = []
     this.emitted.push(chunks)
@@ -83,7 +84,7 @@ class Script extends LlmAdapter {
   }
 }
 
-export async function boot(t: TestContext) {
+export async function host(t: TestContext, maxDepth = 1) {
   assert.equal(createRequire(import.meta.url)('@deepseek-ai/dsh-agent-loop/package.json').version,
     '0.4.0-alpha.1', 'Run npm ci --ignore-scripts --prefix tests/integration/mesh')
   const home = await mkdtemp(join(tmpdir(), 'mesh-admission-'))
@@ -109,9 +110,14 @@ export async function boot(t: TestContext) {
   await ctx.plugin(AgentLoop)
   await ctx.plugin(LocalFileSystem)
   await ctx.plugin(WorkingDirectory, { defaultDirectory: cwd })
-  await ctx.plugin(Subagents)
+  await ctx.plugin(Subagents, { maxDepth })
   await ctx.plugin(TeamService, { defaultEnabled: false })
 
+  return { ctx, cwd, root, logs }
+}
+
+export async function boot(t: TestContext) {
+  const { ctx, cwd, root, logs } = await host(t)
   // Observe the host's validated wire view, independently of the read tool's local state.
   await ctx.sessionProjections.register({
     key: 'fixtureReads', stateVersion: 1, stateSchema: view,
