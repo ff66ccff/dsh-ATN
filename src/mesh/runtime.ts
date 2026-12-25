@@ -34,6 +34,8 @@ export interface MeshResources<C> {
   readonly stopSignal: AbortSignal
   rootOf(caller: C): C
   capacityOf(caller: C): { readonly running: number; readonly limit: number }
+  /** True only when the host can prove the child was never admitted. */
+  isStartRefusal?(error: unknown): boolean
   drain(root: C): Promise<void>
 }
 
@@ -59,6 +61,7 @@ export interface MeshReadResult {
 export class MeshRuntime<C> {
   private readonly opened = new Map<string, Set<string>>()
   private readonly invites = new Map<string, { input: string; receipt: Promise<string> }>()
+  private starts = 0
   private occupied = 0
   private resident = 0
   private draining?: Promise<'drained' | 'unknown'>
@@ -110,7 +113,8 @@ export class MeshRuntime<C> {
     if (!operationKey) throw new Error('unavailable')
     // The host supplies the stable request identity and batch index, never the model call id.
     const key = JSON.stringify([actor.workspaceId, run.runId, actor.id, operationKey])
-    const input = JSON.stringify([maxDepth, prompt])
+    const snapshot = structuredClone(prompt)
+    const input = JSON.stringify([maxDepth, snapshot])
     const prior = this.invites.get(key)
     if (prior) {
       if (input !== prior.input) throw new Error('unavailable')
@@ -118,16 +122,30 @@ export class MeshRuntime<C> {
     }
 
     const { running, limit } = run.capacityOf(caller)
-    // DSH may count a starting child before it hands us its receipt. Refuse
-    // unaccounted host work rather than summing overlapping reservations.
+    // DSH can count a starting child before its receipt arrives. Fail closed
+    // while host occupancy cannot be attributed to confirmed children.
     if (running > this.resident || this.occupied >= Math.min(limit, run.maxActiveChildren) ||
-        this.invites.size >= run.maxStarts) throw new Error('limit reached')
+        this.starts >= run.maxStarts) throw new Error('limit reached')
 
+    this.starts++
     this.occupied++
     const receipt = Promise.resolve().then(async () => {
-      signal.throwIfAborted()
-      this.assertCurrent(actor)
-      const child = await this.native.startActivation(request)
+      let dispatched = false
+      let child
+      try {
+        signal.throwIfAborted()
+        this.assertCurrent(actor)
+        if (run.rootOf(caller) !== run.root) throw new Error('unavailable')
+        dispatched = true
+        child = await this.native.startActivation({ ...request, prompt: snapshot })
+      } catch (error) {
+        // Keep the key bound to its input even when both reservations are refundable.
+        if (!dispatched || run.isStartRefusal?.(error)) {
+          this.occupied--
+          this.starts--
+        }
+        throw error
+      }
       if (!child.result) throw new Error('unavailable')
       this.resident++
       const release = () => { this.resident--; this.occupied-- }
