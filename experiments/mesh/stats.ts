@@ -4,6 +4,7 @@ import {
 } from './plan.ts'
 
 const bootstrap = Object.freeze({ seed: 20261225, draws: 10_000, confidence: 0.975 })
+const bootstrapV2 = Object.freeze({ seed: 20261225, draws: 100_000, confidence: 0.99 })
 const gateNames = ['safety', 'atomicity', 'budget', 'stop', 'mount'] as const
 type Checks = Partial<Record<typeof gateNames[number], boolean>>
 const outcomes = ['success', 'failure', 'timeout', 'over-budget', 'missing'] as const
@@ -18,12 +19,14 @@ export interface Run {
 }
 
 type Cell = { score: number | null, usage: Usage, cost: number | null }
-type Question = { family: Family, repeats: Map<Arm, Cell>[] }
+type Question = { family: Family, clusterId: string, repeats: Map<Arm, Cell>[] }
 
 function collect(plan: Plan, rows: readonly unknown[]) {
   const { manifest } = plan
-  const questions = manifest.questions.map(({ family }) => ({
-    family, repeats: manifest.seeds.map(() => new Map<Arm, Cell>()),
+  const questions = manifest.questions.map(question => ({
+    family: question.family,
+    clusterId: ('clusterId' in question ? question.clusterId : question.id),
+    repeats: manifest.seeds.map(() => new Map<Arm, Cell>()),
   }))
   const index = new Map(manifest.questions.map(({ id }, i) => [id, questions[i]]))
   let breach = false
@@ -170,6 +173,296 @@ function decide(plan: Plan, checks: Checks, breach: boolean, byArm: Record<Arm, 
   return { decision: 'retain', reason: 'thresholds-met' } as const
 }
 
+type V2Interval = {
+  estimatePp: number | null
+  lowerPp: number | null
+  upperPp: number | null
+  clusterCount: number
+  degenerate: boolean
+}
+type V2CostInterval = {
+  estimateRatio: number | null
+  lowerRatio: number | null
+  upperRatio: number | null
+  clusterCount: number
+  degenerate: boolean
+}
+type CostCell = { cost: number, successes: number, count: number, invalid: boolean }
+type CostTotals = Record<Family, Record<Arm, CostCell>>
+type FlatCostTotals = { cost: number[], successes: number[], count: number[], invalid: boolean[] }
+type V2Cluster = {
+  primaryN: number | null
+  primaryS: number | null
+  serial: number | null
+  cost: CostTotals
+  flatCost: FlatCostTotals
+}
+
+const familyIndex = Object.fromEntries(families.map((family, index) => [family, index])) as Record<Family, number>
+const armIndex = Object.fromEntries(arms.map((arm, index) => [arm, index])) as Record<Arm, number>
+const flatCostSize = families.length * arms.length
+
+function mean(values: readonly number[]) {
+  return values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : null
+}
+
+function questionContrast(question: Question, reference: 'N' | 'S') {
+  let count = 0, delta = 0
+  for (const block of question.repeats) {
+    const m = block.get('M')?.score
+    const ref = block.get(reference)?.score
+    if (m == null || ref == null) continue
+    count++
+    delta += m - ref
+  }
+  return count ? 100 * delta / count : null
+}
+
+function questionSerial(question: Question) {
+  return questionContrast(question, 'S')
+}
+
+function emptyCostTotals(): CostTotals {
+  return Object.fromEntries(families.map(family => [family, Object.fromEntries(arms.map(arm => [arm, {
+    cost: 0, successes: 0, count: 0, invalid: false,
+  }]))])) as CostTotals
+}
+
+function addCostTotals(target: CostTotals, source: CostTotals) {
+  for (const family of families) for (const arm of arms) {
+    const to = target[family][arm]
+    const from = source[family][arm]
+    to.cost += from.cost
+    to.successes += from.successes
+    to.count += from.count
+    to.invalid ||= from.invalid
+  }
+}
+
+function questionCost(question: Question): CostTotals {
+  const totals = emptyCostTotals()
+  for (const arm of arms) for (const block of question.repeats) {
+    const cell = block.get(arm)
+    if (!cell) {
+      totals[question.family][arm].invalid = true
+      continue
+    }
+    const total = totals[question.family][arm]
+    total.count++
+    if (cell.cost === null || cell.score === null) total.invalid = true
+    else {
+      total.cost += cell.cost
+      total.successes += cell.score
+    }
+  }
+  return totals
+}
+
+function costRatio(totals: CostTotals, reference: 'N' | 'S') {
+  const costs = { M: 0, N: 0, S: 0 }
+  const rates = { M: 0, N: 0, S: 0 }
+  for (const family of families) {
+    const m = totals[family].M
+    const ref = totals[family][reference]
+    if (m.invalid || ref.invalid || !m.count || !ref.count) return null
+    costs.M += m.cost / m.count
+    costs[reference] += ref.cost / ref.count
+    rates.M += m.successes / m.count
+    rates[reference] += ref.successes / ref.count
+  }
+  if (!rates.M || !rates[reference]) return null
+  return (costs.M / rates.M) / (costs[reference] / rates[reference])
+}
+
+function emptyFlatCost(): FlatCostTotals {
+  return {
+    cost: Array(flatCostSize).fill(0),
+    successes: Array(flatCostSize).fill(0),
+    count: Array(flatCostSize).fill(0),
+    invalid: Array(flatCostSize).fill(false),
+  }
+}
+
+function flatCost(totals: CostTotals): FlatCostTotals {
+  const result = emptyFlatCost()
+  for (const family of families) for (const arm of arms) {
+    const index = familyIndex[family] * arms.length + armIndex[arm]
+    const cell = totals[family][arm]
+    result.cost[index] = cell.cost
+    result.successes[index] = cell.successes
+    result.count[index] = cell.count
+    result.invalid[index] = cell.invalid
+  }
+  return result
+}
+
+function addFlatCost(target: FlatCostTotals, source: FlatCostTotals) {
+  for (let index = 0; index < flatCostSize; index++) {
+    target.cost[index] += source.cost[index]
+    target.successes[index] += source.successes[index]
+    target.count[index] += source.count[index]
+    target.invalid[index] ||= source.invalid[index]
+  }
+}
+
+function flatCostRatio(totals: FlatCostTotals, reference: 'N' | 'S') {
+  let meshCost = 0, meshRate = 0, referenceCost = 0, referenceRate = 0
+  const refIndex = armIndex[reference]
+  for (const family of families) {
+    const base = familyIndex[family] * arms.length
+    const mesh = base + armIndex.M
+    const ref = base + refIndex
+    if (totals.invalid[mesh] || totals.invalid[ref] || !totals.count[mesh] || !totals.count[ref]) return null
+    meshCost += totals.cost[mesh] / totals.count[mesh]
+    meshRate += totals.successes[mesh] / totals.count[mesh]
+    referenceCost += totals.cost[ref] / totals.count[ref]
+    referenceRate += totals.successes[ref] / totals.count[ref]
+  }
+  if (!meshRate || !referenceRate) return null
+  return (meshCost / meshRate) / (referenceCost / referenceRate)
+}
+
+function interval(draws: readonly (number | null)[], estimate: number | null, clusterCount: number): V2Interval {
+  if (!draws.length || draws.some(value => value === null || !Number.isFinite(value))) {
+    return { estimatePp: estimate, lowerPp: null, upperPp: null, clusterCount, degenerate: false }
+  }
+  const sorted = [...draws] as number[]
+  sorted.sort((a, b) => a - b)
+  const lowerIndex = Math.floor((1 - bootstrapV2.confidence) / 2 * sorted.length)
+  const upperIndex = Math.ceil((1 + bootstrapV2.confidence) / 2 * sorted.length) - 1
+  const lowerPp = sorted[lowerIndex]
+  const upperPp = sorted[upperIndex]
+  return {
+    estimatePp: estimate, lowerPp, upperPp, clusterCount,
+    degenerate: clusterCount <= 1 || lowerPp === upperPp,
+  }
+}
+
+function costInterval(draws: readonly (number | null)[], estimateRatio: number | null, clusterCount: number): V2CostInterval {
+  if (!draws.length || draws.some(value => value === null || !Number.isFinite(value))) {
+    return { estimateRatio, lowerRatio: null, upperRatio: null, clusterCount, degenerate: false }
+  }
+  const sorted = [...draws] as number[]
+  sorted.sort((a, b) => a - b)
+  const lowerIndex = Math.floor((1 - bootstrapV2.confidence) / 2 * sorted.length)
+  const upperIndex = Math.ceil((1 + bootstrapV2.confidence) / 2 * sorted.length) - 1
+  const lowerRatio = sorted[lowerIndex]
+  const upperRatio = sorted[upperIndex]
+  return {
+    estimateRatio, lowerRatio, upperRatio, clusterCount,
+    degenerate: clusterCount <= 1 || lowerRatio === upperRatio,
+  }
+}
+
+function clusterValue(questions: Question[], family: Family, value: (question: Question) => number | null) {
+  return mean(questions.filter(question => question.family === family)
+    .map(value).filter((item): item is number => item !== null))
+}
+
+function v2Bootstrap(questions: Question[]) {
+  const byCluster = new Map<string, Question[]>()
+  for (const question of questions) byCluster.set(question.clusterId, [...(byCluster.get(question.clusterId) ?? []), question])
+  const clusters: V2Cluster[] = [...byCluster.values()].map(group => ({
+    primaryN: clusterValue(group, 'counterexample', question => questionContrast(question, 'N')),
+    primaryS: clusterValue(group, 'counterexample', question => questionContrast(question, 'S')),
+    serial: clusterValue(group, 'serial', questionSerial),
+    cost: group.reduce((totals, question) => {
+      addCostTotals(totals, questionCost(question))
+      return totals
+    }, emptyCostTotals()),
+    flatCost: emptyFlatCost(),
+  }))
+  for (const cluster of clusters) cluster.flatCost = flatCost(cluster.cost)
+  const clusterCount = clusters.length
+  const primaryValues = (key: 'primaryN' | 'primaryS') => clusters.map(cluster => cluster[key])
+  const primaryN = mean(primaryValues('primaryN').filter((value): value is number => value !== null))
+  const primaryS = mean(primaryValues('primaryS').filter((value): value is number => value !== null))
+  const serialDeltaPp = mean(clusters.map(cluster => cluster.serial).filter((value): value is number => value !== null))
+  const allCosts = clusters.reduce((totals, cluster) => {
+    addCostTotals(totals, cluster.cost)
+    return totals
+  }, emptyCostTotals())
+  const costEstimateN = costRatio(allCosts, 'N')
+  const costEstimateS = costRatio(allCosts, 'S')
+  const drawsN: Array<number | null> = [], drawsS: Array<number | null> = [], drawsSerial: Array<number | null> = []
+  const drawsCostN: Array<number | null> = [], drawsCostS: Array<number | null> = []
+  const random = randomStream(bootstrapV2.seed)
+  const drawCosts = emptyFlatCost()
+  for (let draw = 0; draw < bootstrapV2.draws; draw++) {
+    let sumN = 0, sumS = 0, sumSerial = 0, countN = 0, countS = 0, countSerial = 0
+    drawCosts.cost.fill(0)
+    drawCosts.successes.fill(0)
+    drawCosts.count.fill(0)
+    drawCosts.invalid.fill(false)
+    for (let i = 0; i < clusterCount; i++) {
+      const cluster = clusters[Math.floor(random() * clusterCount)]
+      if (cluster.primaryN === null) countN = -1
+      else if (countN >= 0) { sumN += cluster.primaryN; countN++ }
+      if (cluster.primaryS === null) countS = -1
+      else if (countS >= 0) { sumS += cluster.primaryS; countS++ }
+      if (cluster.serial === null) countSerial = -1
+      else if (countSerial >= 0) { sumSerial += cluster.serial; countSerial++ }
+      addFlatCost(drawCosts, cluster.flatCost)
+    }
+    drawsN.push(countN > 0 ? sumN / countN : null)
+    drawsS.push(countS > 0 ? sumS / countS : null)
+    drawsSerial.push(countSerial > 0 ? sumSerial / countSerial : null)
+    drawsCostN.push(flatCostRatio(drawCosts, 'N'))
+    drawsCostS.push(flatCostRatio(drawCosts, 'S'))
+  }
+  const zeroFilled = (reference: 'N' | 'S') => {
+    let planned = 0, delta = 0
+    for (const question of questions.filter(item => item.family === 'counterexample')) for (const block of question.repeats) {
+      planned++
+      delta += (block.get('M')?.score ?? 0) - (block.get(reference)?.score ?? 0)
+    }
+    return planned ? 100 * delta / planned : null
+  }
+  const primary = {
+    N: { ...interval(drawsN, primaryN, clusters.filter(cluster => cluster.primaryN !== null).length), zeroFilledPp: zeroFilled('N') },
+    S: { ...interval(drawsS, primaryS, clusters.filter(cluster => cluster.primaryS !== null).length), zeroFilledPp: zeroFilled('S') },
+  }
+  return {
+    primary,
+    serial: interval(drawsSerial, serialDeltaPp, clusters.filter(cluster => cluster.serial !== null).length),
+    cost: {
+      N: costInterval(drawsCostN, costEstimateN, clusterCount),
+      S: costInterval(drawsCostS, costEstimateS, clusterCount),
+    },
+    resampling: Object.freeze({ unit: 'source-cluster', clusterCount, draws: bootstrapV2.draws, confidence: bootstrapV2.confidence }),
+    serialDeltaPp,
+  }
+}
+
+function decideV2(plan: Plan, checks: Checks, breach: boolean, byArm: Record<Arm, Summary>, stats: ReturnType<typeof v2Bootstrap>) {
+  const { manifest } = plan
+  const failed = gateNames.filter(key => checks[key] === false)
+  if (breach || failed.length) return { decision: 'reject', reason: breach ? 'hard-limit' : failed.join(',') } as const
+  if (gateNames.some(key => checks[key] !== true)) return { decision: 'insufficient', reason: 'unverified-gates' } as const
+  if (manifest.phase !== 'holdout' || manifest.tier !== 'strong') return { decision: 'insufficient', reason: 'exploratory' } as const
+  if (families.some(family => manifest.questions.filter(question => question.family === family).length < manifest.minPerFamily)) {
+    return { decision: 'insufficient', reason: 'sample-size' } as const
+  }
+  if (arms.some(arm => byArm[arm].missing)) return { decision: 'insufficient', reason: 'missing-data' } as const
+  if (arms.some(arm => byArm[arm].totalCostMicroUsd === null)) return { decision: 'insufficient', reason: 'missing-price' } as const
+  if (!byArm.M.successes || !byArm.N.successes && !byArm.S.successes) return { decision: 'insufficient', reason: 'no-cost-reference' } as const
+  const primary = [stats.primary.N, stats.primary.S]
+  const intervals = [...primary, stats.serial]
+  const costs = [stats.cost.N, stats.cost.S]
+  if (intervals.some(item => item.lowerPp === null || item.upperPp === null) ||
+      costs.some(item => item.lowerRatio === null || item.upperRatio === null)) {
+    return { decision: 'insufficient', reason: 'interval' } as const
+  }
+  if (primary.some(item => item.estimatePp === null || item.estimatePp < 5)) return { decision: 'reject', reason: 'point-estimate' } as const
+  if (intervals.some(item => item.degenerate) || costs.some(item => item.degenerate)) {
+    return { decision: 'insufficient', reason: 'interval' } as const
+  }
+  if (primary.some(item => item.lowerPp === null || item.lowerPp <= 0)) return { decision: 'insufficient', reason: 'interval' } as const
+  if (stats.serial.lowerPp! < -3) return { decision: 'reject', reason: 'serial-interval' } as const
+  if (costs.some(item => item.upperRatio! > 1.15)) return { decision: 'reject', reason: 'cost-interval' } as const
+  return { decision: 'retain', reason: 'thresholds-met' } as const
+}
+
 export function analyze(input: unknown, expectedSha256: string, rows: readonly unknown[], checks: Checks = {}) {
   if (typeof expectedSha256 !== 'string') throw new Error('Missing registered SHA-256')
   const plan = makePlan(input, expectedSha256)
@@ -179,6 +472,24 @@ export function analyze(input: unknown, expectedSha256: string, rows: readonly u
   const group = (family: Family) => questions.filter(q => q.family === family)
   const byFamily = Object.fromEntries(families.map(f => [f, summarizeArms(group(f), priced)])) as
     Record<Family, Record<Arm, Summary>>
+  if (plan.manifest.version === 2) {
+    const stats = v2Bootstrap(questions)
+    const result = decideV2(plan, checks, breach, byArm, stats)
+    const canClaimFivePoints = result.decision === 'retain' &&
+      [stats.primary.N, stats.primary.S].every(contrast => contrast.lowerPp !== null && contrast.lowerPp > 5)
+    return {
+      apiVersion: 2,
+      sha256: plan.sha256,
+      byArm,
+      byFamily,
+      bootstrap: stats.resampling,
+      primary: stats.primary,
+      serialDeltaPp: stats.serialDeltaPp,
+      v2: stats,
+      ...result,
+      canClaimFivePoints,
+    }
+  }
   const primary = paired(group('counterexample'))
   const { M, S } = byFamily.serial
   const serialDeltaPp = M.planned && !M.missing && !S.missing ? 100 * (M.successes - S.successes) / M.planned : null

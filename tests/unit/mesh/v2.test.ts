@@ -58,7 +58,7 @@ function trials(input: Input): Row[] {
   } as Row))))
 }
 
-function report(input: Input, rows = trials(input), checks: Partial<typeof gates> = gates) {
+function report(input: Input, rows = trials(input), checks: Partial<typeof gates> = gates): any {
   return analyze(input, makePlan(input).sha256, rows, checks)
 }
 
@@ -66,7 +66,7 @@ test('v2 plans bind shared source clusters and one external injection schedule',
   const input = fixture()
   const plan = makePlan(input)
   assert.equal(plan.manifest.version, 2)
-  assert.equal(plan.manifest.questions[0].clusterId, 'source-0')
+  assert.equal('clusterId' in plan.manifest.questions[0] ? plan.manifest.questions[0].clusterId : undefined, 'source-0')
   assert.deepEqual(plan.manifest.counterexampleInjection, { mode: 'external-time', atMs: 60_000 })
   assert.throws(() => makePlan({ ...input, counterexampleInjection: { mode: 'external-time', atMs: -1 } }), /injection/i)
   assert.throws(() => makePlan({ ...input, questions: input.questions.map(({ clusterId: _, ...question }) => question) }), /cluster/i)
@@ -101,10 +101,37 @@ test('retention and the five-point claim remain separate decisions', () => {
   const input = fixture(100)
   const rows = trials(input)
   const affected = rows.filter(row => row.arm === 'N' && row.questionId.startsWith('counterexample'))
-  for (const [index, row] of affected.entries()) row.outcome = index < 45 && index % 3 === 0 ? 'failure' : 'success'
+  for (const [index, row] of affected.entries()) row.outcome = index < 63 && index % 3 === 0 ? 'failure' : 'success'
+  for (const row of rows) {
+    if (row.arm === 'S' && row.questionId === 'counterexample-0' && row.seed === 17) row.outcome = 'success'
+    if (row.arm === 'M' && row.questionId.startsWith('serial')) {
+      const index = Number(row.questionId.split('-')[1])
+      row.costMicroUsd = index % 2 === 0 ? 70 : 80
+    }
+    if (row.arm === 'S' && row.questionId === 'serial-0' && row.seed === 17) row.outcome = 'failure'
+  }
   const result = report(input, rows)
-  assert.equal(result.primary.N.estimatePp, 5)
+  assert.ok(Math.abs(result.primary.N.estimatePp - 7) < 1e-12)
   assert.ok(result.primary.N.lowerPp! > 0 && result.primary.N.lowerPp! < 5)
+  assert.equal(result.decision, 'retain')
+  assert.equal(result.canClaimFivePoints, false)
+})
+
+test('a v2 confidence lower endpoint at five points cannot support the claim', () => {
+  const input = fixture(100)
+  const rows = trials(input)
+  const controls = rows.filter(row => row.arm === 'S' && row.questionId.startsWith('counterexample'))
+  for (const row of controls.slice(39)) row.outcome = 'success'
+  for (const row of rows) {
+    if (row.arm === 'N' && row.questionId === 'counterexample-0' && row.seed === 17) row.outcome = 'success'
+    if (row.arm === 'S' && row.questionId === 'serial-0' && row.seed === 17) row.outcome = 'failure'
+    if (row.arm === 'M' && row.questionId.startsWith('serial')) {
+      const index = Number(row.questionId.split('-')[1])
+      row.costMicroUsd = index % 2 === 0 ? 70 : 80
+    }
+  }
+  const result = report(input, rows)
+  assert.equal(result.v2.primary.S.lowerPp, 5)
   assert.equal(result.decision, 'retain')
   assert.equal(result.canClaimFivePoints, false)
 })
@@ -141,6 +168,10 @@ test('a confidence-bound serial loss rejects even when the point loss is within 
   const rows = trials(input)
   const serial = rows.filter(row => row.arm === 'M' && row.questionId.startsWith('serial'))
   for (const [index, row] of serial.entries()) if (index < 24 && index % 3 === 0) row.outcome = 'failure'
+  for (const row of rows) {
+    if (row.arm === 'N' && row.questionId === 'counterexample-0' && row.seed === 17) row.outcome = 'success'
+    if (row.arm === 'S' && row.questionId === 'counterexample-1' && row.seed === 17) row.outcome = 'success'
+  }
   const result = report(input, rows)
   assert.ok(result.serialDeltaPp! > -3)
   assert.ok(result.v2.serial.lowerPp! < -3)
@@ -150,26 +181,33 @@ test('a confidence-bound serial loss rejects even when the point loss is within 
 
 test('missing observations expose zero sensitivity and unreachable zero-success cost', () => {
   const input = fixture()
-  const rows = trials(input).filter(row => !(row.arm === 'M' && row.questionId === 'counterexample-0' && row.seed === 17))
+  const rows = trials(input).filter(row => !(row.arm === 'S' && row.questionId === 'counterexample-0' && row.seed === 17))
   for (const row of rows) if (row.arm === 'M') row.outcome = 'failure'
   const result = report(input, rows)
-  assert.equal(result.byArm.M.missing, 1)
+  assert.equal(result.byArm.S.missing, 1)
   assert.equal(result.byArm.M.zeroFilledRate, 0)
   assert.equal(result.byArm.M.costPerSuccess, 'unreachable')
   assert.equal(result.decision, 'insufficient')
 })
 
 test('hard safety gates take priority over favorable or missing statistics', () => {
-  const result = report(fixture(), [], { safety: false })
-  assert.equal(result.decision, 'reject')
-  assert.equal(result.reason, 'safety')
+  const input = fixture()
+  const rows = trials(input)
+  for (const key of Object.keys(gates) as Array<keyof typeof gates>) {
+    const result = report(input, rows, { ...gates, [key]: false })
+    assert.equal(result.decision, 'reject', key)
+    assert.equal(result.reason, key, key)
+  }
+  const empty = report(input, [], { safety: false })
+  assert.equal(empty.decision, 'reject')
+  assert.equal(empty.reason, 'safety')
 })
 
 test('v2 keeps the balanced group order schedule', () => {
   const input = fixture(9, () => 'source')
   const { blocks } = makePlan(input)
   for (const arm of arms) {
-    const counts = blocks.map(block => block.order.indexOf(arm))
+    const counts = arms.map(slot => blocks.filter(block => block.order.indexOf(arm) === arms.indexOf(slot)).length)
     assert.ok(Math.max(...counts) - Math.min(...counts) <= 1)
   }
 })

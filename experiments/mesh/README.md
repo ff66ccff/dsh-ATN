@@ -27,6 +27,12 @@ node --import tsx/esm --test tests/unit/mesh/plan.test.ts tests/unit/mesh/stats.
 
 ## 输入与分析
 
+### 协议版本
+
+版本 1 保留原有题号级重采样和 97.5% 区间行为。版本 2 使用严格的扩展清单，要求每道题提供 `clusterId`，并要求 `counterexampleInjection` 记录统一的外生时间点或等时点版本。版本 2 的 `analyze` 结果带有 `apiVersion: 2` 和 `v2` 字段。版本 1 输入和结果路径保持兼容。
+
+版本 2 的重采样单位是共享 source cluster。跨题族的同源题、该簇的全部重复和所有比较组在同一次抽样中一起进入。版本 2 使用 100,000 次重采样和双侧 99% 区间，分别输出反例两项比较、串行非劣和两个成功成本倍率的置信界。任何缺测、不可定义的比值、退化区间或未验证硬门都不能支持保留。
+
 ```ts
 import { analyze, type Run } from './stats.ts'
 

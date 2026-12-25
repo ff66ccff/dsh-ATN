@@ -7,4 +7,10 @@ const { values } = parseArgs({
 })
 if (!values['dry-run'] || !values.plan) throw new Error('Expected --plan FILE --dry-run [--sha256 DIGEST]')
 const plan = makePlan(JSON.parse(readFileSync(values.plan, 'utf8')), values.sha256)
-console.log(JSON.stringify({ sha256: plan.sha256, ...plan.bounds, issuedRequests: 0 }))
+console.log(JSON.stringify({
+  ...(plan.manifest.version === 2 ? {
+    apiVersion: 2,
+    counterexampleInjection: plan.manifest.counterexampleInjection,
+  } : {}),
+  sha256: plan.sha256, ...plan.bounds, issuedRequests: 0,
+}))

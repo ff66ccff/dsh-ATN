@@ -48,9 +48,36 @@ export function randomStream(seed: number) {
   }
 }
 
+function readInjection(value: unknown) {
+  if (!value || typeof value !== 'object' || Array.isArray(value) || !Object.hasOwn(value, 'mode')) {
+    throw new Error('Invalid counterexample injection')
+  }
+  const mode = (value as { mode: unknown }).mode
+  if (mode === 'external-time') {
+    const input = fields(value, ['mode', 'atMs'])
+    try {
+      return Object.freeze({ mode, atMs: integer(input.atMs) })
+    } catch {
+      throw new Error('Invalid counterexample injection time')
+    }
+  }
+  if (mode === 'equal-time-version') {
+    const input = fields(value, ['mode', 'version'])
+    if (typeof input.version !== 'string' || !input.version || input.version.trim() !== input.version) {
+      throw new Error('Invalid counterexample injection version')
+    }
+    return Object.freeze({ mode, version: input.version })
+  }
+  throw new Error('Invalid counterexample injection mode')
+}
+
 function readManifest(value: unknown) {
-  const input = fields(value, ['version', 'phase', 'tier', 'protocolSha256', 'orderSeed', 'seeds',
-    'minPerFamily', 'maxMicroUsdPerToken', 'limits', 'questions'])
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Expected plan object')
+  const version = integer((value as { version?: unknown }).version, 1, 2)
+  const manifestKeys = ['version', 'phase', 'tier', 'protocolSha256', 'orderSeed', 'seeds',
+    'minPerFamily', 'maxMicroUsdPerToken', 'limits', 'questions',
+    ...(version === 2 ? ['counterexampleInjection'] : [])]
+  const input = fields(value, manifestKeys)
   const repeats = input.seeds
   if (!Array.isArray(repeats) || repeats.length !== seeds.length || seeds.some((s, i) => repeats[i] !== s)) {
     throw new Error('Expected fixture seeds 17, 31, 47')
@@ -58,17 +85,22 @@ function readManifest(value: unknown) {
   if (!Array.isArray(input.questions) || !input.questions.length) throw new Error('Expected questions')
   const ids = new Set<string>(), hashes = new Set<string>()
   const questions = Array.from(input.questions, item => {
-    const { id, family, sha256 } = fields(item, ['id', 'family', 'sha256'])
+    const questionKeys = version === 2 ? ['id', 'family', 'sha256', 'clusterId'] : ['id', 'family', 'sha256']
+    const { id, family, sha256, clusterId } = fields(item, questionKeys)
     if (typeof id !== 'string' || !id || id.trim() !== id) throw new Error('Invalid question id')
     const hash = digest(sha256)
     if (ids.has(id) || hashes.has(hash)) throw new Error('Duplicate question id or content')
     ids.add(id)
     hashes.add(hash)
-    return Object.freeze({ id, family: choice(family, families), sha256: hash })
+    if (version === 2 && (typeof clusterId !== 'string' || !clusterId || clusterId.trim() !== clusterId)) {
+      throw new Error('Invalid source cluster id')
+    }
+    const question = { id, family: choice(family, families), sha256: hash }
+    return Object.freeze(version === 2 ? { ...question, clusterId: clusterId as string } : question)
   })
   // Reconstruct every object in schema order. Arrays preserve their registered order.
   return Object.freeze({
-    version: integer(input.version, 1, 1),
+    version,
     phase: choice(input.phase, ['pilot', 'holdout']),
     tier: choice(input.tier, ['strong', 'weak']),
     protocolSha256: digest(input.protocolSha256),
@@ -78,6 +110,7 @@ function readManifest(value: unknown) {
     maxMicroUsdPerToken: input.maxMicroUsdPerToken === null ? null : integer(input.maxMicroUsdPerToken),
     limits: Object.freeze(readUsage(input.limits, 1)),
     questions: Object.freeze(questions),
+    ...(version === 2 ? { counterexampleInjection: readInjection(input.counterexampleInjection) } : {}),
   })
 }
 
