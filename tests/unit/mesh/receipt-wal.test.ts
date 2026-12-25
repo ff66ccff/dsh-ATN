@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
-import { ReceiptWal, type WalIO } from './receipt-wal-subject.ts'
+import { ReceiptWal, type WalIO } from '../../../src/mesh/receipt-wal.ts'
 
 const allow = () => true
 const scope = { workspaceId: '工作区🌱' }
@@ -54,7 +54,7 @@ test('claims and confirmations extend the durable prefix, and retries never rewr
 test('a crash after a durable claim and before confirmation cannot reissue a permit', async t => {
   const { path, wal, open } = await fixture(t)
   await wal.close()
-  const moduleUrl = new URL('./receipt-wal-subject.ts', import.meta.url)
+  const moduleUrl = new URL('../../../src/mesh/receipt-wal.ts', import.meta.url)
   const writer = `
     import { ReceiptWal } from ${JSON.stringify(moduleUrl.href)}
     import { writeSync } from 'node:fs'

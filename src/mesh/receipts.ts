@@ -86,6 +86,11 @@ export async function payloadFingerprint(payload: unknown): Promise<string> {
   return sha256(canonical(payload))
 }
 
+/** Capture the same validated JSON data before a storage adapter queues a request. */
+export function copyReceiptPayload(payload: unknown): unknown {
+  return JSON.parse(canonical(payload))
+}
+
 function nextReceipt(receipt: Receipt, event: ReceiptEvent): Receipt {
   const { state, effectId } = receipt
   const unresolved = state === 'pending' || state === 'unknown'
