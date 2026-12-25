@@ -100,6 +100,42 @@ test('history, diagnostics and serialized errors check joined fields, metadata a
   assert.deepEqual(lookups, [address])
 })
 
+test('serialized errors parse a common prefix before structured JSON without rejecting ordinary text', async () => {
+  const sent: unknown[] = []
+  assert.equal(await guard.send(
+    'error',
+    { message: 'Error: {"refs":[{"id":"loader","version":"1"}]}' },
+    value => { sent.push(value) },
+  ), denied)
+  assert.deepEqual(sent, [])
+
+  assert.equal(await guard.send(
+    'error',
+    { message: 'Error: provider unavailable' },
+    value => { sent.push(value) },
+  ), 'accepted')
+  assert.deepEqual(sent, [{ message: 'Error: provider unavailable' }])
+})
+
+test('structured JSON validation uses the final value of duplicate keys', async () => {
+  const sent: unknown[] = []
+  const ordinary = { arguments: '{"message":"[source:loader@1]","message":"public"}' }
+  assert.equal(await guard.send('provider', ordinary, value => { sent.push(value) }), 'accepted')
+  assert.deepEqual(sent, [ordinary])
+
+  const claimed = { arguments: '{"message":"public","message":"[source:loader@1]"}' }
+  assert.equal(await guard.send('provider', claimed, value => { sent.push(value) }), denied)
+  assert.deepEqual(sent, [ordinary])
+})
+
+test('downstream provider errors preserve their ordinary error category', async () => {
+  const providerError = Object.assign(new Error('provider unavailable'), { code: 'PROVIDER_DOWN' })
+  await assert.rejects(
+    () => guard.send('provider', { text: 'public' }, () => { throw providerError }),
+    error => error === providerError && (error as Error & { code?: string }).code === 'PROVIDER_DOWN',
+  )
+})
+
 test('a stale grant blocks unmarked text, including before a retry or an auxiliary request', async () => {
   let valid = true
   const gate = createCustodyGuard({ ...policy, current: () => valid })

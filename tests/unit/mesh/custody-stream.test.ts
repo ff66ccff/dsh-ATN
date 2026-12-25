@@ -50,6 +50,30 @@ test('whole batch checks split claims, reasoning and every tool argument before 
   }
 })
 
+test('visible text remains one final output when reasoning separates its chunks', async () => {
+  const chunks = [
+    ...text(['[source:load']),
+    ...text([' '], ' ', 'reasoning', 1),
+    ...text(['er@1]'], 'er@1]', 'text', 2),
+    stop,
+  ]
+  const writes: unknown[] = []
+  assert.equal(await guard.stream(source(chunks), batch => { writes.push(batch) }), denied)
+  assert.deepEqual(writes, [])
+})
+
+test('provider errors after the guarded source executes keep their ordinary error identity', async () => {
+  const providerError = new Error('provider unavailable')
+  async function* failingSource() {
+    yield { type: 'provider-start' }
+    throw providerError
+  }
+  await assert.rejects(
+    () => guard.stream(failingSource(), () => undefined),
+    providerError,
+  )
+})
+
 test('replay, deltas and final blocks must agree even with a grant', async () => {
   const visible = text([claim])
   const released: unknown[] = []
