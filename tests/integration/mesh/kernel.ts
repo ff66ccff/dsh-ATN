@@ -7,7 +7,7 @@ import type { TestContext } from 'node:test'
 import { format, inspect } from 'node:util'
 import { z } from 'zod'
 import { Context } from '@deepseek-ai/cordis'
-import AgentRegistry from '@deepseek-ai/dsh-agent'
+import AgentRegistry, { type Agent } from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import TeamService from '@deepseek-ai/dsh-agent-team'
 import LocalFileSystem from '@deepseek-ai/dsh-fs-local'
@@ -114,6 +114,31 @@ export async function host(t: TestContext, maxDepth = 1) {
   await ctx.plugin(TeamService, { defaultEnabled: false })
 
   return { ctx, cwd, root, logs }
+}
+
+// A resumed session keeps its id but gets a new Agent instance in the fixture.
+export function fixtureActors(ctx: Context, runId: string, workspaceId: string) {
+  const generations = new WeakMap<Agent, string>()
+  let next = 0
+  function actorOf(agent: Agent) {
+    if (!generations.has(agent)) generations.set(agent, String(++next))
+    return {
+      id: agent.id, rootId: ctx.subagents.rootOf(agent).id, runId,
+      generation: generations.get(agent)!, workspaceId, grantEpoch: 1,
+    }
+  }
+  function actorById(id: string) {
+    const agent = ctx.agents.get(SessionId(id))
+    return agent && actorOf(agent)
+  }
+  return {
+    actorOf, actorById, currentActorById: actorById,
+    currentActor(caller: Agent) {
+      const current = actorById(caller.id)
+      if (!current) throw new Error('unavailable')
+      return current
+    },
+  }
 }
 
 export async function boot(t: TestContext) {

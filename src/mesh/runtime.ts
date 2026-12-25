@@ -2,13 +2,22 @@
 
 export const MESH_EVIDENCE_NOT_OWNED = 'evidence-not-owned'
 
+export interface MeshRange {
+  readonly start: number
+  readonly end: number
+}
+
 export interface MeshRef {
   readonly id: string
   readonly version: string
+  readonly range?: MeshRange
 }
 
 export interface MeshActor {
   readonly id: string
+  readonly rootId: string
+  readonly runId: string
+  readonly generation: string
   readonly workspaceId: string
   readonly grantEpoch: string | number
 }
@@ -42,16 +51,26 @@ export interface MeshResources<C> {
 export interface MeshPolicy<C> {
   readonly resources?: MeshResources<C>
   actorOf(caller: C): MeshActor
+  currentActor(caller: C): MeshActor
   actorById(id: string): MeshActor | undefined
+  currentActorById(id: string): MeshActor | undefined
   isCurrent(actor: MeshActor): boolean
   canRead(actor: MeshActor, ref: MeshRef): boolean
   canShare(sender: MeshActor, recipient: MeshActor, ref: MeshRef): boolean
+  canShareText(sender: MeshActor, recipient: MeshActor, text: string): boolean
+  canInvite(sender: MeshActor, prompt: readonly unknown[]): boolean
   read(ref: MeshRef): string | undefined
+  canModelSee?(actor: MeshActor, messages: readonly unknown[]): boolean
 }
 
 export interface MeshReadResult {
   readonly text: string
   readonly meta: { readonly kind: 'opened'; readonly alias: string; readonly version: string }
+}
+
+type Delivery = {
+  readonly fingerprint: string
+  readonly promise: Promise<string>
 }
 
 /**
@@ -60,6 +79,7 @@ export interface MeshReadResult {
  */
 export class MeshRuntime<C> {
   private readonly opened = new Map<string, Set<string>>()
+  private readonly deliveries = new Map<string, Delivery>()
   private readonly invites = new Map<string, { input: string; receipt: Promise<string> }>()
   private starts = 0
   private occupied = 0
@@ -105,15 +125,21 @@ export class MeshRuntime<C> {
     caller: C, prompt: readonly unknown[], maxDepth: number, signal: AbortSignal, operationKey?: string,
   ): Promise<string> {
     signal = this.admittedSignal(caller, signal)
-    const actor = this.policy.actorOf(caller)
-    this.assertCurrent(actor)
-    const request = { parent: caller, label: 'Peer', prompt, maxDepth, signal }
+    const actor = this.assertCurrent(caller)
     const run = this.policy.resources
-    if (!run) return (await this.native.startActivation(request)).name
+    const snapshot = run ? structuredClone(prompt) : prompt
+    if (!this.policy.canInvite(actor, snapshot)) throw new Error(MESH_EVIDENCE_NOT_OWNED)
+    signal.throwIfAborted()
+    const request = { parent: caller, label: 'Peer', prompt: snapshot, maxDepth, signal }
+    if (!run) {
+      const child = await this.native.startActivation(request)
+      signal.throwIfAborted()
+      this.assertCurrent(caller, actor)
+      return child.name
+    }
     if (!operationKey) throw new Error('unavailable')
     // The host supplies the stable request identity and batch index, never the model call id.
     const key = JSON.stringify([actor.workspaceId, run.runId, actor.id, operationKey])
-    const snapshot = structuredClone(prompt)
     const input = JSON.stringify([maxDepth, snapshot])
     const prior = this.invites.get(key)
     if (prior) {
@@ -134,10 +160,10 @@ export class MeshRuntime<C> {
       let child
       try {
         signal.throwIfAborted()
-        this.assertCurrent(actor)
+        this.assertCurrent(caller, actor)
         if (run.rootOf(caller) !== run.root) throw new Error('unavailable')
         dispatched = true
-        child = await this.native.startActivation({ ...request, prompt: snapshot })
+        child = await this.native.startActivation(request)
       } catch (error) {
         // Keep the key bound to its input even when both reservations are refundable.
         if (!dispatched || run.isStartRefusal?.(error)) {
@@ -150,6 +176,8 @@ export class MeshRuntime<C> {
       this.resident++
       const release = () => { this.resident--; this.occupied-- }
       void child.result.then(release, release)
+      signal.throwIfAborted()
+      this.assertCurrent(caller, actor)
       return child.name
     })
     this.invites.set(key, { input, receipt })
@@ -158,17 +186,17 @@ export class MeshRuntime<C> {
 
   async open(caller: C, ref: MeshRef, signal: AbortSignal): Promise<MeshReadResult> {
     signal = this.admittedSignal(caller, signal)
-    const actor = this.policy.actorOf(caller)
-    this.assertCurrent(actor)
-    if (!this.policy.canRead(actor, ref)) throw new Error('unavailable')
+    const actor = this.assertCurrent(caller)
+    if (!this.validRef(ref) || !this.policy.canRead(actor, ref)) throw new Error('unavailable')
     const text = this.policy.read(ref)
     signal.throwIfAborted()
-    this.assertCurrent(actor)
+    this.assertCurrent(caller, actor)
     if (text === undefined) throw new Error('unavailable')
-    let reads = this.opened.get(actor.id)
+    const actorKey = this.actorKey(actor)
+    let reads = this.opened.get(actorKey)
     if (reads === undefined) {
       reads = new Set()
-      this.opened.set(actor.id, reads)
+      this.opened.set(actorKey, reads)
     }
     reads.add(this.key(ref))
     return { text, meta: { kind: 'opened', alias: ref.id, version: ref.version } }
@@ -180,36 +208,106 @@ export class MeshRuntime<C> {
     text: string,
     refs: readonly MeshRef[] | undefined,
     signal: AbortSignal,
+    idempotencyKey?: string,
   ): Promise<{ readonly messageId: string; readonly meta: { readonly kind: 'accepted'; readonly messageId: string } }> {
     signal = this.admittedSignal(caller, signal)
-    const sender = this.policy.actorOf(caller)
-    this.assertCurrent(sender)
+    const sender = this.assertCurrent(caller)
     const targetId = await this.native.resolveName(caller, target, signal)
+    signal.throwIfAborted()
     const recipient = this.policy.actorById(targetId)
     if (recipient === undefined) throw new Error('unavailable')
+    this.assertActor(recipient, this.policy.currentActorById(targetId))
     if (!this.policy.isCurrent(recipient)) throw new Error('unavailable')
+    if (sender.rootId !== recipient.rootId || sender.workspaceId !== recipient.workspaceId) {
+      throw new Error('unavailable')
+    }
+    if (!this.policy.canShareText(sender, recipient, text)) throw new Error(MESH_EVIDENCE_NOT_OWNED)
     for (const ref of refs ?? []) {
-      if (!this.hasRead(sender, ref) || !this.policy.canShare(sender, recipient, ref)) {
+      if (!this.validRef(ref) || !this.hasRead(sender, ref) || !this.policy.canShare(sender, recipient, ref)) {
         throw new Error(MESH_EVIDENCE_NOT_OWNED)
       }
     }
     signal.throwIfAborted()
-    this.assertCurrent(sender)
-    const messageId = await this.native.sendMessage(
-      caller, targetId, [{ type: 'text', text: JSON.stringify({ text, ...(refs === undefined ? {} : { refs }) }) }], signal,
+    this.assertCurrent(caller, sender)
+    const content = { text, ...(refs === undefined ? {} : { refs }) }
+    const fingerprint = JSON.stringify({ targetId, content })
+    const operationKey = idempotencyKey === undefined
+      ? undefined
+      : `${sender.rootId}\u0000${sender.id}\u0000${targetId}\u0000${idempotencyKey}`
+    if (operationKey !== undefined) {
+      const previous = this.deliveries.get(operationKey)
+      if (previous !== undefined) {
+        if (previous.fingerprint !== fingerprint) throw new Error('idempotency-conflict')
+        const messageId = await previous.promise
+        return { messageId, meta: { kind: 'accepted', messageId } }
+      }
+    }
+    const promise = this.native.sendMessage(
+      caller, targetId, [{ type: 'text', text: JSON.stringify(content) }], signal,
     )
-    return { messageId, meta: { kind: 'accepted', messageId } }
+    if (operationKey !== undefined) this.deliveries.set(operationKey, { fingerprint, promise })
+    try {
+      const messageId = await promise
+      return { messageId, meta: { kind: 'accepted', messageId } }
+    } catch (error) {
+      if (operationKey !== undefined && this.deliveries.get(operationKey)?.promise === promise) {
+        this.deliveries.delete(operationKey)
+      }
+      throw error
+    }
+  }
+
+  assertModelRequest(caller: C, messages: readonly unknown[], signal: AbortSignal): void {
+    signal.throwIfAborted()
+    const actor = this.assertCurrent(caller)
+    if (this.policy.canModelSee !== undefined && !this.policy.canModelSee(actor, messages)) {
+      throw new Error(MESH_EVIDENCE_NOT_OWNED)
+    }
   }
 
   private hasRead(actor: MeshActor, ref: MeshRef): boolean {
-    return this.opened.get(actor.id)?.has(this.key(ref)) === true
+    return this.opened.get(this.actorKey(actor))?.has(this.key(ref)) === true
   }
 
-  private assertCurrent(actor: MeshActor): void {
+  private assertCurrent(caller: C, expected?: MeshActor): MeshActor {
+    const actor = this.policy.actorOf(caller)
+    if (expected) this.assertActor(expected, actor)
+    this.assertActor(actor, this.policy.currentActor(caller))
     if (!this.policy.isCurrent(actor)) throw new Error('unavailable')
+    return actor
+  }
+
+  private assertActor(actor: MeshActor, current: MeshActor | undefined): void {
+    if (!this.validActor(actor) || current === undefined || !this.validActor(current)) throw new Error('unavailable')
+    if (actor.id !== current.id || actor.rootId !== current.rootId || actor.runId !== current.runId
+      || actor.generation !== current.generation || actor.workspaceId !== current.workspaceId
+      || actor.grantEpoch !== current.grantEpoch) throw new Error('unavailable')
+  }
+
+  private validActor(actor: MeshActor): boolean {
+    return typeof actor.id === 'string' && actor.id.length > 0
+      && typeof actor.rootId === 'string' && actor.rootId.length > 0
+      && typeof actor.runId === 'string' && actor.runId.length > 0
+      && typeof actor.generation === 'string' && actor.generation.length > 0
+      && typeof actor.workspaceId === 'string' && actor.workspaceId.length > 0
+      && (typeof actor.grantEpoch === 'string' || typeof actor.grantEpoch === 'number')
+      && String(actor.grantEpoch).length > 0
+  }
+
+  private validRef(ref: MeshRef): boolean {
+    if (typeof ref.id !== 'string' || ref.id.length === 0 || typeof ref.version !== 'string' || ref.version.length === 0) {
+      return false
+    }
+    if (ref.range === undefined) return true
+    return Number.isSafeInteger(ref.range.start) && Number.isSafeInteger(ref.range.end)
+      && ref.range.start >= 0 && ref.range.end >= ref.range.start
+  }
+
+  private actorKey(actor: MeshActor): string {
+    return JSON.stringify([actor.rootId, actor.id, actor.runId, actor.generation, actor.workspaceId, actor.grantEpoch])
   }
 
   private key(ref: MeshRef): string {
-    return `${ref.id}@${ref.version}`
+    return JSON.stringify([ref.id, ref.version, ref.range?.start ?? null, ref.range?.end ?? null])
   }
 }

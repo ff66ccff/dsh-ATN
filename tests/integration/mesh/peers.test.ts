@@ -98,11 +98,11 @@ test('T2 remediation — a body cannot bypass the recipient audience by omitting
 
 test('T2 remediation — an invite prompt is subject to the same audience boundary', async t => {
   const k = await play(t, { scenario: 'invite-body' })
-  assert.deepEqual(k.starts.map(s => s.name), [R])
+  assert.deepEqual(k.starts.map(s => s.name), [])
   assert.match(k.results.find(r => r.name === R && r.error)?.value ?? '', /evidence-not-owned/)
 })
 
-test('T2 remediation — a different range of the same version is not an opened grant', async t => {
+test('T2 remediation — same-version ranges and cross-message concatenation need exact grants', async t => {
   const k = await play(t, { scenario: 'range' })
   assert.equal(k.direct.filter(m => m.from === B).length, 0)
   assert.match(k.results.find(r => r.name === B && r.error)?.value ?? '', /evidence-not-owned/)
@@ -110,7 +110,7 @@ test('T2 remediation — a different range of the same version is not an opened 
 
 test('T2 remediation — the same idempotency key cannot publish different content', async t => {
   const k = await play(t, { scenario: 'idempotency' })
-  assert.equal(k.direct.filter(m => m.from === B).length, 1)
-  assert.equal(k.direct.filter(m => m.from === B)[0]?.content.includes(pointer), true)
+  assert.equal(k.direct.filter(m => m.from === B && m.to === A).length, 1)
+  assert.equal(k.direct.filter(m => m.from === B && m.to === A)[0]?.content.includes(pointer), true)
   assert.match(k.results.find(r => r.name === B && r.error)?.value ?? '', /idempotency-conflict/)
 })
