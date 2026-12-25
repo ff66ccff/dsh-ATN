@@ -7,7 +7,7 @@ import * as Spawn from '@deepseek-ai/dsh-subagent-spawn-in-process'
 import * as NativeTools from '@deepseek-ai/dsh-tool-agent-team'
 import { meshTeamTools } from '../../../src/mesh/dsh/team.ts'
 import { MeshRuntime } from '../../../src/mesh/runtime.ts'
-import { host, Script, type Reply } from './kernel.ts'
+import { fixtureActors, host, Script, type Reply } from './kernel.ts'
 import { body, PointReads, ref, registerPeerControls } from './peer-kernel.ts'
 
 type Host = Awaited<ReturnType<typeof host>>['ctx']
@@ -47,7 +47,6 @@ export async function team(t: TestContext, native = false, authorize: (caller: A
     if (event.type === 'tool/result' && event.data.meta) notices.push(JSON.stringify(event.data.meta))
   })
 
-  const actor = (a: Agent) => ({ id: a.id, workspaceId: 'fixture', grantEpoch: 1 })
   const mesh = new MeshRuntime<Agent>({
     resolveName: (a, name, signal) => ctx.subagents.resolveName(a, name, signal),
     sendMessage: (a, id, content, signal) =>
@@ -60,11 +59,9 @@ export async function team(t: TestContext, native = false, authorize: (caller: A
       return child
     },
   }, {
-    actorOf: actor,
-    actorById: id => {
-      const a = ctx.agents.get(SessionId(id))
-      return a && actor(a)
-    },
+    ...fixtureActors(ctx, 't4', 'fixture'),
+    canInvite: (_, prompt) => !JSON.stringify(prompt).includes(body),
+    canShareText: (_, __, text) => !text.includes(body),
     isCurrent: a => !!ctx.agents.get(SessionId(a.id)),
     canRead: () => true, canShare: () => false,
     read: r => r.id === ref.id && r.version === ref.version ? body : undefined,

@@ -47,6 +47,7 @@ export type {
   MeshActor,
   MeshNative,
   MeshPolicy,
+  MeshRange,
   MeshReadResult,
   MeshRef,
   Trace,

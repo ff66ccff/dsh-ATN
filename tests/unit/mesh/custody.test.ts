@@ -20,8 +20,10 @@ const owned = createCustodyGuard({
 test('T2 active history — both revoked A requests stop before reinjection and before provider dispatch', async t => {
   const k = await play(t, { scenario: 'history' })
   assert.ok(k.revoked)
-  const attempts = k.requests.filter(r => r.name === A && r.input.includes(body))
+  const attempts = k.historyAttempts.filter(r => r.name === A && r.input.includes(body))
+  assert.equal(k.requests.filter(r => r.name === A && r.input.includes(body)).length, 0)
   assert.equal(attempts.length, 2)
+  assert.notEqual(attempts[0].input, attempts[1].input)
   const deliveries: string[] = []
   let current = false
   const gate = createCustodyGuard({

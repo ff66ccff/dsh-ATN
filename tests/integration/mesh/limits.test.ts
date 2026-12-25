@@ -6,7 +6,7 @@ import { SessionId } from '@deepseek-ai/dsh-session'
 import { SubagentError, type SubagentActivation, type SubagentRunEndInfo, type SubagentRunInfo } from '@deepseek-ai/dsh-subagent'
 import * as Spawn from '@deepseek-ai/dsh-subagent-spawn-in-process'
 import { MeshRuntime, type MeshNative } from '../../../src/mesh/runtime.ts'
-import { host, Script } from './kernel.ts'
+import { fixtureActors, host, Script } from './kernel.ts'
 
 function barrier() {
   let release!: () => void
@@ -89,9 +89,9 @@ async function tree(t: TestContext, loseSecondReceipt = false) {
   // The host supplies the tree policy and stable operation identity outside the model prompt.
   const mesh = new MeshRuntime<Agent>(native, {
     resources,
-    actorOf: caller => ({ id: caller.id, workspaceId: 'w1', grantEpoch: 1 }),
+    ...fixtureActors(ctx, resources.runId, 'w1'),
     isCurrent: actor => ctx.agents.get(SessionId(actor.id)) !== undefined,
-    actorById: id => ({ id, workspaceId: 'w1', grantEpoch: 1 }),
+    canInvite: () => true, canShareText: () => true,
     canRead: () => true, canShare: () => true, read: () => 'fixture',
   })
   const invite = (caller: Agent, key: string, text: string) =>
