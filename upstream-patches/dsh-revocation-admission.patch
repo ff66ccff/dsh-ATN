@@ -1,0 +1,146 @@
+diff --git a/packages/subagent/subagent/tests/sibling-messages.spec.ts b/packages/subagent/subagent/tests/sibling-messages.spec.ts
+index 60254545c264196ee577d4254d8a20c2b8728790..25deca1220f02b536ae5206844bec02a1787b610 100644
+--- a/packages/subagent/subagent/tests/sibling-messages.spec.ts
++++ b/packages/subagent/subagent/tests/sibling-messages.spec.ts
+@@ -388,6 +388,141 @@ describe('tree-wide messages', () => {
+   })
+ })
+
++describe('revocable inbox admission', () => {
++  it.each(['adapter', 'grant', 'dispatch'] as const)('rejects cold delivery revoked at %s', async (cut) => {
++    const { ctx, parent, adapter } = await setup({ a: [textResponse('done'), textResponse('reply')], b: ['hang'] })
++    const a = brandString<SessionId>('recipient')
++    const starts: string[] = []
++    const ends: string[] = []
++    const inserted: string[] = []
++    const approval = new AbortController()
++    const options = {
++      signal: cut === 'grant' ? signal : AbortSignal.any([signal, approval.signal]),
++      ...cut === 'adapter' ? {} : { grant: approval.signal },
++    }
++    ctx.on('subagent/start', (info) => {
++      if (info.id !== a) return
++      starts.push(info.runId)
++      if (starts.length === 2 && cut !== 'dispatch') approval.abort()
++    })
++    ctx.on('subagent/end', (info) => { if (info.id === a) ends.push(info.runId) })
++    const first = await ctx.subagents.startActivation({
++      provider: 'spawn', parent, childId: a, label: 'recipient', delivery: 'caller', signal,
++      prompt: [{ type: 'text', text: 'TASK:a' }],
++    })
++    await first.result
++    expect(ctx.agents.get(a)).toBeUndefined()
++    const sender = await running(ctx, await start(ctx, parent, 'b'))
++    const before = await loadStoredSession(ctx.sessionPersistence, a)
++    ctx.on('agent/inbox/inserted', ({ message }) => { inserted.push(message.id) })
++    if (cut === 'dispatch') revokeDuringSplice(ctx, a, approval)
++
++    const sent = ctx.subagents.sendMessage(sender, a, [{ type: 'text', text: 'revoked' }], options)
++    await expect.soft(sent).rejects.toMatchObject({ name: 'AbortError' })
++    await settled(ctx, a)
++    expect(approval.signal.aborted).toBe(true)
++    expect(new Set(starts).size).toBe(2)
++    expect(ends).toEqual(starts)
++    expect(ctx.subagents.capacityOf(parent).running).toBe(1)
++    expect.soft(inserted).toEqual([])
++    expect.soft(adapter.routed.filter(request => request.sessionId === a)).toHaveLength(1)
++    const after = await loadStoredSession(ctx.sessionPersistence, a)
++    const suffix = after.events.slice(before.events.length)
++    expect.soft(suffix.filter(event => event.type === 'agent/inbox/spliced')).toEqual([])
++    using restored = await ctx.sessionQuery.observeSession(a, { signal })
++    expect(restored.projections?.values.inbox).toEqual({ 'next-turn': [], 'next-step': [] })
++    // A rejected cold resume must also leave the stored log unchanged.
++    expect(suffix.map(event => event.type)).toEqual([])
++  })
++
++  it('refuses an expired grant before cold activation and accepts a fresh one once', async () => {
++    const { ctx, parent } = await setup({ a: [textResponse('done'), textResponse('resumed')] })
++    const a = await start(ctx, parent, 'a')
++    await settled(ctx, a)
++    const starts: string[] = []
++    const inserted: string[] = []
++    ctx.on('subagent/start', (info) => { if (info.id === a) starts.push(info.runId) })
++    ctx.on('agent/inbox/inserted', ({ agent, message }) => { if (agent.id === a) inserted.push(message.id) })
++    const send = (grant: AbortSignal) => {
++      const options = { signal, grant }
++      return ctx.subagents.sendMessage(parent, a, [{ type: 'text', text: 'resume' }], options)
++    }
++    await expect(send(AbortSignal.abort())).rejects.toMatchObject({ name: 'AbortError' })
++    expect(starts).toEqual([])
++    const accepted = await send(new AbortController().signal)
++    await settled(ctx, a)
++    expect(starts).toHaveLength(1)
++    expect(inserted).toEqual([accepted])
++  })
++
++  it.each(['running', 'root'] as const)('revokes after preparation and before the %s target commits', async (target) => {
++    const { ctx, parent } = await setup({ a: ['hang'] })
++    const child = await running(ctx, await start(ctx, parent, 'a'))
++    const [sender, receiver] = target === 'root' ? [child, parent] : [parent, child]
++    const approval = new AbortController()
++    const options = { signal: AbortSignal.any([signal, approval.signal]), grant: approval.signal }
++    const inserted: string[] = []
++    ctx.on('agent/inbox/inserted', ({ message }) => { inserted.push(message.id) })
++    const pending = () => [receiver.inbox.nextStep, receiver.inbox.nextTurn]
++    const before = pending()
++    const seq = receiver.session.snapshotEvents().length
++    revokeDuringSplice(ctx, receiver.id, approval)
++
++    const sent = ctx.subagents.sendMessage(sender, receiver.id, [{ type: 'text', text: 'revoked' }], options)
++    await expect.soft(sent).rejects.toMatchObject({ name: 'AbortError' })
++    expect(approval.signal.aborted).toBe(true)
++    expect.soft(inserted).toEqual([])
++    expect.soft(pending()).toEqual(before)
++    expect(receiver.session.snapshotEvents().slice(seq).filter(event => event.type === 'agent/inbox/spliced')).toEqual([])
++  })
++
++  it.each(['agent', 'session'] as const)('refuses guarded input when the %s lacks guarded writes', async (missing) => {
++    const { ctx, parent } = await setup({ a: ['hang'] })
++    const child = await running(ctx, await start(ctx, parent, 'a'))
++    if (missing === 'agent') Object.defineProperty(child, 'steerIfActive', { value: undefined })
++    else Object.defineProperty(child.session, 'appendIfActive', { value: undefined })
++    const options = { signal, grant: new AbortController().signal }
++    await expect(ctx.subagents.sendMessage(parent, child.id, [], options)).rejects.toMatchObject({ name: 'AbortError' })
++    expect(child.inbox.nextStep).toEqual([])
++    const legacy = await ctx.subagents.sendMessage(parent, child.id, [], { signal })
++    expect(child.inbox.nextStep.map(message => message.id)).toEqual([legacy])
++  })
++
++  it('retains one committed message and rejects queued work from the old grant after renewal', async () => {
++    const { ctx, parent } = await setup({ a: ['hang'] })
++    const child = await running(ctx, await start(ctx, parent, 'a'))
++    let current = new AbortController()
++    const inserted: string[] = []
++    const send = () => {
++      const options = { signal, grant: current.signal }
++      return ctx.subagents.sendMessage(parent, child.id, [{ type: 'text', text: 'approved' }], options)
++    }
++    ctx.on('agent/inbox/inserted', ({ message }) => {
++      inserted.push(message.id)
++      current.abort()
++      current = new AbortController()
++    })
++    const accepted = send()
++    const queued = send()
++    const first = await accepted
++    await expect(queued).rejects.toMatchObject({ name: 'AbortError' })
++    const second = await send()
++    expect(inserted).toEqual([first, second])
++    expect(child.inbox.nextStep.map(message => message.id)).toEqual(inserted)
++  })
++})
++
++/** Invalidate the grant while the store resolves observers for a still-uncommitted splice. */
++function revokeDuringSplice(ctx: Context, target: SessionId, approval: AbortController): void {
++  ctx.on('internal/dispatch', (_mode, name, args) => {
++    if (name !== 'session/event') return
++    const [session, event] = args as [Agent['session'], SessionEvent]
++    if (session.id === target && event.type === 'agent/inbox/spliced' && event.data.inserted.length > 0) {
++      approval.abort()
++    }
++  })
++}
++
+ describe('agent names', () => {
+   it('records requested and default names and rejects duplicates and invalid names before startup', async () => {
+     const { ctx, parent, adapter } = await setup({ a: ['hang'], b: ['hang'] })
