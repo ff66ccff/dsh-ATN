@@ -1,6 +1,30 @@
 # dsh-ATN 文档库索引指南
 
-本版 **1.0.0-alpha.1**：Harness **>=0.2.3-alpha.4**（验证基准 alpha.4）；Cordis **4.2.0-alpha.3**；Better Sidebar **0.34.0-alpha.3**；Node.js **>=24.9.0**。新主线为 [CCE Mesh 设计](specs/greenfield-collaborative-os/design.md) 与 [Phase 1 实施报告](specs/greenfield-collaborative-os/implementation-report.md)；旧 ATN preset 保留用于迁移与对照。以下阶段报告保留各自执行时的版本、计数及发布边界，不代表现行 CCE 行为。
+仓库包版本为 **1.0.0-alpha.1**。它是现行的 legacy WIP 线，包含 CCE/VAF、旧 ATN preset 以及迁移对照材料。Harness **>=0.2.3-alpha.4**（验证基准 alpha.4）；Cordis **4.2.0-alpha.3**；Better Sidebar **0.34.0-alpha.3**；Node.js **>=24.9.0**。以下阶段报告保留各自执行时的版本、计数及发布边界，不代表当前工作树或 autonomous-mesh 行为。
+
+## 现行导航与状态
+
+`autonomous-mesh` 是独立的 clean-sheet 研究与规格线。它重新检查原生 DSH 的 Agent、收件箱、spawn、Team 和 Sidebar 能力，暂不导入旧 CCE/VAF 运行时，也不改写历史报告和实验数据。当前状态为 draft/实验，生产 Mesh 关闭。
+
+| 结论 | 当前边界 | 证据入口 |
+|---|---|---|
+| T1 | 插件无法在当前公开宿主钩子下独立提供整轮原子拒绝。报告保留红灯，没有 green 提交 | [T1 首个纵切](specs/autonomous-mesh/t1-admission.md) · [规格](specs/autonomous-mesh/spec.md) |
+| T2 | 原生 peer routing 的插件侧策略用例通过，但仍有 3 个宿主侧红灯，审查按 P0 处理，不能启用生产 Mesh | [T2 报告](specs/autonomous-mesh/t2-report.md) · [审查](specs/autonomous-mesh/review.md) |
+| Benchmark | autonomous-mesh 的真实模型 benchmark 尚未执行。T6 仍是未勾选验收项 | [任务](specs/autonomous-mesh/tasks.md) · [调研](specs/autonomous-mesh/research.md) |
+| Sidebar | CCE/VAF 旧线的契约和 registry 检查不能证明宿主实际激活。当前 DSH 组合因 `@deepseek-ai/dsh-session/surface` 缺失而无法激活，顶栏回退仍是可用证据 | [Profile 证据](specs/greenfield-collaborative-os/profile-evidence.md) · [架构入口](architecture/README.md) |
+
+### autonomous-mesh 文档组
+
+- [Research](specs/autonomous-mesh/research.md) · [Design](specs/autonomous-mesh/design.md) · [Spec](specs/autonomous-mesh/spec.md)
+- [Tasks](specs/autonomous-mesh/tasks.md) · [Review](specs/autonomous-mesh/review.md) · [Theory](specs/autonomous-mesh/theory.md)
+- [T1 admission](specs/autonomous-mesh/t1-admission.md) · [T2 native peer routing](specs/autonomous-mesh/t2-report.md)
+- [架构入口](architecture/README.md)
+
+### 计数和版本的历史口径
+
+现行入口不合并不同快照的数字。`CHANGELOG.md` 的 1.0.0-alpha.1 条目日期为 2026-12-06，来源提交为 `69e96ff`，记录 22 条声明、449 项单元测试和 807 项全量回归。同期的 [声明审计](specs/greenfield-collaborative-os/claims-audit.md) 与 [实施报告](specs/greenfield-collaborative-os/implementation-report.md) 也来自 `69e96ff`，记录 23 条声明、463 项单元测试、36 项客户端测试和 807 项全量回归。README 另有同一提交中的 777 项旧自动化回归计数。这些数字都保留其日期、提交和来源语境，不能作为 autonomous-mesh 当前通过证据。
+
+本次文档复核以 `3918dfe` 为基线。隔离工作树实测结果和未通过原因见根目录 [AGENTS.md](../AGENTS.md)。
 
 - [V2 合并实施计划](MASTER_EXECUTION_PLAN_V2.md)：用户批准的阶段顺序与停止条件。
 - [V2 阶段 0 证据](execution-evidence/round-v2-phase0/README.md)：依赖处置与命令闸门。
@@ -12,7 +36,7 @@
 - [拒绝日志设计稿](REFUSAL_LOG_DESIGN.md)：仅设计，三种一致性/丢失策略、内容最小化与 B-REFUSAL-LOG。
 - [V2 总实施报告](ROUND_V2_IMPLEMENTATION_REPORT.md)：各阶段结果、证据与明确未验证范围。
 
-欢迎查阅 **dsh-ATN（自适应拓扑网络）** 文档库。本项目在经历十一轮严密的科学基准测试后，已完成从“追求协作涌现”到“宿主强制信息边界与可证明隔离”的战略转型。
+欢迎查阅 **dsh-ATN（自适应拓扑网络）** 文档库。以下 legacy 线白皮书与历史档案记录了项目在经历十一轮严密的科学基准测试后，从“追求协作涌现”到“宿主强制信息边界与可证明隔离”的战略转型，不构成 autonomous-mesh 当前验收结论。
 
 所有历史研究记录、技术规范与测试留档均在此完整保留，不篡改历史，不对外虚报。
 
@@ -27,9 +51,9 @@
 - [**战略定位与演进白皮书** (`STRATEGY_AND_POSITIONING.md`)](STRATEGY_AND_POSITIONING.md)
   *必读纲领*。系统阐述“还能叫自适应拓扑网络吗”、“演进轴如何切换至信任轴”以及“怎么宣传与受众定位”。确立**“布线会变，边界不变”**的核心理念。
 - [**0.5.0 信息边界产品化开发方案** (`INFORMATION_BOUNDARY_PRODUCT_PLAN.md`)](INFORMATION_BOUNDARY_PRODUCT_PLAN.md)
-  产品化实施方案。阐述为何移除白板、保留宿主派生发现元数据，以及 13 条出站通道的审计与红灯测试要求。
+  产品化实施方案。阐述为何移除白板、保留宿主派生发现元数据，以及 0.5.0 历史口径下 13 条出站通道的审计与红灯测试要求。
 - [**下一步拓展方向 V2** (`ROADMAP_NEXT_DIRECTIONS_V2.md`)](ROADMAP_NEXT_DIRECTIONS_V2.md)
-  **现行方向库**（非实施说明），取代 V1。按上游适配 + substrate 引入后的实测证据重排，含对 V1/D 记录的十项事实修订：威胁模型与**读取面**边界、观察/导出的读取授权（alpha.4 网关已具备执行机制）、宿主 custody 一致性套件（14 通道）、跨网络地址命名空间补证、拒绝日志设计稿、读侧可见性分区、舰队面、engines.dsh 化发布门。§14 给出建议的下一轮范围（§3+§4，全零模型）与硬闸门，§15 重列不主张红线。
+  **legacy 线方向库**（非实施说明），取代 V1。按上游适配 + substrate 引入后的实测证据重排，含对 V1/D 记录的十项事实修订：威胁模型与**读取面**边界、观察/导出的读取授权（alpha.4 网关已具备执行机制）、宿主 custody 一致性套件（14 通道）、跨网络地址命名空间补证、拒绝日志设计稿、读侧可见性分区、舰队面、engines.dsh 化发布门。§14 给出建议的下一轮范围（§3+§4，全零模型）与硬闸门，§15 重列不主张红线。
 - [**本轮总纲 V2** (`MASTER_EXECUTION_PLAN_V2.md`)](MASTER_EXECUTION_PLAN_V2.md)
   把方向库 V2 的 **§5–§9 与 §11 合并为一个轮次**，但**分六个阶段、各自独立提交**（失败信号必须可归因）：0 卫生 → 1 跨网络引用与 `msg:` 地址命名空间补证 → 2 读侧可见性（need-to-know 分区，含**第 8 条论文偏离**；过滤必须宿主侧、对模型透明、"过滤即不存在"）→ 3 宿主 custody 一致性套件（覆盖最终通道与词汇，附**负例实现**证明套件能红灯）→ 4 舰队观测面（新的跨网络读取面，必须沿用既有 principal/resource/action 授权；拒绝计数只做**有界计数**，不得冒充合规日志）→ 5 拒绝日志设计稿（零代码）。含 12 条共享不变式（模型工具面与固定上下文 7,956/5,910 不得变）、六条停止条件与三项**需用户批准**的决策。§10（engines.dsh 发布门与 GitHub 矩阵首次真跑）不在本轮。
 - [**下一步拓展方向 V1** (`ROADMAP_NEXT_DIRECTIONS.md`)](ROADMAP_NEXT_DIRECTIONS.md)
@@ -37,7 +61,9 @@
 
 ---
 
-## 📋 当前轮实施说明
+## 📋 Legacy 1.0 alpha / CCE-VAF 实施档案
+
+以下内容是 legacy 1.0 alpha、CCE/VAF 和既有 ATN 方向的实施档案入口，不是 autonomous-mesh 的实施计划。新 Mesh 只从上方的现行导航与状态区进入。
 
 > **入口：先读 [**本轮总纲** (`MASTER_EXECUTION_PLAN.md`)](MASTER_EXECUTION_PLAN.md)。** 它定义阶段顺序（A→B→C→D）、阶段之间的硬闸门、12 条跨阶段不变式、跨阶段声明审计、停止条件与最终验收，并指向下面三份阶段 brief。**与阶段 brief 冲突时以阶段 brief 为准；顺序、闸门、不变式与跨阶段任务以总纲为准。**
 
