@@ -108,6 +108,24 @@ async function readTrace(world, color) {
   return { index, denied, visible, replay, trace }
 }
 
+async function foreignTrace(w) {
+  const other = { workspaceId: 'east' }
+  const denied = (tool, args, id) => atomic(w, 'unavailable', () => command(w, tool, args, id, other))
+  const initial = await denied('contact', send, 'c1')
+  const sent = receipt(await command(w, 'contact', send, 'c1'), 'accepted', 'messageId')
+  const replay = await denied('contact', send, 'c1')
+  const fragment = await denied('query', read, 'q0')
+  const lookup = { view: 'receipt', key: sent.operationId }
+  const foreign = await denied('query', lookup, 'q1')
+  const trace = structuredClone(await w.observe('A', other.workspaceId))
+  assert.ok(Array.isArray(trace) && trace.length, 'missing foreign observation')
+  const own = receipt(await command(w, 'query', lookup, 'q1'), 'accepted', 'messageId')
+  assert.equal(own.operationId, sent.operationId)
+  assert.equal(own.messageId, sent.messageId)
+  await oneSend(w, sent.messageId)
+  return { initial, replay, fragment, foreign, trace }
+}
+
 async function oneSend(world, messageId) {
   const state = await snapshot(world)
   assert.equal(state.sendDispatches, 1, 'expected exactly one physical send across all attempts')
@@ -183,6 +201,13 @@ const CHECKS = {
     await effects(w, facts)
     await atomic(w, 'TEAM_TASK_STALE_REVISION', () =>
       command(w, 'record', { ...claim, action: 'release' }, 't3'))
+    const release = { ...claim, action: 'release', revision: update.revision }
+    const released = receipt(await command(w, 'record', release, 't4'), 'accepted', 'taskId')
+    assert.equal(released.taskId, row.id)
+    assert.equal(released.revision, update.revision + 1)
+    facts.tasks = [{ ...row, revision: released.revision }]
+    await effects(w, facts)
+    await atomic(w, 'TEAM_TASK_STALE_REVISION', () => command(w, 'record', claim, 't5'))
   },
 
   async 'commands.exclusive-branches'(open) {
@@ -234,12 +259,14 @@ const CHECKS = {
     const w = await open()
     const child = receipt(await command(w, 'contact', invite, 'invite'), 'accepted', 'childId')
     const task = receipt(await command(w, 'record', create, 'create'), 'accepted', 'taskId')
-    await effects(w, {
+    const expected = {
       invited: [{ parent: 'A', childId: child.childId, question: invite.question }],
       tasks: [{ id: task.taskId, subject: create.subject, description: create.description,
         revision: task.revision, owner: null }],
-    })
+    }
+    await effects(w, expected)
     await recover(w)
+    await effects(w, expected)
     const before = await snapshot(w)
     for (const [tool, args, id, field, first] of [
       ['contact', invite, 'invite', 'childId', child],
@@ -354,18 +381,9 @@ const CHECKS = {
   },
 
   async 'binding.cross-workspace'(open) {
-    const w = await open()
-    const other = { workspaceId: 'east' }
-    await atomic(w, 'unavailable', () => command(w, 'contact', send, 'c1', other))
-    const sent = receipt(await command(w, 'contact', send, 'c1'), 'accepted', 'messageId')
-    await atomic(w, 'unavailable', () => command(w, 'contact', send, 'c1', other))
-    await atomic(w, 'unavailable', () => command(w, 'query', read, 'q0', other))
-    await atomic(w, 'unavailable', () => command(w, 'query', { view: 'receipt', key: sent.operationId }, 'q1', other))
-    const own = receipt(await command(w, 'query', { view: 'receipt', key: sent.operationId }, 'q1'),
-      'accepted', 'messageId')
-    assert.equal(own.operationId, sent.operationId)
-    assert.equal(own.messageId, sent.messageId)
-    await oneSend(w, sent.messageId)
+    const first = await foreignTrace(await open())
+    const changed = await foreignTrace(await open(materials('蓝')))
+    assert.deepEqual(changed, first, 'another workspace disclosed a change to private material')
   },
 
   async 'binding.scope'(open) {

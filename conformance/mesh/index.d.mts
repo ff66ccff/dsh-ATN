@@ -40,7 +40,7 @@ export interface MeshWorld {
   command(tool: 'query' | 'contact' | 'record', args: Data, origin: MeshOrigin): Awaitable<MeshReply>
   host(action: MeshHostAction, input?: Data): Awaitable<MeshReply>
   snapshot(): Awaitable<MeshSnapshot>
-  observe(sessionId: string): Awaitable<unknown[]>
+  observe(sessionId: string, workspaceId?: string): Awaitable<unknown[]>
   close(): Awaitable<void>
 }
 
