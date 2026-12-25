@@ -49,6 +49,10 @@
       "types": "./conformance/cce/index.d.mts",
       "import": "./conformance/cce/index.mjs"
     },
+    "./conformance/mesh": {
+      "types": "./conformance/mesh/index.d.mts",
+      "import": "./conformance/mesh/index.mjs"
+    },
     "./client": {
       "default": "./lib/client.js"
     }
