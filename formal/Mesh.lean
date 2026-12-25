@@ -4,3 +4,4 @@ import Mesh.Resources
 import Mesh.Collaboration
 import Mesh.Routing
 import Mesh.Boundary
+import Mesh.HostBoundary
