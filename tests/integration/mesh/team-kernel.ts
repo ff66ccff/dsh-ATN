@@ -5,6 +5,7 @@ import { createUserMessage, isAgentLoopRequest } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import * as Spawn from '@deepseek-ai/dsh-subagent-spawn-in-process'
 import * as NativeTools from '@deepseek-ai/dsh-tool-agent-team'
+import { meshTeamTools } from '../../../src/mesh/dsh/team.ts'
 import { MeshRuntime } from '../../../src/mesh/runtime.ts'
 import { host, Script, type Reply } from './kernel.ts'
 import { body, PointReads, ref, registerPeerControls } from './peer-kernel.ts'
@@ -15,7 +16,9 @@ export const item = { subject: 'T4 public title', description: 'T4-BOARD-BODY' }
 export const call = (name: string, args: object): Reply => ({ call: { name, args } })
 
 async function install(ctx: Host, native: boolean) {
-  // Start with the published tool provider as the comparison and the unadapted candidate.
+  // Only this synthetic public record is approved for every fixture reader.
+  if (!native) return ctx.tools.include(meshTeamTools(ctx, (_, record) =>
+    record.subject === item.subject && record.description === item.description))
   const plugin = await ctx.plugin(NativeTools)
   return () => plugin.dispose()
 }
