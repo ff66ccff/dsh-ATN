@@ -45,6 +45,91 @@ test('v1 canonical bytes preserve arrays, sort keys recursively and never coerce
   }
 })
 
+test('canonical data excludes proxies, raw JSON, accessors and hidden or lossy state', () => {
+  let reads = 0
+  const getter = { get text() { reads++; return 'x' } }
+  const proxy = new Proxy(command, { getPrototypeOf() { reads++; return Object.prototype } })
+  const raw = (JSON as JSON & { rawJSON(text: string): unknown }).rawJSON('1')
+  for (const value of [
+    proxy, raw, getter, Object.create(command), { [Symbol('extra')]: true },
+    Object.defineProperty({}, 'toJSON', { value: () => 'x' }),
+    Object.assign([1], { extra: true }), -0, { ['\ud800']: 1 },
+  ]) {
+    assert.throws(() => canonicalJson(value), { code: 'invalid-input' })
+  }
+  assert.throws(() => parseCommand(proxy), { code: 'invalid-input' })
+  assert.equal(reads, 0)
+})
+
+test('negotiation and evidence never read accessors or accept inherited state', () => {
+  let reads = 0
+  const versions = Object.defineProperty([], '0', { enumerable: true, get() { reads++; return 1 } })
+  assert.throws(() => negotiateVersion(versions), { code: 'invalid-input' })
+  const received = { actor, state: 'received', pointer: ref }
+  const opened = { actor, state: 'opened', fragment }
+  for (const bad of [
+    Object.create(received), { ...received, get pointer() { reads++; return ref } },
+    { ...received, actor: { ...actor, grantEpoch: -0 } },
+    { ...received, pointer: Object.create(ref) }, { ...received, actor: { ...actor, runId: '\ud800' } },
+  ]) {
+    assert.throws(() => advanceEvidence(undefined, bad), { code: 'invalid-transition' })
+    assert.throws(() => advanceEvidence(bad, opened), { code: 'invalid-transition' })
+  }
+  assert.equal(reads, 0)
+})
+
+test('prototype properties cannot fill missing fields before parsing, signing checks or admission', () => {
+  const ok = signed({ grant: { actor, capability: 'peers' }, command: { command: 'query', view: 'peers' } })
+  const missing = ok.replace(',"view":"peers"', '')
+  let lookups = 0
+  const tracked = { ...host, lookup() { lookups++; return undefined } }
+  Object.defineProperty(Object.prototype, 'view', { value: 'peers', writable: true, configurable: true })
+  try {
+    assert.throws(() => verifyRequest(missing, tracked), { code: 'invalid-input' })
+    assert.throws(() => parseCommand({ command: 'query' }), { code: 'invalid-input' })
+    assert.throws(() => parseCommand('{"command":"query"}'), { code: 'invalid-input' })
+  } finally {
+    Reflect.deleteProperty(Object.prototype, 'view')
+  }
+  assert.equal(lookups, 0)
+})
+
+test('inherited optional ranges cannot turn an unowned reference into a valid contact', () => {
+  const bare = signed({ grant: { actor, capability: 'send', share: [fragment] } })
+  const removed = signed().replace('"opened":' + JSON.stringify([fragment]) + ',', '')
+  Object.defineProperty(Object.prototype, 'opened', { value: [fragment], writable: true, configurable: true })
+  try {
+    assert.throws(() => verifyRequest(removed, host), { code: 'invalid-signature' })
+    assert.throws(() => verifyRequest(bare, host), { code: 'evidence-not-owned' })
+  } finally {
+    Reflect.deleteProperty(Object.prototype, 'opened')
+  }
+})
+
+test('wire ignores no extra fields and accepts only unambiguous integers and signature bytes', () => {
+  const raw = signed()
+  const signature: string = JSON.parse(raw).signature
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
+  const alias = signature.slice(0, -1) + alphabet[alphabet.indexOf(signature.at(-1)!) + 1]
+  assert.deepEqual(Buffer.from(alias, 'base64url'), Buffer.from(signature, 'base64url'))
+  for (const proof of [alias, signature + '==']) {
+    assert.throws(() => verifyRequest(raw.replace(signature, proof), host), { code: 'invalid-signature' })
+  }
+  for (const name of ['__proto__', 'constructor', 'prototype', 'toJSON']) {
+    const extra = JSON.stringify(name) + ':true,'
+    for (const field of ['"version":1', '"to":"b"', '"start":1', '"capability":"send"']) {
+      assert.throws(() => verifyRequest(raw.replace(field, extra + field), host), { code: 'invalid-input' })
+    }
+  }
+  for (const token of ['-0', '0.0', '0e0', '1e-900', '9007199254740992']) {
+    assert.throws(() => verifyRequest(raw.replace('"index":0', '"index":' + token), host), { code: 'invalid-input' })
+  }
+  const duplicate = raw.replace('"to":"b"', '"\\u0074\\u006f" \n : "x", "to":"b"')
+  assert.throws(() => verifyRequest(duplicate, host), { code: 'duplicate-key' })
+  const literal = { ...command, text: '🌐\\":{ "to":"x", "to":"b" }\n\u2028' }
+  assert.deepEqual(verifyRequest(signed({ command: literal }), host).request.command, literal)
+})
+
 test('wire rejects duplicate names before JSON parsing loses them, including escaped nested names', () => {
   const raw = signed()
   for (const duplicate of [
