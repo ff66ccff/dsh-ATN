@@ -84,6 +84,7 @@ test('T4 enable adds only board lookup and mesh_task, without a workflow or nati
   assert.equal(k.ctx.agentTeams.listTasks(k.root)[0].description, item.description)
   assert.match(JSON.stringify(requests.at(-1)!.messages.at(-1)), /T4-BOARD-BODY/)
   assert.deepEqual(k.notices.filter(n => /agent-message|start|opened|accepted/.test(n)), [])
+  assert.deepEqual(k.notices.filter(n => n !== 'user' && n !== 'claim-user'), [])
 })
 
 test('T4 saved mode governs actual requests after root resume and provider remount', async t => {
@@ -255,6 +256,69 @@ test('T4 bridge keeps a failed flush unknown and never automatically repeats the
   assert.match(JSON.stringify(visible.messages.at(-1)), /T4-BOARD-BODY/)
   assert.doesNotMatch(JSON.stringify(visible.messages.at(-1)), /accepted|saved/)
   assert.deepEqual(k.changes, ['task-1'])
+  await k.run(call('mesh_task', { action: 'claim', id: 'task-1', revision: 1 }), done)
+  assert.equal(k.ctx.agentTeams.listTasks(k.root)[0].revision, 2)
+  assert.deepEqual(k.changes, ['task-1', 'task-1'])
+})
+
+test('T4 bridge binds CAS to the authorized snapshot even when the model guesses the next revision', async t => {
+  let edit: Promise<unknown> | undefined
+  // Queue a real native edit between the policy read and the bridge's CAS.
+  const k = await team(t, false, () => {
+    edit ??= k.ctx.agentTeams.updateTask(k.root, {
+      taskId: first.id, action: 'edit', expectedRevision: 1, description: 'T4-PRIVATE-PROBE',
+    })
+  })
+  await k.enable(true)
+  const first = await k.ctx.agentTeams.createTask(k.root, item)
+  const [, reply] = await k.run(call('mesh_task', { action: 'claim', id: first.id, revision: 2 }), done)
+  assert.ok(edit)
+  await edit
+  const latest = k.ctx.agentTeams.getTask(k.root, first.id)
+  assert.equal(latest.description, 'T4-PRIVATE-PROBE')
+  assert.deepEqual([latest.revision, latest.ownerId, k.changes.length], [2, undefined, 2])
+  assert.doesNotMatch(JSON.stringify(reply.messages), /T4-PRIVATE-PROBE/)
+})
+
+test('T4 bridge preserves a body-free receipt if Team closes during a successful flush', async t => {
+  const k = await team(t)
+  await k.enable(true)
+  const remove = k.ctx.on('session/flush', async () => {
+    if (k.changes.length && k.ctx.agentTeams.isEnabled(k.root)) await k.enable(false)
+  })
+  const [, after] = await k.run(create, done)
+  remove()
+  assert.equal(k.ctx.agentTeams.isEnabled(k.root), false)
+  assert.deepEqual(k.changes, ['task-1'])
+  const result = JSON.stringify(after.messages.at(-1))
+  assert.doesNotMatch(result, /T4-BOARD-BODY|T4 public title|task-1/)
+  assert.match(result, /accepted/)
+  surface(after, false)
+})
+
+test('T4 host rechecks mode at append after asynchronous native assignee discovery', async t => {
+  const k = await team(t)
+  await k.enable(true)
+  k.model.queue.push(done)
+  const child = await k.ctx.subagents.startActivation({
+    parent: k.root, provider: 'spawn', label: 'Peer', maxDepth: 2, delivery: 'caller',
+    prompt: [{ type: 'text', text: 'Check.' }], signal: t.signal,
+  })
+  await child.result
+  const first = await k.ctx.agentTeams.createTask(k.root, item)
+  const order: string[] = []
+  k.ctx.on('session/event', (_, event) => {
+    if (event.type === 'team/mode' || event.type === 'team/task') order.push(event.type)
+  })
+  const write = k.ctx.agentTeams.updateTask(k.root, {
+    taskId: first.id, action: 'reassign', expectedRevision: 1, owner: child.childId,
+  })
+  // The queued operation starts in the first microtask and awaits the descendant catalog.
+  await Promise.resolve()
+  const [mutation, close] = await Promise.allSettled([write, k.enable(false)])
+  assert.equal(close.status, 'fulfilled')
+  assert.equal(k.ctx.agentTeams.isEnabled(k.root), false)
+  assert.deepEqual({ order, status: mutation.status }, { order: ['team/mode'], status: 'rejected' })
 })
 
 test('T4 bridge passes the live caller to native reassignment and accepts a name, never a raw id', async t => {

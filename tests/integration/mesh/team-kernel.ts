@@ -15,15 +15,17 @@ export const done = { text: ['Done.'] }
 export const item = { subject: 'T4 public title', description: 'T4-BOARD-BODY' }
 export const call = (name: string, args: object): Reply => ({ call: { name, args } })
 
-async function install(ctx: Host, native: boolean) {
+async function install(ctx: Host, native: boolean, authorize: () => void) {
   // Only this synthetic public record is approved for every fixture reader.
-  if (!native) return ctx.tools.include(meshTeamTools(ctx, (_, record) =>
-    record.subject === item.subject && record.description === item.description))
+  if (!native) return ctx.tools.include(meshTeamTools(ctx, (_, record) => {
+    authorize()
+    return record.subject === item.subject && record.description === item.description
+  }))
   const plugin = await ctx.plugin(NativeTools)
   return () => plugin.dispose()
 }
 
-export async function team(t: TestContext, native = false) {
+export async function team(t: TestContext, native = false, authorize = () => {}) {
   const { ctx, cwd, logs } = await host(t, 2)
   await ctx.plugin(PointReads)
   await ctx.plugin(Spawn)
@@ -41,7 +43,7 @@ export async function team(t: TestContext, native = false) {
   ctx.on('agent/error', ({ error }) => { errors.push(String(error)) })
   ctx.on('subagent/start', () => { notices.push('start') })
   ctx.on('agent/inbox/inserted', ({ message }) => { notices.push(message.source.kind) })
-  ctx.on('agent/inbox/claimed', () => { notices.push('claim') })
+  ctx.on('agent/inbox/claimed', ({ message }) => { notices.push('claim-' + message.source.kind) })
   ctx.on('session/event', (_, event) => {
     if (event.type === 'team/task') changes.push(event.data.task.id)
     if (event.type === 'tool/result' && event.data.meta) notices.push(JSON.stringify(event.data.meta))
@@ -70,7 +72,7 @@ export async function team(t: TestContext, native = false) {
     read: r => r.id === ref.id && r.version === ref.version ? body : undefined,
   })
   registerPeerControls(ctx, mesh, false, errors, { resolve() {} })
-  let remove = await install(ctx, native)
+  let remove = await install(ctx, native, authorize)
   const agentOptions = { provider: 'fixture', model: 'script' }
   const id = SessionId('t4-root')
   let handle = await ctx.agents.create({ sessionId: id, meta: { cwd }, agentOptions })
@@ -80,7 +82,7 @@ export async function team(t: TestContext, native = false) {
   }
   async function remount() {
     await remove()
-    remove = await install(ctx, native)
+    remove = await install(ctx, native, authorize)
   }
   async function run(...replies: Reply[]) {
     const before = model.requests.length
