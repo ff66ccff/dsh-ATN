@@ -1,5 +1,8 @@
 /** Minimal Mesh adapter over the host's native subagent and message services. */
 
+import { createHash } from 'node:crypto'
+import { LedgerError, type ResourceLedger } from './ledger/index.ts'
+
 export const MESH_EVIDENCE_NOT_OWNED = 'evidence-not-owned'
 
 export interface MeshRef {
@@ -29,18 +32,20 @@ export interface MeshNative<C> {
 export interface MeshResources<C> {
   readonly root: C
   readonly runId: string
-  readonly maxActiveChildren: number
-  readonly maxStarts: number
+  /** One ledger for all callers. Requests count plugin operations, derivations count starts. */
+  readonly ledger: ResourceLedger
   readonly stopSignal: AbortSignal
   rootOf(caller: C): C
   capacityOf(caller: C): { readonly running: number; readonly limit: number }
   /** True only when the host can prove the child was never admitted. */
   isStartRefusal?(error: unknown): boolean
+  /** True only when the host can prove no inbox accepted the message. */
+  isSendRefusal?(error: unknown): boolean
   drain(root: C): Promise<void>
 }
 
 export interface MeshPolicy<C> {
-  readonly resources?: MeshResources<C>
+  readonly resources: MeshResources<C>
   actorOf(caller: C): MeshActor
   actorById(id: string): MeshActor | undefined
   isCurrent(actor: MeshActor): boolean
@@ -60,9 +65,8 @@ export interface MeshReadResult {
  */
 export class MeshRuntime<C> {
   private readonly opened = new Map<string, Set<string>>()
-  private readonly invites = new Map<string, { input: string; receipt: Promise<string> }>()
-  private starts = 0
-  private occupied = 0
+  private readonly receipts = new Map<string, Promise<unknown>>()
+  private readonly treeId: string
   private resident = 0
   private draining?: Promise<'drained' | 'unknown'>
 
@@ -71,10 +75,10 @@ export class MeshRuntime<C> {
     private readonly policy: MeshPolicy<C>,
   ) {
     const run = policy.resources
-    if (!run) return
-    if (!run.runId || run.rootOf(run.root) !== run.root ||
-        !Number.isSafeInteger(run.maxActiveChildren) || run.maxActiveChildren < 0 ||
-        !Number.isSafeInteger(run.maxStarts) || run.maxStarts < 0) throw new Error('unavailable')
+    if (!run?.ledger || !run.runId || run.rootOf(run.root) !== run.root) throw new Error('unavailable')
+    this.treeId = policy.actorOf(run.root).id
+    const { requests, derivations, childSlots } = run.ledger.snapshot().limits
+    if (!this.treeId || ![requests, derivations, childSlots].every(Number.isSafeInteger)) throw new Error('unavailable')
     const stop = () => { this.draining = this.drain(run) }
     if (run.stopSignal.aborted) stop()
     else run.stopSignal.addEventListener('abort', stop, { once: true })
@@ -95,83 +99,123 @@ export class MeshRuntime<C> {
   private admittedSignal(caller: C, signal: AbortSignal): AbortSignal {
     signal.throwIfAborted()
     const run = this.policy.resources
-    if (!run) return signal
     run.stopSignal.throwIfAborted()
     if (run.rootOf(caller) !== run.root) throw new Error('unavailable')
     return AbortSignal.any([signal, run.stopSignal])
   }
 
+  // All tool kinds share one operation namespace. The trusted host assigns request id + batch index.
+  private operate<T>(
+    caller: C, actor: MeshActor, signal: AbortSignal, operationId: string,
+    op: 'invite' | 'send' | 'open', input: readonly unknown[],
+    perform: (dispatch: () => void, releaseSlot: () => void) => Promise<T>,
+  ): Promise<T> {
+    if (!operationId) throw new Error('unavailable')
+    const run = this.policy.resources
+    const { ledger, runId } = run
+    const scope = { treeId: this.treeId, runId, actorId: actor.id }
+    // Keep message text and material addresses out of ledger snapshots.
+    const digest = createHash('sha256').update(JSON.stringify(input)).digest('hex')
+    const payload = { op, workspaceId: actor.workspaceId, grantEpoch: actor.grantEpoch, digest }
+    const usage = { tokens: 0, requests: 1, derivations: Number(op === 'invite'), childSlots: 0, externalCost: 0 }
+    let ticket
+    try {
+      ticket = ledger.reserve({ scope, operationId, kind: 'tool', payload, upperBound: usage })
+    } catch (error) {
+      if (error instanceof LedgerError && error.code === 'operation-conflict') throw new Error('unavailable')
+      throw error
+    }
+    if (!ticket.accepted) throw new Error('limit reached')
+    const { key } = ticket
+    if (ticket.idempotent) {
+      // A restored ledger entry without a live receipt is never permission to redispatch.
+      const prior = this.receipts.get(key)
+      if (!prior) throw new Error('unavailable')
+      return prior as Promise<T>
+    }
+
+    const receipt = (async () => {
+      let slot: string | undefined
+      let dispatched = false
+      const releaseSlot = () => { if (slot) ledger.release(slot) }
+      const check = () => {
+        signal.throwIfAborted()
+        this.assertCurrent(actor)
+        if (run.rootOf(caller) !== run.root) throw new Error('unavailable')
+      }
+      try {
+        if (op === 'invite') {
+          // Both reservations precede the first await. Refund the request if the slot cannot be held.
+          const child = ledger.reserve({
+            scope, operationId, kind: 'child.slot', payload,
+            upperBound: { ...usage, requests: 0, derivations: 0, childSlots: 1 },
+          })
+          if (!child.accepted || child.idempotent) throw new Error('limit reached')
+          slot = child.key
+          const { running, limit } = run.capacityOf(caller)
+          // DSH can count a starting child before its receipt arrives.
+          if (running > this.resident || ledger.totalsAt({ treeId: this.treeId }).total.childSlots > limit) {
+            throw new Error('limit reached')
+          }
+        }
+        await Promise.resolve()
+        check()
+        const result = await perform(() => { check(); dispatched = true }, releaseSlot)
+        ledger.settle(key, { outcome: 'success', usage })
+        return result
+      } catch (error) {
+        const refused = !dispatched || (op === 'invite' ? run.isStartRefusal?.(error) : run.isSendRefusal?.(error))
+        if (refused) {
+          releaseSlot()
+          ledger.settle(key, { outcome: signal.aborted ? 'cancelled' : 'failed' })
+        } else {
+          // A lost receipt costs the full upper bound. An unconfirmed child still holds its slot.
+          ledger.settle(key, { outcome: 'unknown' })
+        }
+        throw error
+      }
+    })()
+    this.receipts.set(key, receipt)
+    return receipt
+  }
+
   async invite(
-    caller: C, prompt: readonly unknown[], maxDepth: number, signal: AbortSignal, operationKey?: string,
+    caller: C, prompt: readonly unknown[], maxDepth: number, signal: AbortSignal, operationId: string,
   ): Promise<string> {
     signal = this.admittedSignal(caller, signal)
     const actor = this.policy.actorOf(caller)
     this.assertCurrent(actor)
-    const request = { parent: caller, label: 'Peer', prompt, maxDepth, signal }
-    const run = this.policy.resources
-    if (!run) return (await this.native.startActivation(request)).name
-    if (!operationKey) throw new Error('unavailable')
-    // The host supplies the stable request identity and batch index, never the model call id.
-    const key = JSON.stringify([actor.workspaceId, run.runId, actor.id, operationKey])
     const snapshot = structuredClone(prompt)
-    const input = JSON.stringify([maxDepth, snapshot])
-    const prior = this.invites.get(key)
-    if (prior) {
-      if (input !== prior.input) throw new Error('unavailable')
-      return prior.receipt
-    }
-
-    const { running, limit } = run.capacityOf(caller)
-    // DSH can count a starting child before its receipt arrives. Fail closed
-    // while host occupancy cannot be attributed to confirmed children.
-    if (running > this.resident || this.occupied >= Math.min(limit, run.maxActiveChildren) ||
-        this.starts >= run.maxStarts) throw new Error('limit reached')
-
-    this.starts++
-    this.occupied++
-    const receipt = Promise.resolve().then(async () => {
-      let dispatched = false
-      let child
-      try {
-        signal.throwIfAborted()
-        this.assertCurrent(actor)
-        if (run.rootOf(caller) !== run.root) throw new Error('unavailable')
-        dispatched = true
-        child = await this.native.startActivation({ ...request, prompt: snapshot })
-      } catch (error) {
-        // Keep the key bound to its input even when both reservations are refundable.
-        if (!dispatched || run.isStartRefusal?.(error)) {
-          this.occupied--
-          this.starts--
-        }
-        throw error
-      }
+    return this.operate(caller, actor, signal, operationId, 'invite', [maxDepth, snapshot], async (dispatch, releaseSlot) => {
+      dispatch()
+      const child = await this.native.startActivation({ parent: caller, label: 'Peer', prompt: snapshot, maxDepth, signal })
       if (!child.result) throw new Error('unavailable')
       this.resident++
-      const release = () => { this.resident--; this.occupied-- }
+      const release = () => { this.resident--; releaseSlot() }
       void child.result.then(release, release)
       return child.name
     })
-    this.invites.set(key, { input, receipt })
-    return receipt
   }
 
-  async open(caller: C, ref: MeshRef, signal: AbortSignal): Promise<MeshReadResult> {
+  async open(caller: C, ref: MeshRef, signal: AbortSignal, operationId: string): Promise<MeshReadResult> {
     signal = this.admittedSignal(caller, signal)
     const actor = this.policy.actorOf(caller)
     this.assertCurrent(actor)
+    ref = structuredClone(ref)
     if (!this.policy.canRead(actor, ref)) throw new Error('unavailable')
-    const text = this.policy.read(ref)
-    signal.throwIfAborted()
-    this.assertCurrent(actor)
-    if (text === undefined) throw new Error('unavailable')
-    let reads = this.opened.get(actor.id)
-    if (reads === undefined) {
-      reads = new Set()
-      this.opened.set(actor.id, reads)
-    }
-    reads.add(this.key(ref))
-    return { text, meta: { kind: 'opened', alias: ref.id, version: ref.version } }
+    return this.operate<MeshReadResult>(caller, actor, signal, operationId, 'open', [ref], async () => {
+      const text = this.policy.read(ref)
+      signal.throwIfAborted()
+      this.assertCurrent(actor)
+      if (text === undefined || !this.policy.canRead(actor, ref)) throw new Error('unavailable')
+      let reads = this.opened.get(actor.id)
+      if (reads === undefined) {
+        reads = new Set()
+        this.opened.set(actor.id, reads)
+      }
+      reads.add(this.key(ref))
+      return { text, meta: { kind: 'opened', alias: ref.id, version: ref.version } }
+    })
   }
 
   async send(
@@ -180,25 +224,27 @@ export class MeshRuntime<C> {
     text: string,
     refs: readonly MeshRef[] | undefined,
     signal: AbortSignal,
+    operationId: string,
   ): Promise<{ readonly messageId: string; readonly meta: { readonly kind: 'accepted'; readonly messageId: string } }> {
     signal = this.admittedSignal(caller, signal)
     const sender = this.policy.actorOf(caller)
     this.assertCurrent(sender)
-    const targetId = await this.native.resolveName(caller, target, signal)
-    const recipient = this.policy.actorById(targetId)
-    if (recipient === undefined) throw new Error('unavailable')
-    if (!this.policy.isCurrent(recipient)) throw new Error('unavailable')
-    for (const ref of refs ?? []) {
-      if (!this.hasRead(sender, ref) || !this.policy.canShare(sender, recipient, ref)) {
-        throw new Error(MESH_EVIDENCE_NOT_OWNED)
+    const snapshot = structuredClone(refs)
+    const body = JSON.stringify({ text, refs: snapshot })
+    return this.operate(caller, sender, signal, operationId, 'send', [target, body], async dispatch => {
+      const targetId = await this.native.resolveName(caller, target, signal)
+      const recipient = this.policy.actorById(targetId)
+      if (!recipient || !this.policy.isCurrent(recipient)) throw new Error('unavailable')
+      for (const ref of snapshot ?? []) {
+        if (!this.hasRead(sender, ref) || !this.policy.canShare(sender, recipient, ref)) {
+          throw new Error(MESH_EVIDENCE_NOT_OWNED)
+        }
       }
-    }
-    signal.throwIfAborted()
-    this.assertCurrent(sender)
-    const messageId = await this.native.sendMessage(
-      caller, targetId, [{ type: 'text', text: JSON.stringify({ text, ...(refs === undefined ? {} : { refs }) }) }], signal,
-    )
-    return { messageId, meta: { kind: 'accepted', messageId } }
+      dispatch()
+      const messageId = await this.native.sendMessage(caller, targetId, [{ type: 'text', text: body }], signal)
+      if (!messageId) throw new Error('unavailable')
+      return { messageId, meta: { kind: 'accepted' as const, messageId } }
+    })
   }
 
   private hasRead(actor: MeshActor, ref: MeshRef): boolean {

@@ -37,7 +37,7 @@ async function tree(t: TestContext, { requests = 12, loseSecondReceipt = false, 
     entries.push([op, held.requests, held.childSlots])
   }
   const resources = {
-    root, runId: 't3', ledger, maxActiveChildren: 2, maxStarts: 3, stopSignal: stop.signal,
+    root, runId: 't3', ledger, stopSignal: stop.signal,
     rootOf: (caller: Agent) => ctx.subagents.rootOf(caller),
     capacityOf: (caller: Agent) => ctx.subagents.capacityOf(caller),
     isStartRefusal: (error: unknown) => error instanceof SubagentError &&
@@ -51,7 +51,7 @@ async function tree(t: TestContext, { requests = 12, loseSecondReceipt = false, 
   }
   const depth = ctx.subagents.resolveMaxDepth()
   assert.equal(depth, 2)
-  assert.ok(ctx.subagents.capacityOf(root).limit > resources.maxActiveChildren)
+  assert.ok(ctx.subagents.capacityOf(root).limit > ledger.snapshot().limits.childSlots)
 
   const entered = barrier(), finish = barrier()
   model.respond = async () => {

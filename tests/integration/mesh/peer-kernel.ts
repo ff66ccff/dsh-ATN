@@ -113,7 +113,7 @@ export async function play(t: TestContext, { native = false, cold = false, scena
     limits: { tokens: 0, requests: 24, derivations: 3, childSlots: 3, externalCost: 0 },
   })
   const resources = {
-    root, runId: 't2', ledger, maxActiveChildren: 3, maxStarts: 3, stopSignal: new AbortController().signal,
+    root, runId: 't2', ledger, stopSignal: new AbortController().signal,
     rootOf: (agent: Agent) => ctx.subagents.rootOf(agent),
     capacityOf: (agent: Agent) => ctx.subagents.capacityOf(agent),
     drain: (owner: Agent) => ctx.subagents.drainDescendants([owner]),
