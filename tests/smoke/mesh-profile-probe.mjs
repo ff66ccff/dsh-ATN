@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
+import { buildSync } from 'esbuild'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
@@ -21,9 +22,22 @@ const patch = join(cwd, 'smoke.patch.yml')
 const base = ['web-runtime', 'harness-dev-context', 'remote-connection', 'modules', 'client-hmr', 'hmr']
   .map(id => ({ id, disabled: true }))
 base.push({ id: 'ui-cua', config: { enabled: false } })
+// Compile only the local decorator. The Service and the Gateway must share the host's Typert module.
+const observer = join(cwd, 'profile-observer.mjs')
+const protocol = join(process.env.DSH_SOURCE, 'packages/typert/protocol/lib/index.js')
+buildSync({
+  entryPoints: [resolve(import.meta.dirname, '../integration/mesh/profile-observer.ts')],
+  bundle: true, format: 'esm', platform: 'node', target: 'es2023', outfile: observer,
+  alias: { '@deepseek-ai/dsh-typert-protocol': pathToFileURL(protocol).href }, external: ['file:*'],
+})
 const experimental = {
-  insert: [{ id: 'preset-mesh-smoke', name: '@deepseek-ai/dsh-agent-preset',
-    config: { id: preset, name: 'Mesh (smoke only)', plugins: [] } }],
+  insert: [
+    { id: 'mesh-observer-smoke', name: pathToFileURL(observer).href },
+    { id: 'preset-mesh-smoke', name: '@deepseek-ai/dsh-agent-preset',
+      config: { id: preset, name: 'Mesh (smoke only)', plugins: [
+        { id: 'mesh-tools', name: new URL('./mesh-profile-tools.mjs', import.meta.url).href },
+      ] } },
+  ],
 }
 const bundle = composeEntries([loadOverlayPatches('dsh', resolve(import.meta.dirname, '../../cordis.patch.yml'))])
 assert.deepEqual(bundle.map(row => row.id).sort(), ['atn', 'cce', 'preset-atn', 'preset-cce', 'preset-vaf', 'vaf'])
@@ -120,7 +134,8 @@ async function turn(sessionId, id) {
       assert.deepEqual(await snapshot(owner), { contacts: [], reads: [{ by: sessionId, material: 'fixture', version: '1' }] })
       assert.equal(await snapshot(other), null)
       assert.equal(await snapshot(owner, 'standard-before'), null)
-      await assert.rejects(ctx.typertGateway.invoke({ peer: owner, namespace: 'meshObserver', method: 'bindReader', args: {} }))
+      await assert.rejects(ctx.typertGateway.invoke({ peer: owner, namespace: 'meshObserver', method: 'bindReader', args: {} }),
+        { code: 'gateway/invocation-unavailable' })
       revoke()
       assert.equal(await snapshot(owner), null)
       log({ sessionId, readOnly: true, observer: 'test peer grant, unbound, wrong session, revoked' })
