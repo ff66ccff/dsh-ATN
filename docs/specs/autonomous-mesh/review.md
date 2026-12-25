@@ -2,7 +2,7 @@ Status: draft (2026-12-25)
 
 # 自治协作对抗审查
 
-**结论：保留 T1 红灯，禁止生产启用。** 锁定版 DSH 的默认循环在得知模型输出之前已经提交了步骤。即使能把所有输出拦在第一块内容之前，也不能据此签署整轮原子拒绝。五项操作是候选接口，尚无最小性或相对收益证据。
+**保留 T1 红灯，禁止生产启用。** 锁定版 DSH 的默认循环在得知模型输出之前已经提交了步骤。即使能把所有输出拦在第一块内容之前，也不能据此签署整轮原子拒绝。五项操作是候选接口，尚无最小性或相对收益证据。
 
 ## 范围和证据等级
 
@@ -10,6 +10,7 @@ Status: draft (2026-12-25)
 - DSH 路径相对 [deepseek-harness 的 packages/](https://github.com/deepseek-ai/deepseek-harness/tree/e018ed8b99eca2bef24dcd5299146e4e9ab002c4/packages)，下文 `loop/` 指 `core/agent-loop/src/`，`child/` 指 `subagent/subagent/src/`。Sidebar 路径相对 [DSH-better-sidebar](https://github.com/omdsh-dev/DSH-better-sidebar/tree/3116c5f34f2a6d439efc7deca474c8474c7b0f9a)。
 - **既有运行记录**。`git show -s --format=%B bb519b3 2083283` 记载 4 例中正例通过、3 个未读变体断言失败。组合负例记录了 9 个流块、11 帧、1 次派发，首个提交还记载事件序号 19–27。数字仅描述该夹具和相应提交。
 - **本次未运行**测试、Profile、Lean 或模型基准。[admission.test.ts](../../../tests/integration/mesh/admission.test.ts) 在输入入队后、唤醒前拍整轮快照。[kernel.ts](../../../tests/integration/mesh/kernel.ts) 的 `boot` 挂载真实循环、JSONL、工具及 `fixtureReads` 投影，但收件人是内存数组，读取和模型为合成实现，未装默认 checkpoint policy、真实 Web 传输和遥测组合。不能把夹具投影等同授权后的 Sidebar 读接口。
+- **并行工作的补充证据**。单独查阅 `8f4b152:docs/specs/autonomous-mesh/t1-admission.md` 的实验记录。精简夹具主动刷盘探针在提供者调用前读到 22 号事件。buffer 模式零派发，仍新增 7 条事件、1 步、2 帧。交换监听顺序后另一监听器读到 9 块，异常 cause 还能把合成载荷带进 JSONL。该报告与下面默认 checkpoint 的源码分析分开取证。此处和后文的并行提交可用 `git show <提交>:<路径>` 查看，未合并进审查基线。
 
 ## P0 · 状态、安全与可靠性
 
@@ -38,7 +39,7 @@ Status: draft (2026-12-25)
 | 发送排队或冷恢复期间撤权，先写 pending 已留下痕迹 | `child/types.ts:92–96`，`child/manager.ts:589–604,1364–1397,1520–1536`，`team/agent-team/src/task-board.ts:192–230` | 公共发送只传 signal，内部 authorize 检查原生准入。原生板异步查人后检查 signal 和活根。要求在真实提交处同步核对双方、run、授权代次、受众和额度。无联合保证时关闭路径 |
 | 同目录两工作区、旧成员名复用、根离线 | `workspace/workspace/src/index.ts:670–692`，`api/session-controller/src/commands.ts:148–168`，`child/child-agent.ts:105–121`，`session/session-environment/src/index.ts:166–175`，`child/manager.ts:531–543,618–640` | 根创建后才可能挂接工作区。用 `resolveBySession` 查活根，逐边验证创建目录和可信 run 绑定。子级继承 cwd 或环境不足以证明归属。根离线、子级冲突或无法绑定均拒绝，禁止把孤儿提升为根 |
 | 只给本机 owner 的视图被其他 owner 连接访问 | `typert/protocol/src/principal.ts:14–17`，`host/authentication-token/src/index.ts:117–121`，`client/remote-connection/src/remote-sessions.ts:136–140` | `principalOf` 的空值有两种来源，显式 owner 也能来自 API 或远程登录。另验可信本机连接绑定和登录代次，无法证明时关闭端点 |
-| 关板后页面隐藏，原生投影仍含任务正文 | `team/agent-team/src/projection.ts:175–198`、`task-view.ts:49–50`，`api/session-controller/src/index.ts:441–475`，Sidebar `src/client/tasks/team-projection.ts:72–82` | 原生控制流按 Session 过滤，关板未清除任务数组。板内容限全部原生读者可见。逐项测历史、follow、control、投影、缓存、重连和撤权后的迟到响应 |
+| 关板后页面隐藏，原生投影仍含任务正文 | `team/agent-team/src/projection.ts:175–198`、`team/agent-team/src/task-view.ts:49–50`，`api/session-controller/src/index.ts:441–475`，Sidebar `src/client/tasks/team-projection.ts:72–82` | 原生控制流按 Session 过滤，关板未清除任务数组。板内容限全部原生读者可见。逐项测历史、follow、control、投影、缓存、重连和撤权后的迟到响应 |
 
 ## P1 · 需求、架构与可证伪性
 
@@ -47,6 +48,16 @@ Status: draft (2026-12-25)
 - **停止与计费**。`api/session-controller/src/commands.ts:582–595` 取消时保留收件箱。`child/index.ts:408–420` 的 `drainDescendants` 封锁指定活根直至注销，收尾仍可能 inject。`child/manager.ts:892–901` 对执行激活预留槽位，不能代替请求预算。`session/session-title-llm/src/index.ts:238–258` 在流前记录标题请求，`llm/llm-retry/src/index.ts:243–248` 参与重试。关闭非必需辅助调用，其余按实际派发全树计费。
 - **恢复与片段**。`core/tools/src/batch.ts:57–63` 的 callId 来自模型块，`llm/llm/src/assembler.ts:113–117` 甚至可回退为 `call-<index>`。以宿主稳定请求身份和批内序号去重，未知不重发。同版本只读首段不能引用末段。目录地址、可转发片段定位符和宿主持有记录分离，授权须覆盖实际引用范围。
 - **基准**。按各组首次读取触发反例会混合发现速度和修正能力。主试验统一外生注入，行为触发另报。按题配对，重复与组别一起抽样。若 3% 的独立题总会退化，30 题全部漏检的概率为 `0.97^30 ≈ 40.1%`，每题重复三次仍可能全部漏检。正式样本按联合功效冻结。提升、成本和串行非劣均看置信界，缺测或退化区间不能支持启用。
+
+### 哪些 Lean 假设仍须用 T1–T5 验证
+
+仅静态对照并行分支 `feat/mesh-theory@c851716` 的 `formal/Mesh/`。下表标明已看到的声明和仍待建立的对应关系，未在此工作树构建或复核证明。
+
+| 模型声明 | 真实宿主必须另行验证的前提 |
+|---|---|
+| `Admission.lean` 的 `publication_frontier`、`early_witness`、`denied_iff_unchanged` | 定义哪些帧、日志、计数是模型中的可见轨迹。只要同一前缀还能接拒绝分支，就不能提前发布该前缀。须证明从认领到多步收尾的全部事件落在同一暂存边界，且实际声明提取器满足 guard 假设 |
+| `Information.lean` 的 `least_authority`、`noninterference`、`refute_unfiltered_count` | 将实际片段、成员和路由映射到授权对象，补测并发撤权、错误差异、原生投影计数和缓存。固定授权下的观察结论不涵盖这些时序 |
+| `Resources.lean` 的 `Step.start`、`root_safety`、`at_most_once`、`stop_barrier` | 模型把预留、键和效果合成一步。须给出 SQLite 与 DSH 受理之间的实际提交依据，检验重启、授权换代和未知用量。`stopped_can_stall` 与 `billed_not_rollback` 分别提醒停机不保证及时静止、已付消耗不能倒销 |
 
 ## P2 · 保持可撤回
 
