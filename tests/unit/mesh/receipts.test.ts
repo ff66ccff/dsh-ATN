@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import test from 'node:test'
 import { ReceiptJournal, type Operation, type ReceiptEvent, type ReceiptState } from '../../../src/mesh/receipts.ts'
 
@@ -66,6 +68,26 @@ test('a crash with a pending ticket has identical recovery before and after the 
   }
 })
 
+test('an exited writer cannot cause a second dispatch after handing off its pending checkpoint', async () => {
+  const moduleUrl = new URL('../../../src/mesh/receipts.ts', import.meta.url)
+  const writer = `
+    import { writeSync } from 'node:fs'
+    import { ReceiptJournal } from ${JSON.stringify(moduleUrl.href)}
+    const journal = new ReceiptJournal(() => true)
+    const result = await journal.begin(${JSON.stringify(op)}, ${JSON.stringify(payload)})
+    writeSync(1, await journal.snapshot())
+    if (result.dispatch) writeSync(2, result.receipt.key)
+    process.exit(23)
+  `
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e', writer], { encoding: 'utf8', timeout: 15000 })
+  assert.equal(child.status, 23, child.error?.message ?? child.stderr)
+  const journal = await ReceiptJournal.restore(child.stdout, allow)
+  const replay = await journal.begin(op, payload)
+  assert.equal(child.stderr, replay.receipt.key)
+  assert.equal(replay.dispatch, false)
+  assert.equal(replay.receipt.state, 'unknown')
+})
+
 test('a live inbox id survives recovery without proving durability or allowing contradictory evidence', async () => {
   const journal = new ReceiptJournal(allow)
   const { receipt } = await journal.begin(op, payload)
@@ -100,6 +122,17 @@ test('competing transitions use the observed state and bind key and fingerprint'
   assert.throws(() => journal.transition(accepted, { type: 'adopted' }))
   assert.throws(() => journal.transition(accepted, lost))
   assert.equal(await journal.snapshot(), after)
+})
+
+test('adding an observed id invalidates an earlier unknown ticket even though its state name is unchanged', async () => {
+  const journal = new ReceiptJournal(allow)
+  const { receipt } = await journal.begin(op, payload)
+  const unknown = journal.transition(receipt, lost)
+  const observed = journal.transition(unknown, { type: 'lost', effectId: durable.effectId })
+  const before = await journal.snapshot()
+  assert.throws(() => journal.transition(unknown, durable), /stale-receipt/)
+  assert.equal(await journal.snapshot(), before)
+  assert.equal(journal.transition(observed, durable).state, 'accepted')
 })
 
 test('a proven pre-effect failure retains the key and cannot become a success', async () => {
@@ -170,6 +203,24 @@ test('invalid identities and ambiguous encodings never allocate a dispatch or re
   assert.equal(await journal.snapshot(), before)
 })
 
+test('raw JSON cannot alias a regular field named rawJSON', async () => {
+  const journal = new ReceiptJournal(allow)
+  const raw = (JSON as JSON & { rawJSON(text: string): unknown }).rawJSON('123')
+  const regular = { rawJSON: '123' }
+  assert.notEqual(JSON.stringify(raw), JSON.stringify(regular))
+  await journal.begin(op, { value: regular })
+  await assert.rejects(journal.begin(op, { value: raw }), /invalid-payload/)
+})
+
+test('an array subclass with inherited serialization cannot share a fingerprint with a plain array', async () => {
+  class CustomArray extends Array<string> {
+    toJSON() { return ['different'] }
+  }
+  const journal = new ReceiptJournal(allow)
+  await journal.begin(op, ['first'])
+  await assert.rejects(journal.begin(op, new CustomArray('first')), /invalid-payload/)
+})
+
 test('workspace, run, root and actor filters intersect and access is rechecked before replay', async () => {
   let authorized = true
   const journal = new ReceiptJournal(current => current.actorId !== 'A' || authorized)
@@ -188,6 +239,35 @@ test('workspace, run, root and actor filters intersect and access is rechecked b
   await assert.rejects(journal.begin(op, payload))
   await assert.rejects(journal.begin({ ...op, batchIndex: 1 }, payload))
   assert.equal(await journal.snapshot(), before)
+})
+
+test('restored policy denies both collision probes and new requests without exposing stored state', async () => {
+  const journal = new ReceiptJournal(allow)
+  await journal.begin(op, payload)
+  const restarted = await ReceiptJournal.restore(await journal.snapshot(), () => false)
+  const before = await restarted.snapshot()
+  assert.deepEqual(restarted.query({ workspaceId: 'ws' }), [])
+  for (const operation of [op, { ...op, requestId: 'missing' }]) {
+    for (const value of [payload, { ...payload, to: 'other' }]) {
+      await assert.rejects(restarted.begin(operation, value), { message: 'unavailable' })
+    }
+  }
+  assert.equal(await restarted.snapshot(), before)
+})
+
+test('a valid checksum cannot make a duplicate claim or an impossible sequence recoverable', async () => {
+  const journal = new ReceiptJournal(allow)
+  const { receipt } = await journal.begin(op, payload)
+  const claim = [receipt.key, receipt.fingerprint]
+  const accept = [receipt.key, durable]
+  for (const entries of [
+    [claim, claim], [accept], [claim, [receipt.key, { type: 'adopted' }]],
+    [claim, accept, accept], [claim, accept, [receipt.key, failed]],
+  ]) {
+    const checksum = createHash('sha256').update(JSON.stringify(entries)).digest('hex')
+    const frame = JSON.stringify({ version: 1, entries, checksum })
+    await assert.rejects(ReceiptJournal.restore(frame, allow), /invalid-snapshot/)
+  }
 })
 
 test('every truncated snapshot fails closed, including a partial final operation and a valid JSON splice', async () => {
