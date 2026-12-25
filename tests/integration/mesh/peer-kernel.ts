@@ -28,7 +28,7 @@ export const adoption = 'I accept the correction. Loader accepted, peer mismatch
 export const R = 'lead', A = 'agent-1', B = 'agent-2', C = 'agent-1/agent-1'
 
 type Scenario = 'normal' | 'unread' | 'relay' | 'again' | 'history' | 'denied' | 'revoke' | 'race' | 'foreign' | 'workspace'
-type Options = { native?: boolean, cold?: boolean, scenario?: Scenario }
+type Options = { native?: boolean, cold?: boolean, scenario?: Scenario, bindGrant?: boolean }
 const call = (name: string, args: object): Reply => ({ call: { name, args } })
 const invite = (question: string) => call('mesh_invite', { question })
 const open = () => call('mesh_open', { ref })
@@ -43,7 +43,7 @@ const address = {
   required: ['id', 'version'], additionalProperties: false,
 }
 
-export async function play(t: TestContext, { native = false, cold = false, scenario = 'normal' }: Options = {}) {
+export async function play(t: TestContext, { native = false, cold = false, scenario = 'normal', bindGrant = false }: Options = {}) {
   const { ctx, cwd, logs } = await host(t, 2)
   await ctx.plugin(PointReads)
   await ctx.plugin(Spawn)
@@ -101,10 +101,11 @@ export async function play(t: TestContext, { native = false, cold = false, scena
     }
   })
 
+  const deliverySignal = (signal: AbortSignal) => bindGrant ? AbortSignal.any([signal, grant.signal]) : signal
   const mesh = new MeshRuntime<Agent>({
-    resolveName: (caller, name, signal) => ctx.subagents.resolveName(caller, name, signal),
+    resolveName: (caller, name, signal) => ctx.subagents.resolveName(caller, name, deliverySignal(signal)),
     sendMessage: (caller, targetId, content, signal) =>
-      ctx.subagents.sendMessage(caller, SessionId(targetId), content as never, { signal }),
+      ctx.subagents.sendMessage(caller, SessionId(targetId), content as never, { signal: deliverySignal(signal) }),
     startActivation: async ({ parent, label, prompt, maxDepth, signal }) => {
       const child = await ctx.subagents.startActivation({
         provider: 'spawn', parent, label, signal, maxDepth, prompt: prompt as never, delivery: 'parent',

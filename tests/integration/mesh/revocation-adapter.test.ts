@@ -17,6 +17,7 @@ test('adapter cancels a pending send when the recipient grant expires on resume'
   assert.deepEqual(trace.direct.filter(m => m.from === B), [])
   assert.equal(trace.requests.filter(r => r.name === A).length, 1)
   assert.ok(results[1].error)
+  assert.match(results[1].value, /operation was aborted/)
   assert.equal(results[1].meta, undefined)
 })
 
