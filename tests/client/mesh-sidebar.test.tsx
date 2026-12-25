@@ -10,6 +10,8 @@ import {
 let dom: JSDOM
 let mount: HTMLElement
 let root: Root
+const globals = ['window', 'document', 'IS_REACT_ACT_ENVIRONMENT'] as const
+const previous = globals.map(name => Object.getOwnPropertyDescriptor(globalThis, name))
 
 beforeEach(() => {
   dom = new JSDOM('<!doctype html><body><main style="width:320px"></main></body>')
@@ -21,6 +23,11 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount())
   dom.window.close()
+  globals.forEach((name, index) => {
+    const descriptor = previous[index]
+    if (descriptor) Object.defineProperty(globalThis, name, descriptor)
+    else Reflect.deleteProperty(globalThis, name)
+  })
 })
 
 const received: MeshRow = { kind: 'received', at: '09:23', actor: 'B', peer: 'A', persistence: 'unknown' }
@@ -51,6 +58,7 @@ function fixture(initial: MeshBinding = { epoch: 'login1/work1/grant1' }) {
   const Tab = tab.component
   return {
     tab, reads, listeners,
+    notify: () => act(async () => { for (const listener of listeners) listener() }),
     render: (sessionId = 's1', visible = true) => act(async () => {
       root.render(<Tab scope={{ sessionId }} visible={visible} />)
     }),
@@ -122,6 +130,7 @@ test('Mesh distinguishes no status, solo work, Team off, no visible records and 
   await refresh()
   await f.reply(1, { revision: 2, rows: [{ kind: 'unknown', at: '10:01', actor: 'A' }] })
   assert.match(mount.textContent!, /结果待确认/)
+  assert.match(mount.textContent!, /本页无可见材料/)
   assert.doesNotMatch(mount.textContent!, /独自工作|暂无可见记录|任务板未开启/)
 })
 
@@ -205,6 +214,56 @@ test('Mesh drops superseded responses and does not roll back to a lower revision
   assert.doesNotMatch(mount.innerHTML, /旧版本记录|已过期请求/)
 })
 
+test('Mesh remembers the highest revision after read failure without holding on to the page', async () => {
+  const f = fixture()
+  await f.render()
+  await f.reply(0, { revision: 4, stop: 'settled', rows: [opened] })
+  await refresh()
+  await act(async () => f.reads[1].reject(new Error('private')))
+  assert.doesNotMatch(mount.innerHTML, /清单|升级调查|private/)
+  await refresh()
+  const finish = watchInsertions()
+  await f.reply(2, { revision: 3, stop: 'open', sessionName: '过期状态' })
+  assert.doesNotMatch(finish() + mount.innerHTML, /过期状态|未请求停止/)
+  assert.match(mount.textContent!, /版本过旧/)
+  await refresh()
+  await f.reply(3, { revision: 5, stop: 'settled' })
+  assert.match(mount.textContent!, /协作已停止/)
+})
+
+test('Mesh rereads on a host notification even when the authorization binding is unchanged', async () => {
+  const f = fixture()
+  await f.render()
+  await f.reply(0, { stop: 'open' })
+  await f.notify()
+  assert.equal(f.reads.length, 2)
+  await f.reply(1, { revision: 2, stop: 'requested' })
+  assert.match(mount.textContent!, /正在停止协作/)
+  await f.render('s1', false)
+  await f.notify()
+  assert.equal(f.reads.length, 2)
+})
+
+test('Mesh refreshes a visible page at low frequency without overlapping, polling denials or polling while hidden', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const tick = () => act(async () => t.mock.timers.tick(30_000))
+  const f = fixture()
+  await f.render()
+  await f.reply(0)
+  await tick()
+  assert.equal(f.reads.length, 2)
+  await tick()
+  assert.equal(f.reads.length, 2)
+  await act(async () => f.reads[1].resolve('denied'))
+  await tick()
+  assert.equal(f.reads.length, 2)
+  await f.change({ epoch: 'new' })
+  await f.reply(2)
+  await f.render('s1', false)
+  await tick()
+  assert.equal(f.reads.length, 3)
+})
+
 test('Mesh clears on disconnect and hidden tabs, resumes with a fresh page and releases reads on close', async () => {
   const f = fixture()
   await f.render('s1', false)
@@ -283,7 +342,8 @@ test('Mesh uses a wrapping single column at 320px and a keyboard-accessible mate
   assert.ok(region.querySelector('details')!.textContent!.includes(alias))
   assert.equal(region.querySelector('img'), null)
   await refresh()
-  await f.reply(1, { rows: [{ ...opened, material: { alias, version: 'v3' } }], revision: 2 })
+  await f.reply(1, { rows: [received, { ...opened, material: { alias, version: 'v3' } }], revision: 2 })
+  assert.equal(region.querySelectorAll('li').length, 2)
   assert.equal(document.activeElement, summary)
   assert.equal(region.querySelector('details')!.open, true)
 })
