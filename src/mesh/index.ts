@@ -8,4 +8,5 @@ export type {
   MeshPolicy,
   MeshReadResult,
   MeshRef,
+  MeshResources,
 } from './runtime.ts'

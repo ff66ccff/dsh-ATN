@@ -22,10 +22,23 @@ export interface MeshNative<C> {
     readonly prompt: readonly unknown[]
     readonly maxDepth: number
     readonly signal: AbortSignal
-  }): Promise<{ readonly name: string }>
+  }): Promise<{ readonly name: string; readonly result?: Promise<unknown> }>
+}
+
+/** Trusted binding for one live root and run, shared by all its callers. */
+export interface MeshResources<C> {
+  readonly root: C
+  readonly runId: string
+  readonly maxActiveChildren: number
+  readonly maxStarts: number
+  readonly stopSignal: AbortSignal
+  rootOf(caller: C): C
+  capacityOf(caller: C): { readonly running: number; readonly limit: number }
+  drain(root: C): Promise<void>
 }
 
 export interface MeshPolicy<C> {
+  readonly resources?: MeshResources<C>
   actorOf(caller: C): MeshActor
   actorById(id: string): MeshActor | undefined
   isCurrent(actor: MeshActor): boolean
@@ -41,28 +54,92 @@ export interface MeshReadResult {
 
 /**
  * A small policy boundary that delegates collaboration transport to DSH.
- * It owns only the per-agent read facts needed to decide whether a reference
- * may leave the current agent.
+ * Use one instance per root run. Receipts are local to that live instance.
  */
 export class MeshRuntime<C> {
   private readonly opened = new Map<string, Set<string>>()
+  private readonly invites = new Map<string, { input: string; receipt: Promise<string> }>()
+  private occupied = 0
+  private resident = 0
+  private draining?: Promise<'drained' | 'unknown'>
 
   constructor(
     private readonly native: MeshNative<C>,
     private readonly policy: MeshPolicy<C>,
-  ) {}
+  ) {
+    const run = policy.resources
+    if (!run) return
+    if (!run.runId || run.rootOf(run.root) !== run.root ||
+        !Number.isSafeInteger(run.maxActiveChildren) || run.maxActiveChildren < 0 ||
+        !Number.isSafeInteger(run.maxStarts) || run.maxStarts < 0) throw new Error('unavailable')
+    const stop = () => { this.draining = this.drain(run) }
+    if (run.stopSignal.aborted) stop()
+    else run.stopSignal.addEventListener('abort', stop, { once: true })
+  }
 
-  async invite(caller: C, prompt: readonly unknown[], maxDepth: number, signal: AbortSignal): Promise<string> {
-    this.assertCurrent(this.policy.actorOf(caller))
+  /** Descendant cleanup only. The host may still wake the root. */
+  get drainResult() { return this.draining }
+
+  private async drain(run: MeshResources<C>): Promise<'drained' | 'unknown'> {
+    try {
+      await run.drain(run.root)
+      return 'drained'
+    } catch {
+      return 'unknown'
+    }
+  }
+
+  private admittedSignal(caller: C, signal: AbortSignal): AbortSignal {
     signal.throwIfAborted()
-    const result = await this.native.startActivation({
-      parent: caller, label: 'Peer', prompt, maxDepth, signal,
+    const run = this.policy.resources
+    if (!run) return signal
+    run.stopSignal.throwIfAborted()
+    if (run.rootOf(caller) !== run.root) throw new Error('unavailable')
+    return AbortSignal.any([signal, run.stopSignal])
+  }
+
+  async invite(
+    caller: C, prompt: readonly unknown[], maxDepth: number, signal: AbortSignal, operationKey?: string,
+  ): Promise<string> {
+    signal = this.admittedSignal(caller, signal)
+    const actor = this.policy.actorOf(caller)
+    this.assertCurrent(actor)
+    const request = { parent: caller, label: 'Peer', prompt, maxDepth, signal }
+    const run = this.policy.resources
+    if (!run) return (await this.native.startActivation(request)).name
+    if (!operationKey) throw new Error('unavailable')
+    // The host supplies the stable request identity and batch index, never the model call id.
+    const key = JSON.stringify([actor.workspaceId, run.runId, actor.id, operationKey])
+    const input = JSON.stringify([maxDepth, prompt])
+    const prior = this.invites.get(key)
+    if (prior) {
+      if (input !== prior.input) throw new Error('unavailable')
+      return prior.receipt
+    }
+
+    const { running, limit } = run.capacityOf(caller)
+    // DSH may count a starting child before it hands us its receipt. Refuse
+    // unaccounted host work rather than summing overlapping reservations.
+    if (running > this.resident || this.occupied >= Math.min(limit, run.maxActiveChildren) ||
+        this.invites.size >= run.maxStarts) throw new Error('limit reached')
+
+    this.occupied++
+    const receipt = Promise.resolve().then(async () => {
+      signal.throwIfAborted()
+      this.assertCurrent(actor)
+      const child = await this.native.startActivation(request)
+      if (!child.result) throw new Error('unavailable')
+      this.resident++
+      const release = () => { this.resident--; this.occupied-- }
+      void child.result.then(release, release)
+      return child.name
     })
-    return result.name
+    this.invites.set(key, { input, receipt })
+    return receipt
   }
 
   async open(caller: C, ref: MeshRef, signal: AbortSignal): Promise<MeshReadResult> {
-    signal.throwIfAborted()
+    signal = this.admittedSignal(caller, signal)
     const actor = this.policy.actorOf(caller)
     this.assertCurrent(actor)
     if (!this.policy.canRead(actor, ref)) throw new Error('unavailable')
@@ -86,7 +163,7 @@ export class MeshRuntime<C> {
     refs: readonly MeshRef[] | undefined,
     signal: AbortSignal,
   ): Promise<{ readonly messageId: string; readonly meta: { readonly kind: 'accepted'; readonly messageId: string } }> {
-    signal.throwIfAborted()
+    signal = this.admittedSignal(caller, signal)
     const sender = this.policy.actorOf(caller)
     this.assertCurrent(sender)
     const targetId = await this.native.resolveName(caller, target, signal)
