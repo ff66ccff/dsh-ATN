@@ -25,6 +25,7 @@ export function apply(ctx: Context): void {
     if (inner.get('meshObserver')) return
     const connection = inner.get('connection') as ConnectionHandle
     const lifecycle = inner.meshObserverLifecycle
+    if (typeof lifecycle?.subscribe !== 'function') return
     const observer: SnapshotObserver = {
       currentEpoch: lifecycle.currentEpoch?.bind(lifecycle),
       subscribe: listener => lifecycle.subscribe(listener),
@@ -57,6 +58,8 @@ export function apply(ctx: Context): void {
     }
     inner.inject(['meshObserver'], bound => {
       const observer = bound.meshObserver
+      if (typeof observer?.snapshot !== 'function' || typeof observer.subscribe !== 'function') return
+      if ('getSnapshot' in observer && typeof observer.getSnapshot !== 'function') return
       const source = 'getSnapshot' in observer ? observer : fromSnapshot(bound, observer)
       bound.effect(() => {
         panel = createMeshTab(source).component
