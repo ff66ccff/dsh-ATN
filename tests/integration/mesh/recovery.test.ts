@@ -51,3 +51,21 @@ test('T2 revocation after a successful tool result blocks history replay to the 
   assert.ok(k.results.some(r => r.name === A && r.value.includes(body)))
   assert.equal(k.requests.filter(r => r.name === A && r.input.includes(body)).length, 0)
 })
+
+for (const scenario of ['identity-root', 'identity-run', 'identity-generation', 'stale-generation', 'wrong-workspace'] as const) {
+  test(`T2 remediation — ${scenario} rejects an unbound actor before delivery`, async t => {
+    const k = await play(t, { scenario })
+    assert.equal(k.direct.filter(m => m.from === B).length, 0)
+    assert.match(k.results.find(r => r.name === B && r.error)?.value ?? '', /unavailable/)
+  })
+}
+
+test('T2 remediation — caller cancellation reaches native resolution before any new delivery', async t => {
+  const k = await play(t, { scenario: 'cancel' })
+  assert.equal(k.direct.filter(m => m.from === B).length, 0)
+})
+
+test('T2 remediation — parent settlement cannot carry revoked material into the inbox', async t => {
+  const k = await play(t, { scenario: 'settlement-body' })
+  assert.equal(k.inbox.some(m => m.kind === 'subagent-settled' && m.content.includes(body)), false)
+})

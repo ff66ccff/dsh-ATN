@@ -5,7 +5,7 @@ import { createUserMessage, isAgentLoopRequest } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import SessionQuery from '@deepseek-ai/dsh-session-query'
 import * as Spawn from '@deepseek-ai/dsh-subagent-spawn-in-process'
-import { MeshRuntime } from '../../../src/mesh/runtime.ts'
+import { MeshRuntime, type MeshActor, type MeshPolicy, type MeshRef } from '../../../src/mesh/runtime.ts'
 import { host, Script, type Reply } from './kernel.ts'
 
 // The native query engine implements point reads and restoration. No search index is configured.
@@ -21,6 +21,8 @@ function barrier() {
 }
 
 export const ref = { id: 'peer', version: '1' }
+export const shortRef = { id: 'peer', version: '1', range: { start: 0, end: 8 } }
+export const otherRange = { id: 'peer', version: '1', range: { start: 8, end: 16 } }
 export const body = 'T2-ORIGINAL: release 7 fails the peer range'
 export const pointer = 'Check the peer range.'
 export const finding = 'Loader accepts the release. Mount untested.'
@@ -28,6 +30,8 @@ export const adoption = 'I accept the correction. Loader accepted, peer mismatch
 export const R = 'lead', A = 'agent-1', B = 'agent-2', C = 'agent-1/agent-1'
 
 type Scenario = 'normal' | 'unread' | 'relay' | 'again' | 'history' | 'denied' | 'revoke' | 'race' | 'foreign' | 'workspace'
+  | 'body' | 'invite-body' | 'range' | 'identity-root' | 'identity-run' | 'identity-generation'
+  | 'wrong-workspace' | 'stale-generation' | 'cancel' | 'idempotency' | 'settlement-body'
 type Options = { native?: boolean, cold?: boolean, scenario?: Scenario }
 const call = (name: string, args: object): Reply => ({ call: { name, args } })
 const invite = (question: string) => call('mesh_invite', { question })
@@ -38,8 +42,17 @@ const output = {
   schema: { type: 'string' as const },
   render: (_: unknown, value: unknown) => [{ type: 'text' as const, text: String(value) }],
 }
+function rootIdFor(id: Agent, names: ReadonlyMap<string, string>): string {
+  return names.get(id.id) === R ? id.id : 'root'
+}
+function rootIdForId(id: string, names: ReadonlyMap<string, string>): string {
+  return names.get(id) === R ? id : 'root'
+}
 const address = {
-  type: 'object', properties: { id: string, version: string },
+  type: 'object', properties: { id: string, version: string, range: {
+    type: 'object', properties: { start: { type: 'integer' }, end: { type: 'integer' } },
+    required: ['start', 'end'], additionalProperties: false,
+  } },
   required: ['id', 'version'], additionalProperties: false,
 }
 
@@ -55,10 +68,13 @@ export async function play(t: TestContext, { native = false, cold = false, scena
   ctx.on('agent/error', ({ error }) => { errors.push(String(error)) })
   const ready = barrier()
   const sent = barrier()
+  const resolveEntered = barrier()
   const grant = new AbortController()
   const audience = new Set<string>()
   const names = new Map<string, string>()
   const workspaceIds = new Map<string, string>()
+  const generations = new Map<string, string>()
+  const runs = new Map<string, string>()
   const starts: { id: string, run: string, name: string, parent: string, depth: number }[] = []
   const ends: string[] = []
   const inbox: { from: string, to: string, kind: string, id: string, content: string, at: number }[] = []
@@ -72,7 +88,9 @@ export async function play(t: TestContext, { native = false, cold = false, scena
     const name = ctx.subagents.namesOf(agent).self
     names.set(info.id, name)
     workspaceIds.set(info.id, 'w1')
-    if (scenario !== 'denied' || name !== A) audience.add(info.id)
+    generations.set(info.id, `generation-${starts.length + 1}`)
+    runs.set(info.id, info.runId)
+    if ((scenario !== 'denied' && scenario !== 'body') || name !== A) audience.add(info.id)
     if (scenario === 'race' && name === A && starts.some(s => s.name === A)) grant.abort()
     starts.push({ id: info.id, run: info.runId, name, parent: names.get(info.parentSessionId)!,
       depth: agent.session.header.delegationDepth! })
@@ -101,8 +119,48 @@ export async function play(t: TestContext, { native = false, cold = false, scena
     }
   })
 
+  const makeActor = (id: string) => {
+    const actor = {
+      id,
+      rootId: rootIdForId(id, names),
+      runId: runs.get(id) ?? 'root-run',
+      generation: generations.get(id) ?? 'generation-root',
+      workspaceId: workspaceIds.get(id) ?? 'w1',
+      grantEpoch: grant.signal.aborted ? 'revoked' : 'open',
+    } as Record<string, unknown>
+    const name = names.get(id)
+    if (scenario === 'identity-root' && name === B) delete actor.rootId
+    if (scenario === 'identity-run' && name === B) delete actor.runId
+    if (scenario === 'identity-generation' && name === B) delete actor.generation
+    if (scenario === 'stale-generation' && name === B) actor.generation = 'old-generation'
+    if (scenario === 'wrong-workspace' && name === B) actor.workspaceId = 'w2'
+    return actor as never
+  }
+
+  const policy = {
+    actorOf: (caller: Agent) => makeActor(caller.id),
+    actorById: (id: string) => workspaceIds.has(id) ? makeActor(id) : undefined,
+    isCurrent: (actor: MeshActor) => !grant.signal.aborted && actor.grantEpoch === 'open',
+    canRead: (actor: MeshActor, source: MeshRef) => actor.workspaceId === 'w1' && audience.has(actor.id),
+    canShare: (sender: MeshActor, recipient: MeshActor) =>
+      sender.workspaceId === 'w1' && recipient.workspaceId === 'w1' && audience.has(recipient.id),
+    canShareText: (_sender: MeshActor, recipient: MeshActor, text: string) => text !== body && audience.has(recipient.id),
+    canInvite: (_sender: MeshActor, prompt: readonly unknown[]) => !JSON.stringify(prompt).includes(body),
+    read: (source: MeshRef) => source.id === ref.id && source.version === ref.version
+      ? (source as MeshRef & { range?: { start: number, end: number } }).range === undefined
+        ? body
+        : body.slice((source as MeshRef & { range: { start: number, end: number } }).range.start,
+          (source as MeshRef & { range: { start: number, end: number } }).range.end)
+      : undefined,
+  } as unknown as MeshPolicy<Agent>
   const mesh = new MeshRuntime<Agent>({
-    resolveName: (caller, name, signal) => ctx.subagents.resolveName(caller, name, signal),
+    resolveName: async (caller, name, signal) => {
+      if (scenario === 'cancel' && names.get(caller.id) === B) {
+        resolveEntered.resolve()
+        caller.cancel({ kind: 'hook', reason: 'T2 cancellation propagation' })
+      }
+      return ctx.subagents.resolveName(caller, name, signal)
+    },
     sendMessage: (caller, targetId, content, signal) =>
       ctx.subagents.sendMessage(caller, SessionId(targetId), content as never, { signal }),
     startActivation: async ({ parent, label, prompt, maxDepth, signal }) => {
@@ -112,23 +170,7 @@ export async function play(t: TestContext, { native = false, cold = false, scena
       child.result.catch(error => errors.push(String(error)))
       return { name: child.name }
     },
-  }, {
-    actorOf: caller => ({
-      id: caller.id,
-      workspaceId: workspaceIds.get(caller.id) ?? 'w1',
-      grantEpoch: grant.signal.aborted ? 'revoked' : 'open',
-    }),
-    actorById: id => workspaceIds.has(id) ? {
-      id,
-      workspaceId: workspaceIds.get(id)!,
-      grantEpoch: grant.signal.aborted ? 'revoked' : 'open',
-    } : undefined,
-    isCurrent: actor => !grant.signal.aborted && actor.grantEpoch === 'open',
-    canRead: (actor, source) => actor.workspaceId === 'w1' && audience.has(actor.id),
-    canShare: (sender, recipient) =>
-      sender.workspaceId === 'w1' && recipient.workspaceId === 'w1' && audience.has(recipient.id),
-    read: source => source.id === ref.id && source.version === ref.version ? body : undefined,
-  })
+  }, policy)
 
   // Thin control bindings. Every invite and delivery passes through the public DSH services.
   ctx.tools.register({
@@ -161,15 +203,15 @@ export async function play(t: TestContext, { native = false, cold = false, scena
       }),
     },
     async execute(args, { agent, signal }) {
-      assert.deepEqual(args, { ref })
+      assert.equal((args as { ref: typeof ref }).ref.id, ref.id)
       if (native) return body
-      return (await mesh.open(agent!, ref, signal)).text
+      return (await mesh.open(agent!, (args as { ref: typeof ref }).ref as never, signal)).text
     },
   })
   ctx.tools.register({
     name: 'mesh_send', description: 'Send to one peer.',
     parameters: {
-      type: 'object', properties: { to: string, text: string, refs: { type: 'array', items: address } },
+      type: 'object', properties: { to: string, text: string, key: string, refs: { type: 'array', items: address } },
       required: ['to', 'text'], additionalProperties: false,
     },
     output: {
@@ -181,7 +223,7 @@ export async function play(t: TestContext, { native = false, cold = false, scena
       }),
     },
     async execute(args, { agent, signal }) {
-      const { to, ...payload } = args as { to: string, text: string, refs?: typeof ref[] }
+      const { to, key, ...payload } = args as { to: string, text: string, key?: string, refs?: typeof ref[] }
       if (native) {
         try {
           const id = await ctx.subagents.resolveName(agent!, to, signal)
@@ -193,7 +235,10 @@ export async function play(t: TestContext, { native = false, cold = false, scena
         }
       }
       try {
-        return (await mesh.send(agent!, to, payload.text, payload.refs, signal)).messageId
+        return (await (mesh.send as unknown as (
+          caller: Agent, target: string, text: string, refs: readonly typeof ref[] | undefined,
+          signal: AbortSignal, idempotencyKey?: string,
+        ) => Promise<{ messageId: string }>)(agent!, to, payload.text, payload.refs, signal, key)).messageId
       } finally {
         if (payload.text === pointer) sent.resolve()
       }
@@ -227,10 +272,12 @@ export async function play(t: TestContext, { native = false, cold = false, scena
     assert.ok(step < 12, 'unexpected loop')
     if (name === 'other') return step ? done : open()
     if (name === R) {
+      if (scenario === 'invite-body') return step === 0 ? invite(body) : done
       if (step === 0) return invite('Inspect the loader.')
       if (step === 1) return invite('Inspect dependencies.')
     }
     if (name === A) {
+      if (scenario === 'invite-body') return done
       if (step === 0 && !cold) {
         ready.resolve()
         await sent.promise
@@ -250,12 +297,35 @@ export async function play(t: TestContext, { native = false, cold = false, scena
         await ready.promise
         if (scenario !== 'unread') return { ...open(), text: ['T2-B-PRIVATE'] }
       }
+      if (scenario === 'body' && step === 1) {
+        sent.resolve()
+        return call('mesh_send', { to: A, text: body })
+      }
+      if (scenario === 'range' && step === 1) {
+        return call('mesh_open', { ref: shortRef })
+      }
+      if (scenario === 'range' && step === 2) {
+        sent.resolve()
+        return call('mesh_send', { to: A, text: 'range mismatch', refs: [otherRange] })
+      }
+      if (scenario === 'idempotency' && step === 1) {
+        return call('mesh_send', { to: A, text: pointer, key: 'same-key', refs: [ref] })
+      }
+      if (scenario === 'idempotency' && step === 2) {
+        return call('mesh_send', { to: A, text: pointer, key: 'same-key', refs: [ref] })
+      }
+      if (scenario === 'idempotency' && step === 3) {
+        return call('mesh_send', { to: A, text: 'different content', key: 'same-key', refs: [ref] })
+      }
       if (step === (scenario === 'unread' ? 0 : 1)) {
         return call('mesh_send', { to: foreign?.id ?? A, text: pointer, refs: [ref] })
       }
       if (input.includes(finding) && !input.includes(adoption)) return call('mesh_send', { to: R, text: adoption })
     }
-    if (name === C && step === 0) return call('mesh_send', { to: B, text: finding })
+    if (name === C && step === 0) {
+      if (scenario === 'settlement-body') return open()
+      return call('mesh_send', { to: B, text: finding })
+    }
     return done
   }
 
@@ -278,7 +348,7 @@ export async function play(t: TestContext, { native = false, cold = false, scena
   const emitted = model.emitted.flat().filter(chunk => chunk.type === 'tool-call-delta')
   for (const request of model.requests) {
     assert.deepEqual(request.tools?.map(t => t.name), ['mesh_invite', 'mesh_open', 'mesh_send'])
-    assert.equal(Buffer.byteLength(JSON.stringify(request.tools)), 861)
+    assert.equal(Buffer.byteLength(JSON.stringify(request.tools)), 1183)
   }
   return { starts, inbox, direct, results, requests, events, emitted, revoked: source.signal.aborted }
 }
