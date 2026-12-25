@@ -259,5 +259,5 @@ export async function boot(t: TestContext) {
       requests: model.requests.length, events: events.length, frames: frames.length, logs: logs.length,
     }
   }
-  return { model, events, frames, logs, errors, stream, dispatches, enqueue, run, snapshot }
+  return { model, events, frames, logs, errors, stream, dispatches, enqueue, run, snapshot, ctx }
 }
