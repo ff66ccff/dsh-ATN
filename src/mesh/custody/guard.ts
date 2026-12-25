@@ -1,7 +1,7 @@
 import { isDeepStrictEqual, types } from 'node:util'
 
-type Channel = 'provider' | 'history' | 'stream' | 'error' | 'diagnostic'
-type Verdict = 'accepted' | 'evidence-not-owned'
+export type CustodyChannel = 'provider' | 'history' | 'stream' | 'error' | 'diagnostic'
+export type CustodyVerdict = 'accepted' | 'evidence-not-owned'
 type Sink<T> = (value: T) => void | Promise<void>
 
 export interface Claim {
@@ -14,8 +14,8 @@ export interface Claim {
 export interface CustodyPolicy {
   readonly maxBytes: number
   /** Recheck the live route, grant epoch and audience for all previously read material. */
-  current(channel: Channel): boolean
-  owns(claim: Claim, channel: Channel): boolean
+  current(channel: CustodyChannel): boolean
+  owns(claim: Claim, channel: CustodyChannel): boolean
 }
 
 const denied = 'evidence-not-owned'
@@ -97,7 +97,31 @@ function parseStructuredText(text: string, allowErrorPrefix: boolean): unknown |
   try { return JSON.parse(candidate) } catch { return undefined }
 }
 
-function inspectClaims(value: unknown, channel: Channel, policy: CustodyPolicy, visibleText: readonly string[] = []) {
+// Only these DSH declaration slots describe parameters. A similarly shaped
+// object in a message or decoded tool argument is still data.
+function toolPropertyMaps(request: unknown) {
+  const maps = new Set<unknown>()
+  function add(tools: unknown) {
+    if (!Array.isArray(tools)) return
+    for (const tool of tools) {
+      if (record(tool) && record(tool.parameters)) maps.add(tool.parameters.properties)
+    }
+  }
+  if (record(request)) {
+    add(request.tools)
+    const history = request.toolHistory
+    if (record(history)) {
+      add(history.tools)
+      if (Array.isArray(history.updates)) {
+        for (const update of history.updates) if (record(update)) add(update.additions)
+      }
+    }
+  }
+  return maps
+}
+
+function inspectClaims(value: unknown, channel: CustodyChannel, policy: CustodyPolicy, visibleText: readonly string[] = []) {
+  const declarations = channel === 'provider' ? toolPropertyMaps(value) : undefined
   const fields: string[] = []
   const text: string[] = []
   function owns(claim: Claim) {
@@ -133,7 +157,7 @@ function inspectClaims(value: unknown, channel: Channel, policy: CustodyPolicy, 
     } else if (record(item)) {
       for (const [name, child] of Object.entries(item)) {
         scan(name)
-        if (name === 'refs') {
+        if (name === 'refs' && !(declarations?.has(item) && record(child) && child.type === 'array')) {
           check(Array.isArray(child))
           for (const ref of child) owns(reference(ref))
         }
@@ -173,7 +197,7 @@ function snapshotThrownError(error: Error, seen = new Set<object>(), depth = 0):
   return result
 }
 
-function thrownErrorContainsUnownedClaims(error: unknown, channel: Channel, policy: CustodyPolicy) {
+function thrownErrorContainsUnownedClaims(error: unknown, channel: CustodyChannel, policy: CustodyPolicy) {
   try {
     const value = error instanceof Error ? snapshotThrownError(error) : snapshot(error, { remaining: policy.maxBytes })
     inspectClaims(value, channel, policy)
@@ -246,17 +270,17 @@ function finalBlocks(chunks: readonly unknown[]) {
 
 /** Bind the policy to the actual recipient and live grant, outside the payload. */
 export function createCustodyGuard(policy: CustodyPolicy) {
-  function current(channel: Channel) {
+  function current(channel: CustodyChannel) {
     try { return policy.current(channel) === true } catch { return false }
   }
 
-  function begin(channel: Channel, signal?: AbortSignal) {
+  function begin(channel: CustodyChannel, signal?: AbortSignal) {
     check(!signal?.aborted && current(channel))
     check(Number.isSafeInteger(policy.maxBytes) && policy.maxBytes > 0)
     return { remaining: policy.maxBytes }
   }
 
-  async function publish<T>(channel: Channel, value: T, sink: Sink<T>, signal?: AbortSignal): Promise<Verdict> {
+  async function publish<T>(channel: CustodyChannel, value: T, sink: Sink<T>, signal?: AbortSignal): Promise<CustodyVerdict> {
     inspectClaims(value, channel, policy)
     check(!signal?.aborted && current(channel))
     await sink(value)
@@ -265,7 +289,7 @@ export function createCustodyGuard(policy: CustodyPolicy) {
 
   return {
     /** Submit the entire wire value. A provider sink must invoke next() only inside this callback. */
-    async send<T>(channel: Exclude<Channel, 'stream'>, value: T, sink: Sink<T>, signal?: AbortSignal): Promise<Verdict> {
+    async send<T>(channel: Exclude<CustodyChannel, 'stream'>, value: T, sink: Sink<T>, signal?: AbortSignal): Promise<CustodyVerdict> {
       try {
         const data = snapshot(value, begin(channel, signal))
         return await publish(channel, data, sink, signal)
@@ -274,7 +298,7 @@ export function createCustodyGuard(policy: CustodyPolicy) {
         throw error
       }
     },
-    async stream<T>(source: AsyncIterable<T>, sink: Sink<readonly T[]>, signal?: AbortSignal): Promise<Verdict> {
+    async stream<T>(source: AsyncIterable<T>, sink: Sink<readonly T[]>, signal?: AbortSignal): Promise<CustodyVerdict> {
       try {
         const budget = begin('stream', signal)
         const chunks: T[] = []
