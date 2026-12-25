@@ -2,32 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { inspect, isDeepStrictEqual } from 'node:util'
-
-// Red baseline only. Replace this function with the context-meter.ts import at green.
-// Count every captured row, trust every read and assume any send to d delivers.
-function meterContext(input: unknown) {
-  const { run, events, route } = input as Trace
-  function sum(rows: Row[]) {
-    const of = (kind: string) => rows.filter(e => e.kind === kind)
-    const bytes = (kind?: string) => (kind ? of(kind) : rows).reduce((n, e) => n + (e.text ?? e.meta ?? '').length, 0)
-    return {
-      contextBytes: bytes(), schemaBytes: bytes('schema'), promptBytes: bytes('prompt'),
-      messageBytes: bytes('message'), pointerBytes: bytes('pointer'), readBytes: bytes('read'),
-      reads: of('read').length, repeatReads: 0, repeatReadBytes: 0, copies: 0, copyBytes: 0,
-      hops: of('send').length, toolCalls: of('call').length, waits: of('wait').length,
-      waitMs: of('wait').reduce((n, e) => n + (e.ms ?? 0), 0),
-      firstBytes: of('firstByte').length, firstByteMs: of('firstByte')[0]?.ms ?? null,
-    }
-  }
-  const group = (key: 'actor' | 'op') => Object.fromEntries(
-    [...new Set(events.map(e => e[key]))].map(id => [id, sum(events.filter(e => e[key] === id))]))
-  const hit = events.filter(e => e.kind === 'send').findIndex(e => e.to === String(route?.d))
-  return {
-    run, total: sum(events), byActor: group('actor'), byOp: group('op'), byActorOp: {},
-    readSeqs: events.filter(e => e.kind === 'read').map(e => e.seq),
-    firstArrival: hit < 0 ? null : hit + 1,
-  }
-}
+import { meterContext } from '../../../src/mesh/context-meter.ts'
 
 type Row = {
   seq: number, actor: string, op: string, kind: string, text?: string, ref?: string,

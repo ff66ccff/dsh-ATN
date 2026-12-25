@@ -40,7 +40,20 @@ export type { SubstrateReadPolicy, SubstrateReadPolicyOptions } from './substrat
 export { ATN_FLEET_READER, fleetNetworkResourceId } from './observer-access.ts'
 export type { AtnFleetSnapshot } from './observer-schema.ts'
 export { MESH_EVIDENCE_NOT_OWNED, MeshRuntime } from './mesh/index.ts'
-export type { MeshActor, MeshNative, MeshPolicy, MeshReadResult, MeshRef } from './mesh/index.ts'
+export { measureTrace, meterContext } from './mesh/index.ts'
+export type {
+  ContextMeterReport,
+  ContextMetrics,
+  MeshActor,
+  MeshNative,
+  MeshPolicy,
+  MeshReadResult,
+  MeshRef,
+  Trace,
+  TraceEvent,
+  TraceKind,
+  TraceRoute,
+} from './mesh/index.ts'
 
 /**
  * Cordis service plugin for the ATN runtime.
