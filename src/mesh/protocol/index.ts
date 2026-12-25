@@ -1,7 +1,7 @@
 import { createHash, verify, type KeyObject } from 'node:crypto'
 import { z } from 'zod'
 import { commandSchema, fragmentSchema, pointerSchema, type Command } from './commands.ts'
-import { canonicalJson, parseJson, reject } from './json.ts'
+import { canonicalJson, dataCopy, parseJson, reject } from './json.ts'
 
 export { modelTools, type Command } from './commands.ts'
 export { canonicalJson, protocolCodes, ProtocolError, type ProtocolCode } from './json.ts'
@@ -9,15 +9,14 @@ export { canonicalJson, protocolCodes, ProtocolError, type ProtocolCode } from '
 export const protocolVersion = 1
 
 export function negotiateVersion(offered: unknown): typeof protocolVersion {
-  const versions = z.array(z.int().positive()).safeParse(offered)
+  const versions = z.array(z.int().positive()).safeParse(dataCopy(offered))
   if (!versions.success || new Set(versions.data).size !== versions.data.length) reject()
   if (!versions.data.includes(protocolVersion)) reject('unsupported-version')
   return protocolVersion
 }
 
 export function parseCommand(input: unknown): Command {
-  const value = typeof input === 'string' ? parseJson(input) : input
-  canonicalJson(value)
+  const value = typeof input === 'string' ? parseJson(input) : dataCopy(input)
   const parsed = commandSchema.safeParse(value)
   if (!parsed.success) reject()
   return parsed.data
@@ -62,28 +61,32 @@ export function requestSigningBytes(request: RequestV1): Buffer {
   return Buffer.from('mesh/request/v1\n' + canonicalJson(request))
 }
 
-function authenticated(raw: string, host: HostContext): RequestV1 {
+function admit(raw: string, host: HostContext) {
   const input = parseJson(raw)
   if (!input || typeof input !== 'object' || Array.isArray(input)) reject()
-  const { signature, ...body } = input as Record<string, unknown>
+  const body = input as Record<string, unknown>
+  const signature = body.signature
+  delete body.signature
   if (body.version !== protocolVersion) negotiateVersion([body.version])
   if (!Object.hasOwn(body, 'grant')) reject('grant-denied')
   if (typeof signature !== 'string' || !/^[\w-]{86}$/.test(signature)) reject('invalid-signature')
   const result = requestSchema.safeParse(body)
   if (!result.success) reject()
-  const request = result.data
+  // Sign and authorize exactly the validated wire fields, before schema projection.
+  const request = body as RequestV1
   const bytes = requestSigningBytes(request)
   const proof = Buffer.from(signature, 'base64url')
   let valid = false
   try {
-    valid = host.publicKey.type === 'public' && host.publicKey.asymmetricKeyType === 'ed25519'
-      && proof.toString('base64url') === signature && verify(null, bytes, host.publicKey, proof)
+    const { publicKey } = host
+    valid = publicKey.type === 'public' && publicKey.asymmetricKeyType === 'ed25519'
+      && proof.toString('base64url') === signature && verify(null, bytes, publicKey, proof)
   } catch {
     reject('invalid-signature')
   }
   if (!valid) reject('invalid-signature')
   if (canonicalJson(request.actor) !== canonicalJson(host.actor)) reject('actor-mismatch')
-  return request
+  return { request: result.data, range: authorize(request) }
 }
 
 function sameVersion(a: Pointer, b: Pointer): boolean {
@@ -126,8 +129,7 @@ function digest(fields: unknown[]): string {
 
 /** Pure admission check. No reservation, delivery, or writes to the host's history. */
 export function verifyRequest(raw: string, host: HostContext) {
-  const request = authenticated(raw, host)
-  const range = authorize(request)
+  const { request, range } = admit(raw, host)
   const { workspaceId, rootId, runId, sessionId } = request.actor
   const key = digest([workspaceId, rootId, runId, sessionId, request.requestId, request.index])
   const fingerprint = digest([request.version, request.command])
@@ -172,6 +174,12 @@ export type Evidence = z.infer<typeof evidenceSchema>
 
 /** Validates a host's observation sequence. These events never mint grants. */
 export function advanceEvidence(previous: unknown, next: unknown): Evidence {
+  try {
+    if (previous !== undefined) previous = dataCopy(previous)
+    next = dataCopy(next)
+  } catch {
+    reject('invalid-transition')
+  }
   const from = evidenceSchema.optional().safeParse(previous)
   const to = evidenceSchema.safeParse(next)
   if (!from.success || !to.success) reject('invalid-transition')

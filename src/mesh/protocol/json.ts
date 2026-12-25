@@ -1,3 +1,8 @@
+import { types } from 'node:util'
+
+// Available on the supported Node runtime, absent from TypeScript's ES2023 lib.
+const { isRawJSON } = JSON as JSON & { isRawJSON(value: unknown): boolean }
+
 export const protocolCodes = [
   'invalid-input', 'duplicate-key', 'unsupported-version', 'invalid-signature',
   'actor-mismatch', 'grant-denied', 'evidence-not-owned', 'invalid-range',
@@ -23,7 +28,7 @@ export function canonicalJson(value: unknown): string {
     if (item === null || typeof item === 'boolean') return JSON.stringify(item)
     if (typeof item === 'string' && !/[\uD800-\uDFFF]/u.test(item)) return JSON.stringify(item)
     if (typeof item === 'number' && Number.isSafeInteger(item) && !Object.is(item, -0)) return String(item)
-    if (typeof item !== 'object' || item === null) reject()
+    if (typeof item !== 'object' || item === null || types.isProxy(item) || isRawJSON(item)) reject()
 
     const array = Array.isArray(item)
     const proto = Object.getPrototypeOf(item)
@@ -34,7 +39,7 @@ export function canonicalJson(value: unknown): string {
     if (!array) keys.sort()
     const fields = keys.map((key, i) => {
       const property = Object.getOwnPropertyDescriptor(item, key)
-      if (!property || !('value' in property) || (array && key !== String(i))) reject()
+      if (!property || !Object.hasOwn(property, 'value') || (array && key !== String(i))) reject()
       const content = encode(property.value, depth + 1)
       return array ? content : encode(key, depth + 1) + ':' + content
     })
@@ -43,11 +48,24 @@ export function canonicalJson(value: unknown): string {
   return encode(value, 0)
 }
 
+// Schema validators can read inherited properties, even on JSON.parse results.
+// Keep records prototype-free until both validation and authorization finish.
+function decode(raw: string): unknown {
+  return JSON.parse(raw, (_, item: unknown) => {
+    if (item && typeof item === 'object' && !Array.isArray(item)) Object.setPrototypeOf(item, null)
+    return item
+  })
+}
+
+export function dataCopy(value: unknown): unknown {
+  return decode(canonicalJson(value))
+}
+
 export function parseJson(raw: string): unknown {
   if (typeof raw !== 'string') reject()
   let parsed: unknown
   try {
-    parsed = JSON.parse(raw)
+    parsed = decode(raw)
   } catch {
     reject()
   }
@@ -63,7 +81,7 @@ export function parseJson(raw: string): unknown {
       const names = objects.at(-1)!
       if (names.has(name)) reject('duplicate-key')
       names.add(name)
-    } else if (!token.startsWith('"') && !/^-?\d+$/.test(token)) reject()
+    } else if (!token.startsWith('"') && (!/^-?\d+$/.test(token) || token === '-0')) reject()
   }
   return parsed
 }
