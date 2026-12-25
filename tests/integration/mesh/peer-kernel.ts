@@ -5,6 +5,7 @@ import { createUserMessage, isAgentLoopRequest } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import SessionQuery from '@deepseek-ai/dsh-session-query'
 import * as Spawn from '@deepseek-ai/dsh-subagent-spawn-in-process'
+import { ResourceLedger } from '../../../src/mesh/ledger/index.ts'
 import { MeshRuntime } from '../../../src/mesh/runtime.ts'
 import { host, Script, type Reply } from './kernel.ts'
 
@@ -101,6 +102,24 @@ export async function play(t: TestContext, { native = false, cold = false, scena
     }
   })
 
+  const create = async (id: string) => (await ctx.agents.create({
+    sessionId: SessionId(id), meta: { cwd }, agentOptions: { provider: 'fixture', model: 'script' },
+  })).agent
+  const root = await create('root')
+  names.set(root.id, R)
+  workspaceIds.set(root.id, 'w1')
+  audience.add(root.id)
+  const ledger = new ResourceLedger({
+    limits: { tokens: 0, requests: 24, derivations: 3, childSlots: 3, externalCost: 0 },
+  })
+  const resources = {
+    root, runId: 't2', ledger, maxActiveChildren: 3, maxStarts: 3, stopSignal: new AbortController().signal,
+    rootOf: (agent: Agent) => ctx.subagents.rootOf(agent),
+    capacityOf: (agent: Agent) => ctx.subagents.capacityOf(agent),
+    drain: (owner: Agent) => ctx.subagents.drainDescendants([owner]),
+  }
+  // Script emits at most one tool per response. The fixture assigns its own live request id.
+  const operation = new Map<string, string>()
   const mesh = new MeshRuntime<Agent>({
     resolveName: (caller, name, signal) => ctx.subagents.resolveName(caller, name, signal),
     sendMessage: (caller, targetId, content, signal) =>
@@ -110,9 +129,10 @@ export async function play(t: TestContext, { native = false, cold = false, scena
         provider: 'spawn', parent, label, signal, maxDepth, prompt: prompt as never, delivery: 'parent',
       })
       child.result.catch(error => errors.push(String(error)))
-      return { name: child.name }
+      return child
     },
   }, {
+    resources,
     actorOf: caller => ({
       id: caller.id,
       workspaceId: workspaceIds.get(caller.id) ?? 'w1',
@@ -145,7 +165,8 @@ export async function play(t: TestContext, { native = false, cold = false, scena
         child.result.catch(error => errors.push(String(error)))
         return child.name
       }
-      return mesh.invite(agent!, [{ type: 'text', text: question }], ctx.subagents.resolveMaxDepth() ?? 1, signal)
+      return mesh.invite(agent!, [{ type: 'text', text: question }], ctx.subagents.resolveMaxDepth() ?? 1,
+        signal, operation.get(agent!.id)!)
     },
   })
   ctx.tools.register({
@@ -163,7 +184,7 @@ export async function play(t: TestContext, { native = false, cold = false, scena
     async execute(args, { agent, signal }) {
       assert.deepEqual(args, { ref })
       if (native) return body
-      return (await mesh.open(agent!, ref, signal)).text
+      return (await mesh.open(agent!, ref, signal, operation.get(agent!.id)!)).text
     },
   })
   ctx.tools.register({
@@ -193,20 +214,13 @@ export async function play(t: TestContext, { native = false, cold = false, scena
         }
       }
       try {
-        return (await mesh.send(agent!, to, payload.text, payload.refs, signal)).messageId
+        return (await mesh.send(agent!, to, payload.text, payload.refs, signal, operation.get(agent!.id)!)).messageId
       } finally {
         if (payload.text === pointer) sent.resolve()
       }
     },
   })
 
-  const create = async (id: string) => (await ctx.agents.create({
-    sessionId: SessionId(id), meta: { cwd }, agentOptions: { provider: 'fixture', model: 'script' },
-  })).agent
-  const root = await create('root')
-  names.set(root.id, R)
-  workspaceIds.set(root.id, 'w1')
-  audience.add(root.id)
   const foreign = scenario === 'foreign' || scenario === 'workspace' ? await create('other') : undefined
   if (foreign) {
     assert.equal(foreign.session.header.cwd, root.session.header.cwd)
@@ -223,6 +237,7 @@ export async function play(t: TestContext, { native = false, cold = false, scena
     const name = names.get(request.sessionId)!
     const input = JSON.stringify(request.messages)
     const step = requests.filter(r => r.name === name).length
+    operation.set(request.sessionId, `request-${step}/0`)
     requests.push({ name, input, at: ++tick })
     assert.ok(step < 12, 'unexpected loop')
     if (name === 'other') return step ? done : open()
@@ -280,5 +295,6 @@ export async function play(t: TestContext, { native = false, cold = false, scena
     assert.deepEqual(request.tools?.map(t => t.name), ['mesh_invite', 'mesh_open', 'mesh_send'])
     assert.equal(Buffer.byteLength(JSON.stringify(request.tools)), 861)
   }
-  return { starts, inbox, direct, results, requests, events, emitted, revoked: source.signal.aborted }
+  const usage = ledger.totalsAt({ treeId: root.id, runId: resources.runId })
+  return { starts, inbox, direct, results, requests, events, emitted, revoked: source.signal.aborted, usage }
 }

@@ -61,6 +61,9 @@ test('T2 accepted and opened are separate facts, only B claims adoption in words
   }
   assert.equal(facts.length, 5)
   assert.ok(k.inbox.filter(m => m.at < report.at).every(m => !m.content.includes(adoption)))
+  assert.equal(k.usage.spent.requests, 8) // Three invites, three sends, two opens.
+  assert.equal(k.usage.spent.derivations, 3)
+  assert.equal(k.usage.total.childSlots, 0)
 })
 
 for (const scenario of ['unread', 'relay', 'denied'] as const) {

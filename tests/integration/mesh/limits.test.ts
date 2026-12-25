@@ -5,6 +5,7 @@ import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { SubagentError, type SubagentActivation, type SubagentRunEndInfo, type SubagentRunInfo } from '@deepseek-ai/dsh-subagent'
 import * as Spawn from '@deepseek-ai/dsh-subagent-spawn-in-process'
+import { ResourceLedger } from '../../../src/mesh/ledger/index.ts'
 import { MeshRuntime, type MeshNative } from '../../../src/mesh/runtime.ts'
 import { host, Script } from './kernel.ts'
 
@@ -14,7 +15,7 @@ function barrier() {
   return { wait, release }
 }
 
-async function tree(t: TestContext, loseSecondReceipt = false) {
+async function tree(t: TestContext, { requests = 12, loseSecondReceipt = false, loseSendReceipt = false } = {}) {
   const { ctx, cwd } = await host(t, 2)
   await ctx.plugin(Spawn)
   const model = new Script()
@@ -24,12 +25,24 @@ async function tree(t: TestContext, loseSecondReceipt = false) {
   })
   const stop = new AbortController()
   let drain: Promise<void> | undefined
+  const ledger = new ResourceLedger({
+    limits: { tokens: 0, requests, derivations: 3, childSlots: 2, externalCost: 0 },
+  })
+  const totals = (actor?: Agent) => ledger.totalsAt({
+    treeId: root.id, runId: 't3', actorId: actor?.id,
+  })
+  const entries: [string, number, number][] = []
+  function entering(op: string) {
+    const { held } = totals()
+    entries.push([op, held.requests, held.childSlots])
+  }
   const resources = {
-    root, runId: 't3', maxActiveChildren: 2, maxStarts: 3, stopSignal: stop.signal,
+    root, runId: 't3', ledger, maxActiveChildren: 2, maxStarts: 3, stopSignal: stop.signal,
     rootOf: (caller: Agent) => ctx.subagents.rootOf(caller),
     capacityOf: (caller: Agent) => ctx.subagents.capacityOf(caller),
     isStartRefusal: (error: unknown) => error instanceof SubagentError &&
       (error.code === 'DEPTH_EXCEEDED' || error.code === 'ACTIVATION_LIMIT_REACHED'),
+    isSendRefusal: (error: unknown) => error instanceof SubagentError && error.code === 'UNAUTHORIZED',
     drain: (owner: Agent) => {
       owner.cancel({ kind: 'user' }, { keepInbox: true })
       drain = ctx.subagents.drainDescendants([owner])
@@ -73,10 +86,18 @@ async function tree(t: TestContext, loseSecondReceipt = false) {
     if (event.type === 'step/start') steps++
   })
   const native: MeshNative<Agent> = {
-    resolveName: (caller, name, signal) => ctx.subagents.resolveName(caller, name, signal),
-    sendMessage: (caller, id, content, signal) =>
-      ctx.subagents.sendMessage(caller, SessionId(id), [...content] as ContentBlock[], { signal }),
+    resolveName(caller, name, signal) {
+      entering('resolve')
+      return ctx.subagents.resolveName(caller, name, signal)
+    },
+    async sendMessage(caller, id, content, signal) {
+      entering('send')
+      const receipt = await ctx.subagents.sendMessage(caller, SessionId(id), [...content] as ContentBlock[], { signal })
+      if (loseSendReceipt) throw new Error('send receipt lost')
+      return receipt
+    },
     async startActivation({ parent, label, prompt, maxDepth, signal }) {
+      entering('invite')
       calls++
       const child = await ctx.subagents.startActivation({
         provider: 'spawn', parent, label, prompt: [...prompt] as ContentBlock[], maxDepth, signal, delivery: 'parent',
@@ -92,7 +113,11 @@ async function tree(t: TestContext, loseSecondReceipt = false) {
     actorOf: caller => ({ id: caller.id, workspaceId: 'w1', grantEpoch: 1 }),
     isCurrent: actor => ctx.agents.get(SessionId(actor.id)) !== undefined,
     actorById: id => ({ id, workspaceId: 'w1', grantEpoch: 1 }),
-    canRead: () => true, canShare: () => true, read: () => 'fixture',
+    canRead: () => true, canShare: () => true,
+    read(ref) {
+      entering('read')
+      return ref.id === 'peer' ? 'fixture' : undefined
+    },
   })
   const invite = (caller: Agent, key: string, text: string) =>
     mesh.invite(caller, [{ type: 'text', text }], depth, new AbortController().signal, key)
@@ -123,7 +148,7 @@ async function tree(t: TestContext, loseSecondReceipt = false) {
     assert.deepEqual(settlements.filter(([id]) => id === first.childId), [[first.childId, result.stopReason]])
     return result.stopReason
   }
-  return { root, peer, mesh, stop, invite, seed, name, settle, effects, running, delivered,
+  return { root, peer, mesh, stop, invite, seed, name, settle, effects, running, delivered, ledger, entries, totals,
     peak: () => peak, events: () => events }
 }
 
@@ -177,11 +202,11 @@ test('T3 tree stop rejects a fresh invite signal while the accepted child still 
   const k = await tree(t)
   const before = k.effects()
   const fresh = new AbortController().signal
-  const sending = k.mesh.send(k.peer, 'lead', 'Follow up.', undefined, fresh)
+  const sending = k.mesh.send(k.peer, 'lead', 'Follow up.', undefined, fresh, 'send/0')
   k.stop.abort()
   const late = await Promise.allSettled([
     k.invite(k.root, 'request-3/0', 'Review the release.'),
-    k.mesh.open(k.root, { id: 'peer', version: '1' }, fresh),
+    k.mesh.open(k.root, { id: 'peer', version: '1' }, fresh, 'open/0'),
     sending,
   ])
   const reason = await k.settle()
@@ -232,7 +257,7 @@ test('T3 the stable key and the native inbox use the same invite snapshot', asyn
 })
 
 test('T3 lost receipt after real inbox acceptance never causes a second activation', async t => {
-  const k = await tree(t, true)
+  const k = await tree(t, { loseSecondReceipt: true })
   const retry = () => k.invite(k.root, 'request-2/0', 'Check once.')
   await assert.rejects(retry(), /receipt lost/)
   await k.settle()
@@ -241,4 +266,133 @@ test('T3 lost receipt after real inbox acceptance never causes a second activati
   assert.equal(before.prompts, 2)
   await assert.rejects(retry())
   assert.deepEqual({ ...k.effects(), events: k.events() }, before)
+  assert.equal(k.totals().total.requests, 2)
+  assert.equal(k.totals().total.derivations, 2)
+  assert.equal(k.totals().held.childSlots, 1)
+})
+
+const source = { id: 'peer', version: '1' }
+const fresh = () => new AbortController().signal
+
+test('ledger reserves at the actual boundaries, shares one request per key and releases only ended slots', async t => {
+  const k = await tree(t)
+  const open = () => k.mesh.open(k.peer, source, fresh(), 'request-1/0')
+  const [first, replay] = await Promise.all([open(), open()])
+  const ref = { ...source }
+  const send = () => k.mesh.send(k.peer, 'lead', 'Check.', [source], fresh(), 'request-2/0')
+  const pending = k.mesh.send(k.peer, 'lead', 'Check.', [ref], fresh(), 'request-2/0')
+  ref.version = 'changed'
+  const sent = await Promise.allSettled([pending, send(), send()])
+  const conflicts = await Promise.allSettled([
+    k.mesh.open(k.peer, { ...source, version: '2' }, fresh(), 'request-1/0'),
+    k.mesh.send(k.peer, 'lead', 'Changed.', [source], fresh(), 'request-2/0'),
+    k.mesh.send(k.peer, 'lead', 'Check.', undefined, fresh(), 'request-2/0'),
+    k.mesh.open(k.peer, source, fresh(), 'request-2/0'),
+    k.invite(k.peer, 'request-2/0', 'Changed operation.'),
+  ])
+  const live = k.totals()
+  await k.settle()
+  assert.deepEqual(first, replay)
+  assert.equal(first.text, 'fixture')
+  assert.equal(sent[0].status, 'fulfilled')
+  assert.deepEqual(sent, [sent[0], sent[0], sent[0]])
+  assert.ok(conflicts.every(result => result.status === 'rejected'))
+  assert.deepEqual(k.entries, [['invite', 1, 1], ['read', 1, 1], ['resolve', 1, 1], ['send', 1, 1]])
+  assert.equal(k.delivered.length, 2)
+  assert.match(k.delivered[1], /Check\./)
+  assert.doesNotMatch(k.delivered[1], /changed/)
+  assert.equal(live.held.childSlots, 1)
+  assert.equal(live.spent.requests, 3)
+  assert.equal(live.spent.derivations, 1)
+  assert.equal(k.totals(k.root).spent.requests, 1)
+  assert.equal(k.totals(k.peer).spent.requests, 2)
+  assert.equal(k.ledger.totalsAt({ treeId: k.root.id }).spent.requests, 3)
+  assert.equal(k.totals().total.childSlots, 0)
+})
+
+test('ledger refuses missing stable identities and refunds a cancelled invite without unbinding its key', async t => {
+  const k = await tree(t, { requests: 2 })
+  const missing = await Promise.allSettled([
+    k.mesh.send(k.peer, 'lead', 'No key.', undefined, fresh(), ''),
+    k.mesh.open(k.peer, source, fresh(), ''),
+    k.mesh.invite(k.root, [], 2, fresh(), ''),
+  ])
+  const caller = new AbortController()
+  const pending = k.mesh.invite(k.root, [], 2, caller.signal, 'cancel')
+  const during = k.totals()
+  caller.abort()
+  await assert.rejects(pending, { name: 'AbortError' })
+  await assert.rejects(k.invite(k.root, 'cancel', 'Changed.'))
+  const after = k.totals()
+  await k.invite(k.root, 'last', 'Last.')
+  await k.settle()
+  assert.ok(missing.every(r => r.status === 'rejected'))
+  assert.equal(during.held.childSlots, 2)
+  assert.equal(during.held.requests, 1)
+  assert.equal(during.held.derivations, 1)
+  assert.equal(after.total.requests, 1)
+  assert.equal(after.held.childSlots, 1)
+  assert.deepEqual(k.entries.map(([op]) => op), ['invite', 'invite'])
+})
+
+test('ledger root send, peer open and a new invite compete for the last request before DSH', async t => {
+  const k = await tree(t, { requests: 2 })
+  const sending = k.mesh.send(k.root, k.name, 'Last.', undefined, fresh(), 'last/0')
+  const pending = k.totals(k.root)
+  const race = await Promise.allSettled([
+    sending, k.mesh.open(k.peer, source, fresh(), 'last/0'), k.invite(k.root, 'last/1', 'Over.'),
+  ])
+  await k.settle()
+  assert.equal(pending.held.requests, 1)
+  assert.deepEqual(race.map(r => r.status), ['fulfilled', 'rejected', 'rejected'])
+  assert.deepEqual(k.entries.map(([op]) => op), ['invite', 'resolve', 'send'])
+  assert.equal(k.totals().spent.requests, 2)
+  assert.equal(k.totals().total.childSlots, 0)
+  assert.equal(k.totals().spent.derivations, 1)
+})
+
+test('ledger cancellation, lookup, custody, read and proven native refusals all refund before the last invite', async t => {
+  const k = await tree(t, { requests: 2 })
+  const cancel = new AbortController()
+  const sending = k.mesh.send(k.peer, 'lead', 'Cancel.', undefined, cancel.signal, 'cancel')
+  cancel.abort()
+  await assert.rejects(sending, { name: 'AbortError' })
+  const failures = [
+    () => k.mesh.send(k.peer, 'missing/path', 'No route.', undefined, fresh(), 'lookup'),
+    () => k.mesh.send(k.peer, 'lead', 'Unread.', [source], fresh(), 'unread'),
+    () => k.mesh.open(k.peer, { ...source, id: 'missing' }, fresh(), 'missing'),
+    () => k.mesh.send(k.root, 'lead', 'Self.', undefined, fresh(), 'self'),
+    () => k.mesh.invite(k.peer, [], 1, fresh(), 'depth'),
+  ]
+  const outcomes = []
+  for (const attempt of failures) {
+    const [failure] = await Promise.allSettled([attempt()])
+    outcomes.push(failure.status === 'rejected' ? failure.reason.code ?? failure.reason.message : 'accepted')
+  }
+  const before = k.totals()
+  const [changed] = await Promise.allSettled([k.mesh.send(k.peer, 'lead', 'Changed.', undefined, fresh(), 'cancel')])
+  await k.invite(k.root, 'last', 'Last.')
+  await k.settle()
+  assert.deepEqual(outcomes, ['AGENT_NAME_NOT_FOUND', 'evidence-not-owned', 'unavailable', 'UNAUTHORIZED', 'DEPTH_EXCEEDED'])
+  assert.equal(changed.status, 'rejected')
+  assert.equal(before.total.requests, 1)
+  assert.equal(before.total.derivations, 1)
+  assert.equal(before.held.childSlots, 1)
+  assert.equal(k.totals().spent.requests, 2)
+  assert.equal(k.totals().total.childSlots, 0)
+  assert.equal(k.delivered.length, 2)
+})
+
+test('ledger unknown send keeps its upper bound and never repeats a real inbox acceptance', async t => {
+  const k = await tree(t, { requests: 2, loseSendReceipt: true })
+  const send = () => k.mesh.send(k.peer, 'lead', 'Only once.', undefined, fresh(), 'lost')
+  await assert.rejects(send(), /send receipt lost/)
+  await assert.rejects(send(), /send receipt lost/)
+  const [over] = await Promise.allSettled([k.mesh.open(k.root, source, fresh(), 'over')])
+  await k.settle()
+  assert.equal(k.delivered.length, 2)
+  assert.equal(over.status, 'rejected')
+  assert.equal(k.totals(k.peer).total.requests, 1)
+  assert.deepEqual(k.entries.map(([op]) => op), ['invite', 'resolve', 'send'])
+  assert.equal(k.ledger.snapshot().reservations.find(r => r.operationId === 'lost')?.state, 'unknown')
 })
