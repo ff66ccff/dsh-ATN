@@ -17,6 +17,8 @@ T1 已有两个红灯提交，详见 [静态审查](review.md)。下列未勾选
 
 ## 1. 垂直切片与退出标准
 
+- [x] FR1–FR3 的[三命令线协议 v1](protocol-wire.md)已在独立分支完成宿主无关测试。范围限于 `src/mesh/protocol/` 和 `tests/unit/mesh/protocol*.test.ts`。运行 `node --import tsx/esm --test "tests/unit/mesh/protocol*.test.ts"` 复核。下列宿主验收项保持原状态。
+
 ### T1 · 三组独立验收（AC1、AC3、AC4）
 
 沿用 [admission.test.ts](../../../tests/integration/mesh/admission.test.ts) 的输入和原有失败断言。每组同时跑已读正例、分片未读声明、单独工具引用、文字和工具组合四个变体。记录宿主、插件、监听器实际顺序与证据来源，分别给出通过、失败或未运行。前两组只能用于定位和隔离验证。
