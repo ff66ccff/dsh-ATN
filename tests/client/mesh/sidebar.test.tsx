@@ -129,7 +129,7 @@ test('T5 Sidebar 0.36 registers a single 协作 tab, renders it, unloads and rem
   await h.reply(0, response('native-material'))
   assert.match(h.main.textContent!, /native-material/)
   await h.show('A', false)
-  await h.fiber.dispose()
+  await act(async () => { await h.fiber.dispose() })
   assert.equal(h.tab(), undefined)
   await h.install()
   assert.ok(h.tab(), 'remount must restore the tab')
