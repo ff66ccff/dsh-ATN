@@ -5,6 +5,7 @@ import type { TabDescriptor } from 'dsh-better-sidebar'
 import { JSDOM } from 'jsdom'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
+import type { MeshBinding, MeshPage, MeshSource } from '../../../src/client/mesh/MeshSidebar.tsx'
 import { loadSidebar, type Registry } from './registry.ts'
 
 const id = 'dsh-atn:mesh'
@@ -27,7 +28,7 @@ function offlineRegistry(): Registry {
 }
 
 async function mount(t: TestContext, sidebar: Registry | null = offlineRegistry(), store = {},
-  bound: boolean | 'transport' = true, currentEpoch?: () => string | undefined) {
+  bound: boolean | MeshSource | 'transport' = true, currentEpoch?: () => string | undefined) {
   const dom = new JSDOM('<main></main>', { url: 'http://localhost/' })
   Object.assign(globalThis, { window: dom.window, document: dom.window.document, IS_REACT_ACT_ENVIRONMENT: true })
   const main = document.querySelector('main')!
@@ -74,16 +75,16 @@ async function mount(t: TestContext, sidebar: Registry | null = offlineRegistry(
     },
   }
   if (bound === 'transport') ctx.provide('meshObserverLifecycle', lifecycle)
-  else if (bound) ctx.provide('meshObserver', {
+  else if (bound) ctx.provide('meshObserver', bound === true ? {
     ...lifecycle,
     snapshot: (target: { sessionId: string }) => new Promise<View>(resolve => requests.push({ target, resolve })),
-  })
+  } : bound)
 
   const install = () => ctx.plugin(client)
   const fiber = await install()
   const tab = () => sidebar?.getTab(id)
   return {
-    tab, fiber, install, main, requests, calls, listeners,
+    ctx, tab, fiber, install, main, requests, calls, listeners,
     async notify(notice: Notice) {
       assert.equal(listeners.size, 1, 'visible tab must subscribe to observer invalidations')
       await act(async () => { for (const listener of [...listeners]) listener(notice) })
@@ -143,9 +144,17 @@ test('T5 missing Sidebar does not prevent client startup or trigger reads', asyn
   await h.fiber.dispose()
 })
 
-test('T5 without a bound observer the tab stays closed despite native projection data', async t => {
+test('T5 without an observer the tab reports unavailable without falling back to projections or taking chat focus', async t => {
   const h = await mount(t, offlineRegistry(), {}, false)
-  assert.equal(h.tab(), undefined)
+  const tab = h.tab()
+  assert.ok(tab, 'missing observer must not prevent tab registration')
+  assert.ok(tab.available?.(h.ctx, { sessionId: 'A' }, {}) ?? true)
+  const chat = document.body.appendChild(document.createElement('textarea'))
+  chat.focus()
+  await h.show('A')
+  assert.match(h.main.textContent!, /不可用/)
+  assert.doesNotMatch(h.main.innerHTML, /CANARY|PRIVATE_MEMBER|98765|Bravo|Reader|加载中/)
+  assert.equal(document.activeElement, chat)
 })
 
 test('T5 visible 协作 shows only authorized acceptance and read facts, with no write controls', async t => {
@@ -159,6 +168,25 @@ test('T5 visible 协作 shows only authorized acceptance and read facts, with no
   assert.doesNotMatch(h.main.innerHTML, /CHAT_CANARY|PRIVATE_MEMBER|PROJECTION_CANARY|98765|已采纳/)
   assert.equal(h.main.querySelector('form,input,textarea,select,[contenteditable=true]'), null)
   for (const button of h.main.querySelectorAll('button')) assert.match(button.textContent!, /刷新/)
+})
+
+test('an already open tab stops reading when its scope leaves Mesh', async t => {
+  const h = await mount(t)
+  await h.show('A')
+  await h.reply(0, response('previous-session'))
+  await h.show('unrelated')
+  assert.deepEqual(h.requests.map(r => r.target), [{ sessionId: 'A' }])
+  assert.doesNotMatch(h.main.innerHTML, /previous-session|Bravo|Reader/)
+})
+
+test('T5 rejects a snapshot containing raw reader data as a whole', async t => {
+  const h = await mount(t)
+  await h.show('A')
+  const view = response('public-manifest')
+  const unsafe = { ...view.reads[0], text: 'BODY_CANARY' }
+  await h.reply(0, { ...view, reads: [unsafe] })
+  assert.match(h.main.textContent!, /加载失败/)
+  assert.doesNotMatch(h.main.innerHTML, /Bravo|Reader|public-manifest|BODY_CANARY/)
 })
 
 test('T5 hidden tab clears rows, pauses reads and discards a late snapshot on reopen', async t => {
@@ -331,4 +359,144 @@ test('T5 a versioned bridge rejects unmarked, wrong-session, stale and delayed e
   await h.notify('reconnected')
   await h.reply(6, page(1))
   assert.match(h.main.textContent!, /material-1/)
+})
+
+const facts: MeshPage['rows'] = [
+  { kind: 'received', actor: '甲', peer: '乙', at: '10:01', persistence: 'confirmed' },
+  { kind: 'opened', actor: '乙', at: '10:02', material: { alias: '方案', version: 'v2' } },
+  { kind: 'adopted', actor: '丙', at: '10:03', source: 'member' },
+]
+
+async function mountRemote(t: TestContext, late = false) {
+  let binding: MeshBinding = { epoch: 'first' }
+  const listeners = new Set<() => void>()
+  const reads: {
+    target: { sessionId: string }
+    epoch: string
+    signal: AbortSignal
+    resolve(value: MeshPage | 'denied'): void
+    reject(error: Error): void
+  }[] = []
+  const source: MeshSource = {
+    getSnapshot: () => binding,
+    subscribe(listener) {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+    // Keep cancelled requests deliverable, with the epoch at dispatch.
+    snapshot: (target, signal) => new Promise((resolve, reject) => {
+      const epoch = typeof binding === 'string' ? binding : binding.epoch
+      reads.push({ target, epoch, signal, resolve, reject })
+    }),
+  }
+  const h = await mount(t, offlineRegistry(), {}, late ? false : source)
+  await h.show('A')
+  function read(index: number) {
+    const request = reads[index]
+    assert.ok(request, `expected MeshSource.snapshot request #${index + 1}`)
+    assert.ok(request.signal instanceof AbortSignal, 'registered tab must pass an AbortSignal to MeshSource.snapshot')
+    return request
+  }
+  return {
+    ...h, source, listeners, reads, read,
+    change: (next: MeshBinding) => act(async () => {
+      binding = next
+      for (const listener of [...listeners]) listener()
+    }),
+    refresh: () => act(async () => {
+      const button = [...h.main.querySelectorAll('button')].find(b => b.textContent === '刷新')
+      assert.ok(button)
+      button.click()
+    }),
+    reply: (index: number, value: Partial<MeshPage> | 'denied' = {}) => act(async () => {
+      const { target, epoch, resolve } = read(index)
+      resolve(value === 'denied' ? value : {
+        sessionId: target.sessionId, epoch, revision: 1, sessionName: '协作调查',
+        active: 3, remainingRequests: 4, stop: 'open', rows: [], ...value,
+      })
+    }),
+  }
+}
+
+test('registered MeshSource keeps the latest manual refresh and distinguishes three server facts across sessions', async t => {
+  const h = await mountRemote(t)
+  assert.match(h.main.textContent!, /加载中/)
+  assert.deepEqual(h.read(0).target, { sessionId: 'A' })
+  await h.refresh()
+  assert.ok(h.read(0).signal.aborted)
+  await h.reply(1, { rows: facts })
+  await h.reply(0, { sessionName: '迟到的刷新', revision: 9 })
+  const rows = [...h.main.querySelectorAll('li')].map(row => row.textContent!)
+  assert.equal(rows.length, 3)
+  assert.match(rows[0], /甲.*乙.*宿主已接收/s)
+  assert.match(rows[1], /乙.*已查阅.*方案.*v2/s)
+  assert.match(rows[2], /丙.*成员自述已采纳/s)
+  assert.doesNotMatch(h.main.innerHTML, /迟到的刷新|CANARY|PRIVATE_MEMBER|98765/)
+  await h.refresh()
+  await h.show('B')
+  assert.ok(h.read(2).signal.aborted)
+  assert.deepEqual(h.read(3).target, { sessionId: 'B' })
+  assert.doesNotMatch(h.main.innerHTML, /协作调查|方案|已采纳/)
+  await h.reply(3, { sessionName: '另一会话' })
+  await h.reply(2, { rows: facts })
+  assert.match(h.main.textContent!, /另一会话.*暂无可见记录/s)
+  assert.doesNotMatch(h.main.innerHTML, /协作调查|方案|已采纳/)
+})
+
+test('registered MeshSource clears on disconnect, reloads on reconnect and drops a reply after revocation', async t => {
+  const h = await mountRemote(t)
+  await h.reply(0, { rows: facts })
+  assert.match(h.main.textContent!, /方案/)
+  await h.change('offline')
+  assert.match(h.main.textContent!, /离线|断开/)
+  assert.doesNotMatch(h.main.innerHTML, /协作调查|方案|已采纳/)
+  assert.equal(h.reads.length, 1)
+  await h.change({ epoch: 'reconnected' })
+  assert.match(h.main.textContent!, /加载中/)
+  await h.reply(1, { rows: facts })
+  assert.match(h.main.textContent!, /已采纳/)
+  await h.refresh()
+  await h.change('denied')
+  assert.ok(h.read(2).signal.aborted)
+  assert.equal(h.reads.length, 3)
+  assert.doesNotMatch(h.main.innerHTML, /协作调查|方案|已采纳/)
+  await h.reply(2, { rows: facts })
+  assert.match(h.main.textContent!, /无权限/)
+  assert.doesNotMatch(h.main.innerHTML, /协作调查|方案|已采纳/)
+})
+
+test('registered MeshSource distinguishes failure, empty success and server denial', async t => {
+  const h = await mountRemote(t)
+  await act(async () => h.read(0).reject(new Error('PRIVATE_ERROR')))
+  assert.match(h.main.textContent!, /加载失败/)
+  assert.doesNotMatch(h.main.innerHTML, /PRIVATE_ERROR|暂无可见记录/)
+  await h.refresh()
+  await h.reply(1)
+  assert.match(h.main.textContent!, /暂无可见记录/)
+  assert.doesNotMatch(h.main.textContent!, /加载失败/)
+  await h.refresh()
+  await h.reply(2, 'denied')
+  assert.match(h.main.textContent!, /无权限/)
+  assert.doesNotMatch(h.main.innerHTML, /协作调查|暂无可见记录/)
+})
+
+test('registered MeshSource rejects the entire malformed page instead of stripping extra fields', async t => {
+  const h = await mountRemote(t)
+  const malformed = { ...facts[1], body: 'BODY_CANARY' }
+  await h.reply(0, { rows: [facts[0], malformed] })
+  assert.match(h.main.textContent!, /加载失败/)
+  assert.doesNotMatch(h.main.innerHTML, /协作调查|宿主已接收|方案|BODY_CANARY/)
+})
+
+test('an open Mesh tab follows late service registration and removal without a host rerender', async t => {
+  const h = await mountRemote(t, true)
+  assert.match(h.main.textContent!, /不可用/)
+  let remove!: () => void
+  await act(async () => { remove = h.ctx.provide('meshObserver', h.source) })
+  await h.reply(0, { rows: facts })
+  assert.match(h.main.textContent!, /方案/)
+  await act(async () => { await remove() })
+  assert.equal(h.listeners.size, 0)
+  assert.match(h.main.textContent!, /不可用/)
+  assert.doesNotMatch(h.main.innerHTML, /协作调查|方案|已采纳|CANARY|PRIVATE_MEMBER|98765/)
 })
