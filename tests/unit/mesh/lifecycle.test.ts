@@ -248,3 +248,56 @@ test('seeded traces: root_safety, at_most_once, stop_barrier and silent at every
     assert.deepEqual(run.snapshot().pending, [])
   }
 })
+
+test('cancel a bound child before registration, including a race at the start barrier', async () => {
+  for (const stage of ['admitted', 'reserved', 'started'] as const) {
+    const run = tree(1, 2)
+    const ticket = { actor: root, key: 'prepare' }
+    assert.ok(run.apply({ type: 'reserve', ...ticket, child: a }))
+    rejected(run, { type: 'cancel', actor: { ...a, generation: 'stale' } },
+      { type: 'cancel', actor: { ...a, runId: 'other' } }, { type: 'cancel', actor: b })
+    if (stage !== 'reserved') assert.ok(run.apply({ type: 'admit', ...ticket }))
+    const stop = { type: 'cancel' as const, actor: a }
+    const start = { type: 'start' as const, ...ticket }
+    if (stage === 'started') {
+      assert.deepEqual(await race(run, [start, stop]), [true, true])
+      assert.deepEqual(run.snapshot().effects, ['prepare'])
+      assert.ok(run.apply({ type: 'settle', ...ticket }))
+    } else {
+      assert.deepEqual(await race(run, [stop, start]), [true, false])
+      assert.deepEqual(run.snapshot().effects, [])
+      assert.equal(run.snapshot().actors.length, 1)
+    }
+    assert.deepEqual(run.snapshot().pending, [])
+    rejected(run, stop, start, { type: 'admit', ...ticket }, { type: 'wake', actor: a, key: 'late' },
+      { type: 'spawn', actor: root, child: a, key: 'retry' })
+    assert.ok(run.apply({ type: 'spawn', actor: root, key: 'sibling', child: b }))
+  }
+})
+
+test('cancelling a parent prevents a sibling taking over its pending child identity', () => {
+  const run = tree()
+  assert.ok(run.apply({ type: 'spawn', actor: root, key: 'a', child: a }))
+  assert.ok(run.apply({ type: 'spawn', actor: root, key: 'b', child: b }))
+  assert.ok(run.apply({ type: 'reserve', actor: a, key: 'pending', child: c }))
+  assert.ok(run.apply({ type: 'cancel', actor: a }))
+  rejected(run, { type: 'spawn', actor: b, key: 'takeover', child: c })
+  assert.ok(run.apply({ type: 'wake', actor: b, key: 'other' }))
+})
+
+test('at_most_once: competing reservations cannot replace the same ticket even with spare slots', async () => {
+  const run = tree(40, 40)
+  assert.ok(run.apply({ type: 'spawn', actor: root, key: 'a', child: a }))
+  const attempts = Array.from({ length: 32 }, (_, i) => ({
+    type: 'reserve' as const, actor: i % 2 ? a : root, key: 'same',
+  }))
+  const winners = await race(run, attempts)
+  assert.equal(winners.filter(Boolean).length, 1)
+  const winner = attempts[winners.indexOf(true)]!
+  assert.ok(run.apply({ ...winner, type: 'admit' }))
+  assert.ok(run.apply({ ...winner, type: 'start' }))
+  assert.ok(run.apply({ ...winner, type: 'settle' }))
+  assert.deepEqual(run.snapshot().effects, ['a', 'same'])
+  assert.deepEqual(run.snapshot().pending.map(t => t.key), ['a'])
+  rejected(run, ...attempts)
+})
