@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import test from 'node:test'
-import { generate, register, start } from './corpus-control.ts'
+import { generate, register, start } from '../../../experiments/mesh/corpus/index.ts'
 
 const seed = 'private-synthetic-demo'
 const families = ['serial', 'parallel', 'counterexample'] as const
