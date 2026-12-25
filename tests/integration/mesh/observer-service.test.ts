@@ -75,3 +75,48 @@ test('production snapshot hides loader errors and never replays the prior succes
   state.afterRead = () => { throw new Error('PRIVATE-HISTORY') }
   assert.deepEqual(JSON.parse(await rpc(owner)), reply(null))
 })
+
+test('production snapshot cancels a pending load across source removal and remount', async t => {
+  const { ctx, source, rpc, owner } = await observerHost(t, 'unbound')
+  let started!: (signal: AbortSignal) => void
+  let resume!: () => void
+  const loading = new Promise<AbortSignal>(resolve => { started = resolve })
+  const blocked = new Promise<void>(resolve => { resume = resolve })
+  const binding = await ctx.plugin(inner => {
+    inner.provide('meshObserverSource', {
+      ...source,
+      async load(sessionId: string, _scope: unknown, signal: AbortSignal) {
+        started(signal)
+        await blocked
+        return source.load(sessionId)
+      },
+    })
+  })
+  const pending = rpc(owner)
+  const signal = await loading
+  try {
+    assert.equal(signal.aborted, false)
+    await binding.dispose()
+    assert.equal(signal.aborted, true)
+    await ctx.plugin(inner => { inner.provide('meshObserverSource', source) })
+    assert.deepEqual(JSON.parse(await rpc(owner)), reply(visible))
+  } finally {
+    resume()
+  }
+  assert.deepEqual(JSON.parse(await pending), reply(null))
+})
+
+for (const change of ['origin', 'target', 'sender', 'recipient'] as const) {
+  test(`production snapshot rechecks ${change} after loading history`, async t => {
+    const { rpc, owner, state, bindings } = await observerHost(t)
+    state.afterRead = () => {
+      const grant = bindings.get(owner)!
+      if (change === 'origin') grant.origin = 'remote'
+      else grant.sessions.delete(change === 'target' ? target.sessionId : change === 'sender' ? 'B' : 'A')
+    }
+    const expected = change === 'sender' ? { contacts: [], reads: visible.reads }
+      : change === 'recipient' ? { contacts: [], reads: [] } : null
+    assert.deepEqual(JSON.parse(await rpc(owner)), reply(expected))
+    assert.deepEqual(state.loads, [target.sessionId])
+  })
+}
