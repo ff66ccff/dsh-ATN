@@ -2,20 +2,25 @@
 import { useEffect, useState } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
+import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client'
 import type {} from 'dsh-better-sidebar'
+import { meshSnapshot, type MeshSnapshot } from '../../mesh/observer-schema.ts'
 
-type MeshContact = { readonly from: string; readonly to: string; readonly acceptedAt: number }
-type MeshRead = { readonly by: string; readonly material: string; readonly version: string }
-type MeshSnapshot = { readonly contacts: readonly MeshContact[]; readonly reads: readonly MeshRead[] }
 type MeshNotice = 'revoked' | 'disconnected' | 'reconnected'
-type MeshObserver = {
+/** The trusted client bridge reports grant, login, workspace and connection changes. */
+export interface MeshObserverLifecycle {
   subscribe(listener: (notice: MeshNotice) => void): () => void
-  snapshot(target: { sessionId: string }): Promise<MeshSnapshot | null>
+}
+interface MeshObserver extends MeshObserverLifecycle {
+  snapshot(target: { sessionId: string }, signal: AbortSignal): Promise<MeshSnapshot | null>
 }
 interface Source<T> { getSnapshot(): T; subscribe(listener: () => void): () => void }
 
 declare module '@deepseek-ai/cordis' {
-  interface Context { meshObserver: MeshObserver }
+  interface Context {
+    meshObserver: MeshObserver
+    meshObserverLifecycle: MeshObserverLifecycle
+  }
 }
 
 const tabId = 'dsh-atn:mesh'
@@ -23,6 +28,22 @@ const tabId = 'dsh-atn:mesh'
 export const inject: readonly string[] = []
 
 export function apply(ctx: Context): void {
+  // Never enable a pull-only connection without an invalidation channel.
+  ctx.inject(['connection', 'meshObserverLifecycle'], inner => {
+    if (inner.get('meshObserver')) return
+    const connection = inner.get('connection') as ConnectionHandle
+    const lifecycle = inner.meshObserverLifecycle
+    const observer: MeshObserver = {
+      subscribe: listener => lifecycle.subscribe(listener),
+      async snapshot(target, signal) {
+        const reply = await connection.rpc.call('/api', 'meshObserver/snapshot', { args: { target } }, signal)
+        signal.throwIfAborted()
+        if (!reply.ok || reply.value === null) return null
+        return meshSnapshot.parse(reply.value)
+      },
+    }
+    inner.provide('meshObserver', observer)
+  })
   ctx.inject(['betterSidebar', 'sessions', 'meshObserver'], inner => {
     const sessions = inner.sessions.list as Source<SessionListState>
     inner.effect(() => inner.betterSidebar.registerTab({
@@ -34,7 +55,7 @@ export function apply(ctx: Context): void {
       available: (_host, scope) => Object.entries(sessions.getSnapshot().byId).some(([id, summary]) =>
         id === scope.sessionId && summary.projectionValues?.agentPreset === 'autonomous-mesh'),
       component: ({ scope, visible }) => visible
-        ? <MeshPanel observer={inner.meshObserver} sessionId={scope.sessionId} />
+        ? <MeshPanel key={scope.sessionId} observer={inner.meshObserver} sessionId={scope.sessionId} />
         : null,
     }), 'mesh: observer sidebar')
   })
@@ -49,20 +70,23 @@ function MeshPanel({ observer, sessionId }: { observer: MeshObserver; sessionId:
   useEffect(() => {
     let active = true
     let generation = 0
-    let unsubscribe: (() => void) | undefined
+    let pending: AbortController | undefined
 
     const clear = (message: string) => {
       generation++
+      pending?.abort()
       setSnapshot(null)
       setLoading(false)
       setError(message)
     }
     const beginRead = () => {
       const current = ++generation
+      pending?.abort()
+      pending = new AbortController()
       setSnapshot(null)
       setLoading(true)
       setError('')
-      void observer.snapshot({ sessionId }).then(value => {
+      void observer.snapshot({ sessionId }, pending.signal).then(value => {
         if (!active || current !== generation) return
         if (value === null) {
           setSnapshot(null)
@@ -78,7 +102,7 @@ function MeshPanel({ observer, sessionId }: { observer: MeshObserver; sessionId:
         setLoading(false)
       })
     }
-    unsubscribe = observer.subscribe(notice => {
+    const unsubscribe = observer.subscribe(notice => {
       if (!active) return
       if (notice === 'reconnected') beginRead()
       else if (notice === 'revoked') clear('无权限查看协作记录。')
@@ -88,8 +112,8 @@ function MeshPanel({ observer, sessionId }: { observer: MeshObserver; sessionId:
     return () => {
       active = false
       generation++
-      unsubscribe?.()
-      setSnapshot(null)
+      pending?.abort()
+      unsubscribe()
     }
   }, [observer, sessionId, refresh])
 
