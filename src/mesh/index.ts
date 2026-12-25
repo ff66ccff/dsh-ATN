@@ -6,6 +6,7 @@ export type {
   MeshActor,
   MeshNative,
   MeshPolicy,
+  MeshRange,
   MeshReadResult,
   MeshRef,
 } from './runtime.ts'

@@ -5,7 +5,7 @@ import { createUserMessage, isAgentLoopRequest } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import SessionQuery from '@deepseek-ai/dsh-session-query'
 import * as Spawn from '@deepseek-ai/dsh-subagent-spawn-in-process'
-import { MeshRuntime, type MeshActor, type MeshPolicy, type MeshRef } from '../../../src/mesh/runtime.ts'
+import { MESH_EVIDENCE_NOT_OWNED, MeshRuntime, type MeshActor, type MeshPolicy, type MeshRef } from '../../../src/mesh/runtime.ts'
 import { host, Script, type Reply } from './kernel.ts'
 
 // The native query engine implements point reads and restoration. No search index is configured.
@@ -21,9 +21,10 @@ function barrier() {
 }
 
 export const ref = { id: 'peer', version: '1' }
-export const shortRef = { id: 'peer', version: '1', range: { start: 0, end: 8 } }
-export const otherRange = { id: 'peer', version: '1', range: { start: 8, end: 16 } }
-export const body = 'T2-ORIGINAL: release 7 fails the peer range'
+export const shortRef = { id: 'peer', version: '1', range: { start: 13, end: 16 } }
+export const otherRange = { id: 'peer', version: '1', range: { start: 16, end: 19 } }
+export const wideRef = { id: 'peer', version: '1', range: { start: 13, end: 19 } }
+export const body = 'T2-ORIGINAL: 发布 7 fails the peer range'
 export const pointer = 'Check the peer range.'
 export const finding = 'Loader accepts the release. Mount untested.'
 export const adoption = 'I accept the correction. Loader accepted, peer mismatched, mount untested.'
@@ -119,14 +120,18 @@ export async function play(t: TestContext, { native = false, cold = false, scena
     }
   })
 
+  const trustedActor = (id: string): MeshActor => ({
+    id,
+    rootId: rootIdForId(id, names),
+    runId: runs.get(id) ?? 'root-run',
+    generation: generations.get(id) ?? 'generation-root',
+    workspaceId: workspaceIds.get(id) ?? 'w1',
+    grantEpoch: grant.signal.aborted ? 'revoked' : 'open',
+  })
+
   const makeActor = (id: string) => {
     const actor = {
-      id,
-      rootId: rootIdForId(id, names),
-      runId: runs.get(id) ?? 'root-run',
-      generation: generations.get(id) ?? 'generation-root',
-      workspaceId: workspaceIds.get(id) ?? 'w1',
-      grantEpoch: grant.signal.aborted ? 'revoked' : 'open',
+      ...trustedActor(id),
     } as Record<string, unknown>
     const name = names.get(id)
     if (scenario === 'identity-root' && name === B) delete actor.rootId
@@ -140,18 +145,27 @@ export async function play(t: TestContext, { native = false, cold = false, scena
   const policy = {
     actorOf: (caller: Agent) => makeActor(caller.id),
     actorById: (id: string) => workspaceIds.has(id) ? makeActor(id) : undefined,
+    currentActor: (caller: Agent) => trustedActor(caller.id),
+    currentActorById: (id: string) => workspaceIds.has(id) ? trustedActor(id) : undefined,
     isCurrent: (actor: MeshActor) => !grant.signal.aborted && actor.grantEpoch === 'open',
     canRead: (actor: MeshActor, source: MeshRef) => actor.workspaceId === 'w1' && audience.has(actor.id),
     canShare: (sender: MeshActor, recipient: MeshActor) =>
       sender.workspaceId === 'w1' && recipient.workspaceId === 'w1' && audience.has(recipient.id),
     canShareText: (_sender: MeshActor, recipient: MeshActor, text: string) => text !== body && audience.has(recipient.id),
     canInvite: (_sender: MeshActor, prompt: readonly unknown[]) => !JSON.stringify(prompt).includes(body),
-    read: (source: MeshRef) => source.id === ref.id && source.version === ref.version
-      ? (source as MeshRef & { range?: { start: number, end: number } }).range === undefined
-        ? body
-        : body.slice((source as MeshRef & { range: { start: number, end: number } }).range.start,
-          (source as MeshRef & { range: { start: number, end: number } }).range.end)
-      : undefined,
+    canModelSee: (_actor: MeshActor, messages: readonly unknown[]) => !grant.signal.aborted
+      || !JSON.stringify(messages).includes(body),
+    read: (source: MeshRef) => {
+      if (source.id !== ref.id || source.version !== ref.version) return undefined
+      if (source.range === undefined) return body
+      try {
+        return new TextDecoder('utf-8', { fatal: true }).decode(
+          Buffer.from(body, 'utf8').subarray(source.range.start, source.range.end),
+        )
+      } catch {
+        return undefined
+      }
+    },
   } as unknown as MeshPolicy<Agent>
   const mesh = new MeshRuntime<Agent>({
     resolveName: async (caller, name, signal) => {
@@ -171,6 +185,28 @@ export async function play(t: TestContext, { native = false, cold = false, scena
       return { name: child.name }
     },
   }, policy)
+
+  if (!native && scenario === 'history') {
+    ctx.on('llm/stream', (request, next) => (async function* () {
+      const caller = request.sessionId === undefined ? undefined : ctx.agents.get(request.sessionId)
+      if (caller === undefined) {
+        yield* next()
+        return
+      }
+      try {
+        mesh.assertModelRequest(caller, request.messages, request.signal ?? new AbortController().signal)
+      } catch (error) {
+        if (String(error).includes(MESH_EVIDENCE_NOT_OWNED) || String(error).includes('unavailable')) {
+          yield { type: 'finish', reason: { kind: 'error', failure: {
+            code: 'EVIDENCE_NOT_OWNED', message: MESH_EVIDENCE_NOT_OWNED,
+          } } }
+          return
+        }
+        throw error
+      }
+      yield* next()
+    })(), { global: true, prepend: true })
+  }
 
   // Thin control bindings. Every invite and delivery passes through the public DSH services.
   ctx.tools.register({
@@ -305,8 +341,11 @@ export async function play(t: TestContext, { native = false, cold = false, scena
         return call('mesh_open', { ref: shortRef })
       }
       if (scenario === 'range' && step === 2) {
+        return call('mesh_open', { ref: otherRange })
+      }
+      if (scenario === 'range' && step === 3) {
         sent.resolve()
-        return call('mesh_send', { to: A, text: 'range mismatch', refs: [otherRange] })
+        return call('mesh_send', { to: A, text: 'cross-message range', refs: [wideRef] })
       }
       if (scenario === 'idempotency' && step === 1) {
         return call('mesh_send', { to: A, text: pointer, key: 'same-key', refs: [ref] })
@@ -326,6 +365,7 @@ export async function play(t: TestContext, { native = false, cold = false, scena
       if (scenario === 'settlement-body') return open()
       return call('mesh_send', { to: B, text: finding })
     }
+    if (name === C && scenario === 'settlement-body' && step === 1) return { text: [body] }
     return done
   }
 
@@ -338,7 +378,8 @@ export async function play(t: TestContext, { native = false, cold = false, scena
   while (await ctx.subagents.waitForTreeWork(caller)) await caller.whenIdle()
   await caller.whenIdle()
   await ctx.sessionPersistence.flush()
-  assert.deepEqual(errors, [], logs.join('\n'))
+  if (scenario === 'history') assert.ok(errors.every(error => error.includes(MESH_EVIDENCE_NOT_OWNED)), logs.join('\n'))
+  else assert.deepEqual(errors, [], logs.join('\n'))
   assert.equal(ctx.agentTeams.isEnabled(root), false)
   assert.deepEqual(ctx.sessionProjections.getProjections(root.session).values.agentTeam, { enabled: false, tasks: [] })
   assert.equal(events.some(e => e.type.startsWith('team/')), false)
