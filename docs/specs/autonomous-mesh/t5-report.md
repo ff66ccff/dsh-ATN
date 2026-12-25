@@ -134,4 +134,3 @@ git diff --check
 ## 结论
 
 T5 现在有可复现的服务端授权过滤和最小只读 Sidebar 展示边界。服务端测试 receiver 仍是合规夹具，生产 preset 尚未提供真实 mesh observer Remote。Sidebar 0.36 的真实注册在本轮仍受本地缺少 checkout 和既有版本白名单限制，不能标记为通过。
-
