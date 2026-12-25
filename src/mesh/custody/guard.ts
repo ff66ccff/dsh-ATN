@@ -288,6 +288,7 @@ export function createCustodyGuard(policy: CustodyPolicy) {
   }
 
   return {
+    current,
     /** Submit the entire wire value. A provider sink must invoke next() only inside this callback. */
     async send<T>(channel: Exclude<CustodyChannel, 'stream'>, value: T, sink: Sink<T>, signal?: AbortSignal): Promise<CustodyVerdict> {
       try {
