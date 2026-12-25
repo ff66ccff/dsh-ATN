@@ -15,17 +15,15 @@ export const done = { text: ['Done.'] }
 export const item = { subject: 'T4 public title', description: 'T4-BOARD-BODY' }
 export const call = (name: string, args: object): Reply => ({ call: { name, args } })
 
-async function install(ctx: Host, native: boolean, authorize: () => void) {
-  // Only this synthetic public record is approved for every fixture reader.
-  if (!native) return ctx.tools.include(meshTeamTools(ctx, (_, record) => {
-    authorize()
-    return record.subject === item.subject && record.description === item.description
-  }))
+async function install(ctx: Host, native: boolean, authorize: (caller: Agent) => boolean) {
+  // The fixture permits only this synthetic record and checks the calling agent separately.
+  if (!native) return ctx.tools.include(meshTeamTools(ctx, (caller, record) =>
+    authorize(caller) && record.subject === item.subject && record.description === item.description))
   const plugin = await ctx.plugin(NativeTools)
   return () => plugin.dispose()
 }
 
-export async function team(t: TestContext, native = false, authorize = () => {}) {
+export async function team(t: TestContext, native = false, authorize: (caller: Agent) => boolean = () => true) {
   const { ctx, cwd, logs } = await host(t, 2)
   await ctx.plugin(PointReads)
   await ctx.plugin(Spawn)

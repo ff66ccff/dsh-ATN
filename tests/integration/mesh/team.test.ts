@@ -127,7 +127,9 @@ test('T4 native journal rechecks Team when dequeuing, without losing prior tasks
   await Promise.all([assert.rejects(queued, { code: 'TEAM_DISABLED' }), k.enable(false)])
   assert.throws(() => board.listTasks(k.root), { code: 'TEAM_DISABLED' })
   assert.deepEqual(k.changes, [first.id])
+  surface((await k.run())[0], false)
   await k.enable(true)
+  surface((await k.run())[0], true)
   assert.deepEqual(board.listTasks(k.root), [first])
 })
 
@@ -200,6 +202,7 @@ test('T4 bridge rejects invented authority and stale edits, returns current revi
   const result = requests.at(-1)!.messages.at(-1)!
   assert.match(JSON.stringify(result), /TEAM_TASK_STALE_REVISION/)
   assert.match(JSON.stringify(result), /revision.*2/)
+  assert.deepEqual(k.notices.filter(n => n !== 'user' && n !== 'claim-user'), [])
 })
 
 test('T4 bridge refuses a private description before it enters the board or projection', async t => {
@@ -230,6 +233,33 @@ test('T4 bridge does not expose an existing restricted native row through list o
   assert.match(JSON.stringify(fetched.messages.at(-1)), /unavailable/)
   await k.run(call('mesh_task', { action: 'claim', id: other.id, revision: 1 }), done)
   assert.deepEqual(k.changes, [first.id, other.id])
+})
+
+test('T4 bridge filters the same native task by live caller for list, get and claim', async t => {
+  const k = await team(t, false, (caller): boolean => caller === k.root)
+  await k.enable(true)
+  const board = k.ctx.agentTeams
+  const first = await board.createTask(k.root, item)
+  k.model.queue.push(list, call('mesh_look', { view: 'tasks', key: first.id }),
+    call('mesh_task', { action: 'claim', id: first.id, revision: first.revision }), done)
+  const child = await k.ctx.subagents.startActivation({
+    parent: k.root, provider: 'spawn', label: 'Peer', maxDepth: 2, delivery: 'caller',
+    prompt: [{ type: 'text', text: 'Check.' }], signal: t.signal,
+  })
+  await child.result
+  assert.equal(k.model.requests.length, 4)
+  for (const r of k.model.requests) {
+    assert.equal(r.sessionId, child.childId)
+    surface(r, true)
+    assert.doesNotMatch(JSON.stringify(r.messages), /T4-BOARD-BODY|T4 public title/)
+  }
+  const [, listed, fetched, claimed] = k.model.requests
+  assert.deepEqual(listed.messages.at(-1)?.content, [{ type: 'text', text: '[]' }])
+  for (const r of [fetched, claimed]) assert.match(JSON.stringify(r.messages.at(-1)), /unavailable/)
+  assert.deepEqual(board.getTask(k.root, first.id), first)
+  assert.deepEqual(k.changes, [first.id])
+  const [, visible] = await k.run(list, done)
+  assert.match(JSON.stringify(visible.messages.at(-1)), /T4-BOARD-BODY/)
 })
 
 test('T4 bridge keeps a failed flush unknown and never automatically repeats the write', async t => {
@@ -268,6 +298,7 @@ test('T4 bridge binds CAS to the authorized snapshot even when the model guesses
     edit ??= k.ctx.agentTeams.updateTask(k.root, {
       taskId: first.id, action: 'edit', expectedRevision: 1, description: 'T4-PRIVATE-PROBE',
     })
+    return true
   })
   await k.enable(true)
   const first = await k.ctx.agentTeams.createTask(k.root, item)
