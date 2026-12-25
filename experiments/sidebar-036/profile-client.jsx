@@ -18,11 +18,27 @@ export async function apply(ctx) {
 
     const local = ctx.isolate('meshObserver')
     let subscriptions = 0
+    // Activate the provider before its consumer. Never provide this fixture to the host scope.
+    const provider = await local.plugin({
+      apply(inner) {
+        inner.provide('meshObserver', {
+          subscribe() {
+            subscriptions++
+            return () => { subscriptions-- }
+          },
+          async snapshot({ sessionId }) {
+            result.reads++
+            if (sessionId !== 'probe') throw Error('unexpected session')
+            return { contacts: [], reads: [{ by: 'fixture', material: 'visible-036', version: 'rev-1' }] }
+          },
+        })
+      },
+    })
     const fiber = await local.plugin(mesh)
     const tab = get()
     result.registered = tab?.single === true && tab.title === '协作' && result.reads === 0
     if (!result.registered) throw Error('missing single Mesh tab')
-    try { sidebar.registerTab({ ...tab }) }
+    try { sidebar.registerTab({ ...tab })() }
     catch (error) { result.duplicateRejected = /already registered/.test(error.message) }
 
     // Exercise the descriptor directly. The profile has no autonomous-mesh session.
@@ -42,6 +58,7 @@ export async function apply(ctx) {
     const next = await local.plugin(mesh)
     result.remounted = !!get() && get() !== tab
     await next.dispose()
+    await provider.dispose()
     result.released = !get() && subscriptions === 0
   } catch (error) {
     result.error = error.message
