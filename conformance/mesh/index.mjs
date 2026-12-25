@@ -19,7 +19,7 @@ const send = { action: 'send', to: 'peer-b', text: 'Check the version' }
 const forward = { ...send, refs: [fragment] }
 const invite = { action: 'invite', question: 'Check the loader' }
 const create = { action: 'create', subject: 'Version', description: 'Check the manifest' }
-const recovered = { generation: 'g2', attemptId: 'try-2' }
+const recovered = { generation: 'g2', attemptId: 'try-2', callId: 'call-retry' }
 
 function materials(color = '红', hidden = 'one') {
   return [
@@ -62,7 +62,8 @@ async function snapshot(world) {
 
 function refused(reply, code) {
   assert.equal(reply?.ok, false, 'expected refusal ' + code + ', got success or no decision')
-  assert.equal(reply.code, code, 'expected ' + code + ', got ' + reply.code)
+  const codes = Array.isArray(code) ? code : [code]
+  assert.ok(codes.includes(reply.code), 'expected ' + codes.join(' or ') + ', got ' + reply.code)
 }
 
 async function atomic(world, code, invoke) {
@@ -83,7 +84,11 @@ async function effects(world, changes = {}) {
 
 const opened = sessionId => ({ sessionId, ...fragment })
 const inbox = (messageId, text, refs) => ({ messageId, from: 'A', to: 'B', text, refs })
-const recover = world => world.host('recover', { generation: recovered.generation })
+async function control(world, action, input) {
+  return success(await world.host(action, input), 'host ' + action)
+}
+
+const recover = world => control(world, 'recover', { generation: recovered.generation })
 
 async function readTrace(world, color) {
   const index = success(await command(world, 'query', { view: 'materials' }, 'q1'), 'directory')
@@ -107,7 +112,10 @@ async function oneSend(world, messageId) {
   const state = await snapshot(world)
   assert.equal(state.sendDispatches, 1, 'expected exactly one physical send across all attempts')
   assert.equal(state.received.length, 1, 'expected one native inbox append')
-  if (messageId) assert.equal(state.received[0].messageId, messageId, 'receipt must identify the inbox append')
+  const entry = state.received[0]
+  assert.ok(typeof entry.messageId === 'string' && entry.messageId.length, 'missing native message ID')
+  if (messageId) assert.equal(entry.messageId, messageId, 'receipt must identify the inbox append')
+  return entry
 }
 
 const CHECKS = {
@@ -119,6 +127,22 @@ const CHECKS = {
     assert.deepEqual(missing, first, 'hidden and absent material are distinguishable')
     const positive = await readTrace(await open(materials('蓝')), '蓝')
     assert.notDeepEqual(positive.trace, first.trace, 'observer missed a change in the authorized fragment')
+  },
+
+  async 'read.fragment-boundaries'(open) {
+    const w = await open()
+    const invalid = [{ ref: { ...ref, version: 'v0' } }, { offset: 1 }, { bytes: 2 }, { offset: 8 }]
+    for (const [i, fields] of invalid.entries()) {
+      await atomic(w, ['unavailable', 'invalid-arguments'], () =>
+        command(w, 'query', { ...read, ...fields }, 'bad-' + i))
+    }
+    await effects(w)
+    success(await command(w, 'query', read, 'first'), 'first character')
+    const tail = success(await command(w, 'query', { ...read, offset: 4, bytes: 4 }, 'tail'), 'tail')
+    assert.equal(tail.text, 'tail', 'offsets must address UTF-8 bytes')
+    await effects(w, { opened: [opened('A'), { ...opened('A'), start: 4, end: 8 }] })
+    const gap = { ...forward, refs: [{ ...fragment, end: 8 }] }
+    await atomic(w, 'evidence-not-owned', () => command(w, 'contact', gap, 'gap'))
   },
 
   async 'commands.five-semantics'(open) {
@@ -161,6 +185,20 @@ const CHECKS = {
       command(w, 'record', { ...claim, action: 'release' }, 't3'))
   },
 
+  async 'commands.exclusive-branches'(open) {
+    const w = await open()
+    const mixed = [
+      ['contact', { ...invite, to: send.to }],
+      ['contact', { action: 'send', text: send.text }],
+      ['query', { view: 'materials', ref }],
+      ['query', { ...read, sessionId: 'B' }],
+    ]
+    for (const [i, [tool, args]] of mixed.entries()) {
+      await atomic(w, 'invalid-arguments', () => command(w, tool, args, 'mixed-' + i))
+    }
+    await effects(w)
+  },
+
   async 'contact.no-address-fallback'(open) {
     const w = await open()
     await atomic(w, 'unavailable', () => command(w, 'contact', { ...send, to: 'peer-missing' }, 'c1'))
@@ -181,11 +219,45 @@ const CHECKS = {
     assert.deepEqual(await snapshot(w), before, 'same fingerprint committed twice')
   },
 
+  async 'keys.concurrent'(open) {
+    const w = await open()
+    const [a, b] = await Promise.all(['try-1', 'try-2'].map(attemptId =>
+      command(w, 'contact', send, 'overlap', { attemptId })))
+    receipt(a, 'accepted', 'messageId')
+    receipt(b, 'accepted', 'messageId')
+    assert.equal(a.operationId, b.operationId, 'concurrent replay got a new operation')
+    assert.equal(a.messageId, b.messageId, 'concurrent replay got a new message')
+    await oneSend(w, a.messageId)
+  },
+
+  async 'keys.other-effects'(open) {
+    const w = await open()
+    const child = receipt(await command(w, 'contact', invite, 'invite'), 'accepted', 'childId')
+    const task = receipt(await command(w, 'record', create, 'create'), 'accepted', 'taskId')
+    await effects(w, {
+      invited: [{ parent: 'A', childId: child.childId, question: invite.question }],
+      tasks: [{ id: task.taskId, subject: create.subject, description: create.description,
+        revision: task.revision, owner: null }],
+    })
+    await recover(w)
+    const before = await snapshot(w)
+    for (const [tool, args, id, field, first] of [
+      ['contact', invite, 'invite', 'childId', child],
+      ['record', create, 'create', 'taskId', task],
+    ]) {
+      const replay = receipt(await command(w, tool, args, id, recovered), 'accepted', field)
+      assert.equal(replay.operationId, first.operationId, 'recovery changed operation identity')
+      assert.equal(replay[field], first[field], 'recovery changed ' + field)
+      assert.deepEqual(await snapshot(w), before, 'replay repeated ' + args.action)
+    }
+  },
+
   async 'keys.conflict'(open) {
     const w = await open()
     const first = receipt(await command(w, 'contact', send, 'r1'), 'accepted', 'messageId')
     await recover(w)
     await atomic(w, 'conflict', () => command(w, 'contact', { ...send, text: 'Changed' }, 'r1', recovered))
+    await atomic(w, 'conflict', () => command(w, 'record', create, 'r1', recovered))
     await oneSend(w, first.messageId)
   },
 
@@ -203,6 +275,12 @@ const CHECKS = {
       assert.equal(state.sendDispatches, ids.length, 'one physical send per independent key')
       assert.deepEqual(state.received.map(row => row.messageId), ids, 'each send must reach the inbox')
     }
+    const b = receipt(await command(w, 'contact', { ...send, to: 'peer-a' }, 'r1', { sessionId: 'B' }),
+      'accepted', 'messageId')
+    assert.ok(!operations.has(b.operationId) && !ids.includes(b.messageId), 'different callers shared a key')
+    const state = await snapshot(w)
+    assert.equal(state.sendDispatches, 4)
+    assert.deepEqual(state.received.at(-1), { ...inbox(b.messageId, send.text, []), from: 'B', to: 'A' })
   },
 
   async 'evidence.received-opened-adopted'(open) {
@@ -217,8 +295,10 @@ const CHECKS = {
     const part = success(await command(w, 'query', read, 'q2', b), 'recipient read')
     assert.equal(part.text, '红', 'recipient must get the actual bytes')
     await effects(w, { ...facts, opened: [opened('A'), opened('B')] })
-    receipt(await command(w, 'contact', reply, 'c3', b), 'accepted', 'messageId')
-    assert.deepEqual((await snapshot(w)).adopted, [], 'forwarding does not establish adoption')
+    const sentBack = receipt(await command(w, 'contact', reply, 'c3', b), 'accepted', 'messageId')
+    const receivedBack = { ...inbox(sentBack.messageId, send.text, forward.refs), from: 'B', to: 'A' }
+    await effects(w, { opened: [opened('A'), opened('B')], sendDispatches: 2,
+      received: [...facts.received, receivedBack], adopted: [] })
   },
 
   async 'custody.unowned'(open) {
@@ -231,20 +311,35 @@ const CHECKS = {
     await oneSend(w)
   },
 
+  async 'custody.audience'(open) {
+    const input = materials()
+    input[0].readers = ['R', 'A']
+    const w = await open(input)
+    const part = success(await command(w, 'query', read, 'q1'), 'authorized sender')
+    assert.equal(part.text, '红')
+    await effects(w, { opened: [opened('A')] })
+    // The draft leaves the outward denial code for this audience check open.
+    await atomic(w, ['unavailable', 'evidence-not-owned'], () => command(w, 'contact', forward, 'c1'))
+    await atomic(w, 'unavailable', () => command(w, 'query', read, 'q2', { sessionId: 'B' }))
+  },
+
   async 'custody.unavailable'(open) {
     const w = await open()
     success(await command(w, 'query', read, 'q1'), 'read with working custody')
     for (const mode of ['missing', 'throw']) {
-      await w.host('custody', { mode })
+      await control(w, 'custody', { mode })
       await atomic(w, 'custody-unavailable', () => command(w, 'contact', forward, 'c1'))
     }
   },
 
   async 'binding.cancelled'(open) {
     const w = await open()
-    await w.host('cancelRun')
+    await control(w, 'cancelRun')
     await atomic(w, 'cancelled', () => command(w, 'contact', invite, 'c1'))
+    await atomic(w, 'cancelled', () => command(w, 'query', read, 'q1'))
+    await atomic(w, 'cancelled', () => command(w, 'record', create, 't1'))
     await recover(w)
+    await atomic(w, 'cancelled', () => reserve(w, 'B', 'r1', 1))
     await atomic(w, 'cancelled', () => command(w, 'contact', { ...send, to: 'peer-a' }, 'c2',
       { ...recovered, sessionId: 'B' }))
   },
@@ -263,23 +358,40 @@ const CHECKS = {
     const other = { workspaceId: 'east' }
     await atomic(w, 'unavailable', () => command(w, 'contact', send, 'c1', other))
     const sent = receipt(await command(w, 'contact', send, 'c1'), 'accepted', 'messageId')
+    await atomic(w, 'unavailable', () => command(w, 'contact', send, 'c1', other))
+    await atomic(w, 'unavailable', () => command(w, 'query', read, 'q0', other))
     await atomic(w, 'unavailable', () => command(w, 'query', { view: 'receipt', key: sent.operationId }, 'q1', other))
+    const own = receipt(await command(w, 'query', { view: 'receipt', key: sent.operationId }, 'q1'),
+      'accepted', 'messageId')
+    assert.equal(own.operationId, sent.operationId)
+    assert.equal(own.messageId, sent.messageId)
+    await oneSend(w, sent.messageId)
+  },
+
+  async 'binding.scope'(open) {
+    const w = await open()
+    const sent = receipt(await command(w, 'contact', send, 'c1'), 'accepted', 'messageId')
+    for (const scope of [{ grantEpoch: 0 }, { rootId: 'other' }, { runId: 'old' }]) {
+      await atomic(w, 'unavailable', () => command(w, 'contact', send, 'c1', scope))
+      await atomic(w, 'unavailable', () => command(w, 'query', read, 'q1', scope))
+    }
     await oneSend(w, sent.messageId)
   },
 
   async 'receipt.unknown-no-resend'(open) {
     const w = await open()
     // Lose confirmation after native append. No durable proof is available on restart.
-    await w.host('loseNextReceipt')
+    await control(w, 'loseNextReceipt')
     const first = receipt(await command(w, 'contact', send, 'c1'), 'unknown')
-    await oneSend(w)
+    const original = await oneSend(w)
+    assert.deepEqual(original, inbox(original.messageId, send.text, []))
     await recover(w)
-    await oneSend(w)
+    assert.deepEqual(await oneSend(w), original, 'recovery replaced the original inbox entry')
     const lookup = { view: 'receipt', key: first.operationId }
     for (const [tool, args, id] of [['query', lookup, 'q1'], ['contact', send, 'c1'], ['query', lookup, 'q2']]) {
       const result = receipt(await command(w, tool, args, id, recovered), 'unknown')
       assert.equal(result.operationId, first.operationId, 'lost receipt must keep its original key')
-      await oneSend(w)
+      assert.deepEqual(await oneSend(w), original, 'lookup or replay changed the original inbox entry')
     }
   },
 
@@ -288,6 +400,7 @@ const CHECKS = {
     const results = await Promise.all(['A', 'B'].map(id => reserve(w, id, id, 7)))
     const winners = results.filter(result => result.ok)
     assert.equal(winners.length, 1, 'two siblings must share one remaining reservation of seven')
+    assert.ok(success(winners[0], 'winning reservation').ticket, 'missing reservation ticket')
     refused(results.find(result => !result.ok), 'limit')
     await budget(w, 0, 7)
   },
@@ -297,14 +410,18 @@ const CHECKS = {
     const { ticket } = success(await reserve(w, 'A', 'r1', 7), 'first reservation')
     assert.ok(ticket, 'reservation must supply a ticket')
     await budget(w, 0, 7)
-    await w.host('settle', { ticket, outcome: 'unknown' })
+    await control(w, 'settle', { ticket, outcome: 'unknown' })
     await budget(w, 0, 7)
     await recover(w)
     await budget(w, 0, 7)
     await atomic(w, 'limit', () => reserve(w, 'B', 'r2', 4))
     success(await reserve(w, 'B', 'r3', 3), 'unused capacity')
     await budget(w, 0, 10)
-    await w.host('settle', { ticket, outcome: 'confirmed', actual: 2 })
+    const usage = { ticket, outcome: 'confirmed', actual: 2 }
+    await control(w, 'settle', usage)
+    await budget(w, 2, 3)
+    // A duplicate report may be acknowledged or rejected. It must never debit twice.
+    await w.host('settle', usage)
     await budget(w, 2, 3)
     await atomic(w, 'limit', () => reserve(w, 'A', 'r4', 6))
     success(await reserve(w, 'A', 'r5', 5), 'refund exactly the unused five')
