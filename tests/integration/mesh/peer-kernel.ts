@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import type { TestContext } from 'node:test'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { createUserMessage, isAgentLoopRequest } from '@deepseek-ai/dsh-llm'
-import { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId, type SessionEvent } from '@deepseek-ai/dsh-session'
 import SessionQuery from '@deepseek-ai/dsh-session-query'
 import * as Spawn from '@deepseek-ai/dsh-subagent-spawn-in-process'
 import { MeshRuntime } from '../../../src/mesh/runtime.ts'
@@ -27,7 +27,7 @@ export const finding = 'Loader accepts the release. Mount untested.'
 export const adoption = 'I accept the correction. Loader accepted, peer mismatched, mount untested.'
 export const R = 'lead', A = 'agent-1', B = 'agent-2', C = 'agent-1/agent-1'
 
-type Scenario = 'normal' | 'unread' | 'relay' | 'again' | 'history' | 'denied' | 'revoke' | 'race' | 'foreign' | 'workspace'
+type Scenario = 'normal' | 'unread' | 'relay' | 'again' | 'history' | 'denied' | 'revoke' | 'race' | 'dispatch' | 'foreign' | 'workspace'
 type Options = { native?: boolean, cold?: boolean, scenario?: Scenario, bindGrant?: boolean }
 const call = (name: string, args: object): Reply => ({ call: { name, args } })
 const invite = (question: string) => call('mesh_invite', { question })
@@ -91,6 +91,15 @@ export async function play(t: TestContext, { native = false, cold = false, scena
     }
   })
   ctx.on('agent/inbox/claimed', ({ message }) => { claimed.push(message.id) })
+  if (scenario === 'dispatch') {
+    ctx.on('internal/dispatch', (_mode, name, args) => {
+      if (name !== 'session/event') return
+      const [session, event] = args as [Agent['session'], SessionEvent]
+      if (names.get(session.id) !== A || event.type !== 'agent/inbox/spliced') return
+      if (event.data.inserted.some(({ source }) =>
+        source.kind === 'agent-message' && names.get(source.senderSessionId) === B)) grant.abort()
+    })
+  }
   ctx.on('session/event', (session, event) => {
     const name = names.get(session.id)!
     events.push({ name, type: event.type, at: ++tick })

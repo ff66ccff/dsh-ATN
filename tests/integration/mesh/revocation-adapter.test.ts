@@ -33,3 +33,16 @@ test('adapter keeps the accepted message id when the grant expires after inserti
   assert.deepEqual(receipt[0].meta, { kind: 'accepted', messageId: sent[0].id })
   assert.ok(trace.results.some(r => r.name === A && r.error && r.value.includes('unavailable')))
 })
+
+test('adapter alone stops a pending send revoked during inbox dispatch validation', async t => {
+  const trace = await play(t, { scenario: 'dispatch', bindGrant: true })
+  assert.ok(trace.revoked)
+  const results = trace.results.filter(r => r.name === B)
+  assert.ok(results[0].value.includes(body))
+  const delivered = trace.direct.filter(m => m.from === B && m.to === A)
+  const receipts = results.filter(r => delivered.some(m => r.value.includes(m.id)))
+  assert.deepEqual({ inserted: delivered.length, receipts: receipts.length }, { inserted: 0, receipts: 0 })
+  assert.equal(results.length, 2)
+  assert.ok(results[1].error)
+  assert.equal(results[1].meta, undefined)
+})
