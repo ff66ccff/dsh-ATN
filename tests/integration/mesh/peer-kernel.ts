@@ -5,6 +5,7 @@ import { createUserMessage, isAgentLoopRequest } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import SessionQuery from '@deepseek-ai/dsh-session-query'
 import * as Spawn from '@deepseek-ai/dsh-subagent-spawn-in-process'
+import { MeshRuntime } from '../../../src/mesh/runtime.ts'
 import { host, Script, type Reply } from './kernel.ts'
 
 // The native query engine implements point reads and restoration. No search index is configured.
@@ -57,6 +58,7 @@ export async function play(t: TestContext, { native = false, cold = false, scena
   const grant = new AbortController()
   const audience = new Set<string>()
   const names = new Map<string, string>()
+  const workspaceIds = new Map<string, string>()
   const starts: { id: string, run: string, name: string, parent: string, depth: number }[] = []
   const ends: string[] = []
   const inbox: { from: string, to: string, kind: string, id: string, content: string, at: number }[] = []
@@ -69,6 +71,7 @@ export async function play(t: TestContext, { native = false, cold = false, scena
     const agent = ctx.agents.get(info.id)!
     const name = ctx.subagents.namesOf(agent).self
     names.set(info.id, name)
+    workspaceIds.set(info.id, 'w1')
     if (scenario !== 'denied' || name !== A) audience.add(info.id)
     if (scenario === 'race' && name === A && starts.some(s => s.name === A)) grant.abort()
     starts.push({ id: info.id, run: info.runId, name, parent: names.get(info.parentSessionId)!,
@@ -98,6 +101,35 @@ export async function play(t: TestContext, { native = false, cold = false, scena
     }
   })
 
+  const mesh = new MeshRuntime<Agent>({
+    resolveName: (caller, name, signal) => ctx.subagents.resolveName(caller, name, signal),
+    sendMessage: (caller, targetId, content, signal) =>
+      ctx.subagents.sendMessage(caller, SessionId(targetId), content as never, { signal }),
+    startActivation: async ({ parent, label, prompt, maxDepth, signal }) => {
+      const child = await ctx.subagents.startActivation({
+        provider: 'spawn', parent, label, signal, maxDepth, prompt: prompt as never, delivery: 'parent',
+      })
+      child.result.catch(error => errors.push(String(error)))
+      return { name: child.name }
+    },
+  }, {
+    actorOf: caller => ({
+      id: caller.id,
+      workspaceId: workspaceIds.get(caller.id) ?? 'w1',
+      grantEpoch: grant.signal.aborted ? 'revoked' : 'open',
+    }),
+    actorById: id => workspaceIds.has(id) ? {
+      id,
+      workspaceId: workspaceIds.get(id)!,
+      grantEpoch: grant.signal.aborted ? 'revoked' : 'open',
+    } : undefined,
+    isCurrent: actor => !grant.signal.aborted && actor.grantEpoch === 'open',
+    canRead: (actor, source) => actor.workspaceId === 'w1' && audience.has(actor.id),
+    canShare: (sender, recipient) =>
+      sender.workspaceId === 'w1' && recipient.workspaceId === 'w1' && audience.has(recipient.id),
+    read: source => source.id === ref.id && source.version === ref.version ? body : undefined,
+  })
+
   // Thin control bindings. Every invite and delivery passes through the public DSH services.
   ctx.tools.register({
     name: 'mesh_invite', description: 'Ask a new peer.',
@@ -105,21 +137,33 @@ export async function play(t: TestContext, { native = false, cold = false, scena
     output,
     async execute(args, { agent, signal }) {
       const { question } = args as { question: string }
-      const child = await ctx.subagents.startActivation({
-        provider: 'spawn', parent: agent!, label: 'Peer', signal, maxDepth: ctx.subagents.resolveMaxDepth(),
-        prompt: [{ type: 'text', text: question }], delivery: 'parent',
-      })
-      child.result.catch(error => errors.push(String(error)))
-      return child.name
+      if (native) {
+        const child = await ctx.subagents.startActivation({
+          provider: 'spawn', parent: agent!, label: 'Peer', signal,
+          maxDepth: ctx.subagents.resolveMaxDepth(), prompt: [{ type: 'text', text: question }], delivery: 'parent',
+        })
+        child.result.catch(error => errors.push(String(error)))
+        return child.name
+      }
+      return mesh.invite(agent!, [{ type: 'text', text: question }], ctx.subagents.resolveMaxDepth() ?? 1, signal)
     },
   })
   ctx.tools.register({
     name: 'mesh_open', description: 'Read a source version.',
     parameters: { type: 'object', properties: { ref: address }, required: ['ref'], additionalProperties: false },
-    output,
-    async execute(args) {
+    output: {
+      ...output,
+      ...(native ? {} : {
+        presentationMeta(args: unknown) {
+          const { id, version } = (args as { ref: typeof ref }).ref
+          return { kind: 'opened', alias: id, version }
+        },
+      }),
+    },
+    async execute(args, { agent, signal }) {
       assert.deepEqual(args, { ref })
-      return body
+      if (native) return body
+      return (await mesh.open(agent!, ref, signal)).text
     },
   })
   ctx.tools.register({
@@ -128,12 +172,28 @@ export async function play(t: TestContext, { native = false, cold = false, scena
       type: 'object', properties: { to: string, text: string, refs: { type: 'array', items: address } },
       required: ['to', 'text'], additionalProperties: false,
     },
-    output,
+    output: {
+      ...output,
+      ...(native ? {} : {
+        presentationMeta(_args: unknown, value: unknown) {
+          return { kind: 'accepted', messageId: String(value) }
+        },
+      }),
+    },
     async execute(args, { agent, signal }) {
       const { to, ...payload } = args as { to: string, text: string, refs?: typeof ref[] }
+      if (native) {
+        try {
+          const id = await ctx.subagents.resolveName(agent!, to, signal)
+          return await ctx.subagents.sendMessage(
+            agent!, id, [{ type: 'text', text: JSON.stringify(payload) }], { signal },
+          )
+        } finally {
+          if (payload.text === pointer) sent.resolve()
+        }
+      }
       try {
-        const id = await ctx.subagents.resolveName(agent!, to, signal)
-        return await ctx.subagents.sendMessage(agent!, id, [{ type: 'text', text: JSON.stringify(payload) }], { signal })
+        return (await mesh.send(agent!, to, payload.text, payload.refs, signal)).messageId
       } finally {
         if (payload.text === pointer) sent.resolve()
       }
@@ -145,16 +205,15 @@ export async function play(t: TestContext, { native = false, cold = false, scena
   })).agent
   const root = await create('root')
   names.set(root.id, R)
+  workspaceIds.set(root.id, 'w1')
   audience.add(root.id)
   const foreign = scenario === 'foreign' || scenario === 'workspace' ? await create('other') : undefined
   if (foreign) {
     assert.equal(foreign.session.header.cwd, root.session.header.cwd)
     names.set(foreign.id, 'other')
+    workspaceIds.set(foreign.id, 'w2')
   }
   // Trusted fixture configuration, never supplied by a model.
-  const workspaces = new Map<Agent, string>([[root, 'w1']])
-  if (foreign) workspaces.set(foreign, 'w2')
-
   // Permit the second session as a reader so workspace isolation cannot pass on its ACL alone.
   if (foreign && scenario === 'workspace') audience.add(foreign.id)
   const source = { ref, body, audience, workspaceId: 'w1', signal: grant.signal }

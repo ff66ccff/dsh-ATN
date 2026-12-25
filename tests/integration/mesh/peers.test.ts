@@ -72,7 +72,7 @@ for (const scenario of ['unread', 'relay', 'denied'] as const) {
     assert.ok(k.emitted.some(c => c.name === 'mesh_send'))
     assert.deepEqual(k.direct.filter(m => m.from === from), [])
     const failure = k.results.find(r => r.name === from && r.error)
-    assert.match(failure?.value ?? '', scenario === 'denied' ? /unavailable/ : /evidence-not-owned/)
+    assert.match(failure?.value ?? '', /evidence-not-owned/)
     assert.equal(failure?.meta, undefined)
     assert.ok(k.results.every(r => r.name !== from || !JSON.stringify(r.meta ?? '').includes('accepted')))
   })
