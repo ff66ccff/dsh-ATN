@@ -9,6 +9,8 @@ import { SessionId } from '@deepseek-ai/dsh-session'
 import { Remote, TypertRemoteService, type PeerScope } from '@deepseek-ai/dsh-typert-protocol'
 import TypertRegistry from '@deepseek-ai/dsh-typert-registry'
 import { z } from 'zod'
+import AtnRuntimePlugin from '../../../src/index.ts'
+import { testConfig } from '../../fixtures/network.ts'
 
 declare module '@deepseek-ai/dsh-typert-protocol' {
   interface PrincipalMap {
@@ -95,7 +97,7 @@ async function registerSessionBaseline(
   })
 }
 
-export async function observerHost(t: TestContext) {
+export async function observerHost(t: TestContext, mode: 'baseline' | 'production' | 'unbound' = 'baseline') {
   const require = createRequire(import.meta.url)
   for (const name of ['api-gateway', 'api-remote-access', 'client-connection', 'typert-protocol', 'typert-registry']) {
     assert.equal(require(`@deepseek-ai/dsh-${name}/package.json`).version, '0.4.0-alpha.1', name)
@@ -107,7 +109,7 @@ export async function observerHost(t: TestContext) {
   await ctx.plugin(TypertGateway)
   await ctx.plugin(Connection)
 
-  const state = { loginEpoch: 2, afterRead: undefined as (() => void) | undefined }
+  const state = { loginEpoch: 2, grantEpoch: 1, loads: [] as string[], afterRead: undefined as (() => void) | undefined }
   const bindings = new WeakMap<PeerScope, ReturnType<typeof proof>>()
   function peer(origin: 'local' | 'remote' | 'api', reader?: string) {
     const client = ctx.connection.createPeer({
@@ -132,7 +134,9 @@ export async function observerHost(t: TestContext) {
   const source = {
     connectionOf: (client: PeerScope) => bindings.get(client),
     currentLoginEpoch: () => state.loginEpoch,
+    currentEpochs: () => ({ loginEpoch: state.loginEpoch, grantEpoch: state.grantEpoch }),
     async load(sessionId: string) {
+      state.loads.push(sessionId)
       const record = records.get(sessionId)
       await Promise.resolve()
       const interleave = state.afterRead
@@ -141,7 +145,15 @@ export async function observerHost(t: TestContext) {
       return record
     },
   }
-  await registerSessionBaseline(ctx, source.load, source.connectionOf, source.currentLoginEpoch)
+  if (mode === 'baseline') {
+    await registerSessionBaseline(ctx, source.load, source.connectionOf, source.currentLoginEpoch)
+  } else {
+    if (mode === 'production') ctx.provide('meshObserverSource', source)
+    // Runtime injection points are idle here. Observation must not run a turn.
+    for (const key of ['agents', 'tools', 'sessions']) ctx.provide(key, {})
+    await ctx.plugin(AtnRuntimePlugin, testConfig())
+    assert.ok(ctx.get('atn'), 'the real host plugin must be active')
+  }
 
   // The real Connection dispatcher selects Gateway's /api interceptor and
   // serializes both encodeRpcResult and rpcFailure, including the RPC envelope.
@@ -157,5 +169,5 @@ export async function observerHost(t: TestContext) {
     assert.match(response.headers.get('content-type') ?? '', /^application\/json/)
     return raw
   }
-  return { ctx, rpc, owner, peer, granted, denied, state, bindings, selected, records }
+  return { ctx, rpc, owner, peer, granted, denied, state, bindings, selected, records, source }
 }
