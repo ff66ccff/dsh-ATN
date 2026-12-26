@@ -2,7 +2,7 @@
 
 ## 1. 接手基线与验收目标
 
-**生产 Mesh 保持关闭。** 本单截至 2026-12-26，按 `origin/feat/autonomous-mesh@c72f9173bbe4f54983f164c322dac24bb8db58cc` 核实。主集成树 `E:\dsh-ATN` 由集成人维护。本文在 `E:\dsh-ATN-docs-reconcile` 的 `docs/mesh-handoff-reconcile-20261226` 单独交付。先复核第 4 节的 custody 接线，再按第 3 节复跑宿主红灯。
+**生产 Mesh 保持关闭。** 本单截至 2026-12-26，按 `origin/feat/autonomous-mesh@add716e0866f9d490380139e0df67467c0e080ed` 核实。主集成树 `E:\dsh-ATN` 由集成人维护。本文在 `E:\dsh-ATN-docs-reconcile` 的 `docs/mesh-handoff-add716e` 单独交付。先核对第 4 节的宿主探针和停止屏障，再按第 3 节复跑宿主红灯。
 
 目标是在 DSH 与 Better Sidebar 上支持单宿主、同根、本地派生的只读调查。模型可独立完成，也可自行邀请、直联、开板和收敛。复用原生 Agent、Session、收件箱及 Team。[设计 AC1–AC8](docs/specs/autonomous-mesh/design.md)、[规格](docs/specs/autonomous-mesh/spec.md)和 [T1–T6 计划](docs/specs/autonomous-mesh/tasks.md)首行均为 `Status: draft (2026-12-25)`。
 
@@ -17,7 +17,8 @@
 |---|---|---|
 | 设计与 Lean 4 | `62f4879`、`a966530`、`7ec780f`、`642e9e0`、`77ecc3b`、`f8c1208` | [证明](formal/Mesh/)与[宿主假设](docs/specs/autonomous-mesh/theory-host-boundary.md)。第二轮报告记录新增 21 条定理、审计 938 个声明。结论限于模型假设，本轮未重跑 Lean。 |
 | T1 与出站审计 | `8f4b152`、`d46255b`、`834bab2`、`fe0534b` | [原生反例](docs/specs/autonomous-mesh/t1-admission.md)、[出站清单](docs/specs/autonomous-mesh/egress-map-report.md)、[原子轮审查](docs/specs/autonomous-mesh/dsh-atomic-turn-review.md)。`upstream-patches/` 仅存实验补丁，T1c 未通过。 |
-| Custody guard | `5c87371`、`5a1e140` | [guard](src/mesh/custody/guard.ts)检查受控流、历史与异常。此基线只有测试夹具接入 guard，通用插件入口仍 pending。 |
+| Custody guard 与真实插件入口 | `5c87371`、`5a1e140`、`57bc91f`、`f8e902f`、`3eb8c9c`、`add716e` | `feat/mesh-custody-wiring-final@d0050b3` 已摘入。宿主按网络显式调用 [AtnRuntime.installMeshCustody](src/runtime.ts)，[llm/stream 中间件](src/mesh/custody/plugin.ts)通过 [guard](src/mesh/custody/guard.ts)检查历史及请求、缓冲响应，逐块复核授权，每次重试重新检查请求。未安装的网络保持原行为，T1c 仍受阻。 |
+| 历史读取授权证据 | `5710ca3` | `feat/dsh-history-doc-rebalance@b21b8d6` 的[原型报告](docs/specs/autonomous-mesh/dsh-history-authorization-poc.md)和[上游补丁](upstream-patches/dsh-history-authorization.patch)已摘入。离线验证覆盖分页、被动 `follow` 和排队交付复核，H09 仅部分验证。补丁未启用，原生恢复和模型历史再授权仍待验收。 |
 | T2 直联与修复 | `3918dfe`、`f989dd8` → `2caeadb`、`325bcba` | [修复报告](docs/specs/autonomous-mesh/t2-remediation-report.md)覆盖正文和邀请受众、当前身份与代次、精确字节范围、取消、幂等和请求前历史过滤。与 T4 共用夹具的修复已合入。 |
 | T3、生命周期与共享账本 | `003ed93`、`66c21c5`、`6186eef`、`a9666fc`、`b6a5127` | [生命周期](src/mesh/lifecycle/index.ts)串行管理启动与子树停止。`runtime-ledger-final` 已在[运行时](src/mesh/runtime.ts)为邀请、读取、发送接入共享预留和结算，重查重放回执。宿主迟到唤醒仍可启动请求。 |
 | T4 Team | `65490be`、`7faa4a4`、`2caa732` | [任务桥](src/mesh/dsh/team.ts)按调用者过滤，CAS 绑定已授权版本。[完整切片](docs/specs/autonomous-mesh/t4-report.md)保留 3 个宿主红灯。 |
@@ -29,24 +30,25 @@
 | 计量与插件审查 | `2d96da6`、`d19408d`、`acbc77a` → `5a1e140`、`0faf0a6`、`6186eef` | [原审查](docs/specs/autonomous-mesh/mesh-plugin-review.md)的 5 项失败已修复，涵盖共享异常引用、重复读键、等待累计溢出、小数费用恢复和不安全整数限额。[计量器](src/mesh/context-meter.ts)统计 UTF-8 字节。 |
 | T6 离线实验与验证 | `a960c92`、`2f1e580`、`7b701a6`、`cde719a`、`704eef3`、`8cd4b1e`、`2a13450`、`0af5589` | [计划、题库、driver 与 preflight](experiments/mesh/README.md)、[提示实验](docs/specs/autonomous-mesh/prompt-lab.md)、[拓扑模拟](experiments/mesh/topology/README.md)及[验证脚本](scripts/verify-mesh.mjs)已合入。尚未运行真实模型 benchmark。 |
 
-## 3. c72f917 实测与复现
+## 3. add716e 实测与复现
 
-Windows，Node `24.19.0`，npm `11.17.0`。根 DSH `0.2.3-alpha.4`，独立集成夹具 `0.4.0-alpha.1`。下表各组有重叠。**完整 Mesh 集成含 conformance 为 152/162，10 失败、0 跳过，退出 1。**
+Windows，Node `24.19.0`，npm `11.17.0`。根 DSH `0.2.3-alpha.4`，独立集成夹具 `0.4.0-alpha.1`。下表各组有重叠。**Mesh 集成含 conformance 串行跑了两轮，首轮 169/178，次轮 168/178，分别失败 9 项和 10 项，均为 0 跳过、退出 1。** 唯一变化是 T2 父级结算，首轮通过、次轮失败。
 
 | 本树复跑 | 结果 | 范围 |
 |---|---:|---|
-| Mesh unit | **295/295** | `tests/unit/mesh/*.test.ts`，含 events |
-| plugin-review、custody | **10/10、22/22** | 分别单跑，均包含在上行。审查回归全部通过 |
-| Mesh 集成目录 | **119/129** | 另一轮 120/129，差异仅在 T2 父级结算。两次均退出 1 |
-| 独立 conformance | **33/33** | `tests/integration/mesh-conformance.test.ts` 在目录外，已计入 162 项 |
+| Mesh unit | **296/296** | `tests/unit/mesh/*.test.ts`，含新增的 `refs` 参数声明与凭证区分用例 |
+| plugin-review、custody guard | **10/10、23/23** | 分别单跑，均包含在上行。审查回归全部通过 |
+| Mesh 集成目录 | **136/145、135/145** | 两轮合跑中 `tests/integration/mesh/*.test.ts` 的结果，已含新增的 16 项接线测试 |
+| custody-plugin | **16/16** | 另单跑[真实 Agent 接线测试](tests/integration/mesh/custody-plugin.test.ts)，覆盖网络隔离、流缓冲、撤权、卸载和重试 |
+| 独立 conformance | **33/33** | `tests/integration/mesh-conformance.test.ts` 在目录外，已计入 178 项 |
 | 旧固定上下文与信息边界 | **29/29** | 两个 legacy 保护文件 |
 | verify runner 自测 | **3/3** | `test:verify-mesh`。未运行完整 `verify:mesh` |
 | 类型检查、构建 | **均退出 0** | 本树 typecheck，构建与客户端在本树内从同一提交提取的隔离副本运行 |
 | 客户端 | **170/172** | 0 失败。未设置 `SIDEBAR_PACKAGE_DIR`，跳过 2 项 Sidebar 0.36 注册与挂载检查 |
 
-**10 项宿主红灯**按出现全部失败的那轮分组。T1 `admission` 1/4，未读正文、工具引用、组合响应均留痕。T2 `peers + recovery` 21/24，未读发送留痕、冷恢复撤权仍入箱、父级结算可能携带受保护正文。T3 `limits + stop` 12/13，停止后迟到的 `wake()` 启动新请求。T4 `team` 15/18，异步查人后关板仍可追加、投影和缓存仍含正文、模型历史仍重放。T5 `observer*` 45/45，`prompt-lab` 25/25。
+**次轮 10 项宿主红灯**分布在 T1–T4。T1 `admission` 1/4，未读正文、工具引用、组合响应均留痕。T2 `peers + recovery` 21/24，未读发送留痕、冷恢复撤权仍入箱、父级结算可能携带受保护正文。T3 `limits + stop` 12/13，停止后迟到的 `wake()` 启动新请求。T4 `team` 15/18，异步查人后关板仍可追加、投影和缓存仍含正文、模型历史仍重放。T5 `observer*` 45/45，`prompt-lab` 25/25。
 
-[父级结算断言](tests/integration/mesh/recovery.test.ts)只查收件箱。`settlement-body` 没有强制撤权或等待结算到达，偶尔通过仍须保留反例，撤权与入箱的顺序待证。此前交接提供的 273/273 和 141/151 未在本基线复现，以本节列明的测试范围和实测数为准。
+[父级结算断言](tests/integration/mesh/recovery.test.ts)只查收件箱。`settlement-body` 没有强制撤权或等待结算到达，偶尔通过仍须保留反例，撤权与入箱的顺序待证。上一基线 `c72f917` 的 Mesh 单元为 295/295，集成含 conformance 为 152/162。此次新增 1 项 guard 单元测试和 16 项插件接线集成测试。
 
 在仓库根目录分别执行，保留集成测试的非零退出码。缺夹具时先执行 `npm ci --ignore-scripts --prefix tests/integration/mesh`，避免回落到根 DSH。
 
@@ -54,6 +56,7 @@ Windows，Node `24.19.0`，npm `11.17.0`。根 DSH `0.2.3-alpha.4`，独立集�
 node --import tsx/esm --test "tests/unit/mesh/*.test.ts"
 node --import tsx/esm --test tests/unit/mesh/plugin-review.test.ts
 node --import tsx/esm --test "tests/unit/mesh/custody*.test.ts"
+node --import tsx/esm --test tests/integration/mesh/custody-plugin.test.ts
 node --import tsx/esm --test --test-concurrency=1 "tests/integration/mesh/*.test.ts" tests/integration/mesh-conformance.test.ts
 node --import tsx/esm --test tests/integration/fixed-context.test.ts tests/integration/information-boundary.test.ts
 npm run test:verify-mesh
@@ -62,23 +65,20 @@ npm run build
 npm run test:client
 ```
 
-本轮 `node tests/smoke/mesh-profile.mjs` 在 Node 版本检查处退出 3，未启动宿主。复跑需 `^24.22.3 || >=26.13.1`、已构建的插件及 `DSH_SOURCE` 指向脚本固定的干净 DSH 构建。全量 `npm test`、打包、生产 Sidebar 契约、egress 校验及真实付费模型均未在此基线复跑。
+`c72f917` 上的 `node tests/smoke/mesh-profile.mjs` 在 Node 版本检查处退出 3，未启动宿主。`add716e` 未复跑该烟测。复跑需 `^24.22.3 || >=26.13.1`、已构建的插件及 `DSH_SOURCE` 指向脚本固定的干净 DSH 构建。全量 `npm test`、打包、生产 Sidebar 契约、egress 校验及真实付费模型均未在此基线复跑。
 
 ## 4. 活跃工作树与下一步
 
-按 `git worktree list` 和分支差异记录本次核对时的本地 HEAD。**pending 均未计入 c72f917**。工作树存在只表示保留现场，未提交内容和线程运行状态须另查。
+按 `git worktree list` 和分支差异记录本次核对时的本地 HEAD。**以下两项均未计入 `add716e` 的代码与测试结果。** 分支可能仍在收尾，接手时重新核对。
 
 | 状态 | 工作树与分支 | 下一步 |
 |---|---|---|
-| pending · custody wiring | `E:\dsh-ATN-custody` · `feat/mesh-custody-wiring-final@d0050b3` | 优先核对 `src/mesh/custody/plugin.ts`、根入口及 `custody-plugin.test.ts`，验证请求、流缓冲、重试、撤权与卸载。避免重复摘入旧 rebalance。 |
-| pending · host probes | `E:\dsh-ATN-host-probes` · `feat/mesh-host-contract-probes@4ff1e0b` | 对照 Session 写入、子级结算与根请求计数，审查与 T2/T3 共用的夹具和锁文件。 |
-| pending · stop | `E:\dsh-ATN-stop-doc` · `feat/dsh-stop-barrier-poc@03eef82` | 文档树仍在起点。复核迟到唤醒、停止后禁止新启动及在途结算证据。 |
-| pending · history | `E:\dsh-ATN-history-doc` · `feat/dsh-history-doc-rebalance@b21b8d6` | 核对历史分页、固定游标重读、follow 首帧与撤权。区分补丁证据与原生能力。 |
-| pending · 撤权复核 | `E:\dsh-ATN-revocation-doc` · `feat/dsh-revocation-poc@c4cedf0` | 核对冷恢复最终入箱前的授权与残留副作用，协调 `peer-kernel.ts`。 |
+| pending · host probes rebalance | `E:\dsh-ATN-host-probes` · `feat/mesh-host-probes-rebalance@51d58ee` | 对照 Session 写入、子级结算与根请求计数，审查与 T2/T3 共用的夹具和锁文件。 |
+| pending · stop barrier | `E:\dsh-ATN-stop-doc` · `feat/dsh-stop-barrier-poc@32829f6` | 复核离线报告与补丁，重点检查迟到唤醒、停止后禁止新启动及在途结算。 |
 
 共享账本 `feat/mesh-runtime-ledger-final`、Profile `feat/mesh-dsh-profile-smoke`、UI `feat/mesh-ui-remote-rebalance`、事件 `feat/mesh-events-rebalance` 的相应改动已摘入。保留的旧工作树勿重复合并。
 
-下一会话优先用 `ff-debug` 固定 T2 结算时序。接手先 `git fetch origin`、`git status -sb`、`git worktree list`，再用 `git log --left-right --cherry-pick --oneline origin/feat/autonomous-mesh...feat/mesh-custody-wiring-final` 核对候选差异。集成人按红灯、修复、报告顺序逐片复核，合入后重跑第 3 节，核对实际失败集合。T6 先冻结预算、题簇、判分和计价，再按授权决定是否实跑。
+下一会话优先用 `ff-debug` 固定 T2 结算时序。接手先 `git fetch origin`、`git status -sb`、`git worktree list`，再用 `git log --left-right --cherry-pick --oneline origin/feat/autonomous-mesh...feat/mesh-host-probes-rebalance` 核对候选差异。集成人按红灯、修复、报告顺序逐片复核，合入后重跑第 3 节，核对实际失败集合。T6 先冻结预算、题簇、判分和计价，再按授权决定是否实跑。
 
 ## 5. 不可越过的边界与交接纪律
 
