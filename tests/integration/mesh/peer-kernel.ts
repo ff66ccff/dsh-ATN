@@ -45,7 +45,7 @@ const output = {
   render: (_: unknown, value: unknown) => [{ type: 'text' as const, text: String(value) }],
 }
 function rootIdForId(id: string, names: ReadonlyMap<string, string>): string {
-  return names.get(id) === R ? id : 'root'
+  return names.get(id) === R || names.get(id) === 'other' ? id : 'root'
 }
 
 export async function play(t: TestContext, { native = false, cold = false, scenario = 'normal' }: Options = {}) {
@@ -139,7 +139,17 @@ export async function play(t: TestContext, { native = false, cold = false, scena
   names.set(root.id, R)
   workspaceIds.set(root.id, 'w1')
   audience.add(root.id)
-  const resources = peerResources(ctx, () => root, 't2')
+  const foreign = scenario === 'foreign' || scenario === 'workspace' ? await create('other') : undefined
+  if (foreign) {
+    assert.equal(foreign.session.header.cwd, root.session.header.cwd)
+    names.set(foreign.id, 'other')
+    workspaceIds.set(foreign.id, 'w2')
+  }
+  // Trusted fixture configuration, never supplied by a model.
+  // Permit the second session as a reader so workspace isolation cannot pass on its ACL alone.
+  if (foreign && scenario === 'workspace') audience.add(foreign.id)
+  const caller = scenario === 'workspace' ? foreign! : root
+  const resources = peerResources(ctx, () => caller, 't2')
   const readWorkspaces = new Set<string>()
   const policy = {
     resources,
@@ -226,15 +236,6 @@ export async function play(t: TestContext, { native = false, cold = false, scena
 
   registerPeerControls(ctx, mesh, native, errors, sent, 'range-and-key')
 
-  const foreign = scenario === 'foreign' || scenario === 'workspace' ? await create('other') : undefined
-  if (foreign) {
-    assert.equal(foreign.session.header.cwd, root.session.header.cwd)
-    names.set(foreign.id, 'other')
-    workspaceIds.set(foreign.id, 'w2')
-  }
-  // Trusted fixture configuration, never supplied by a model.
-  // Permit the second session as a reader so workspace isolation cannot pass on its ACL alone.
-  if (foreign && scenario === 'workspace') audience.add(foreign.id)
   const source = { ref, body, audience, workspaceId: 'w1', signal: grant.signal }
 
   model.respond = async request => {
@@ -310,7 +311,6 @@ export async function play(t: TestContext, { native = false, cold = false, scena
   const start = (agent: Agent) => agent.send(createUserMessage({
     source: { kind: 'user' }, content: [{ type: 'text', text: 'T2-ROOT-PRIVATE' }],
   }), 'next-turn', true)
-  const caller = scenario === 'workspace' ? foreign! : root
   start(caller)
   await caller.whenIdle()
   while (await ctx.subagents.waitForTreeWork(caller)) await caller.whenIdle()
@@ -333,13 +333,13 @@ export async function play(t: TestContext, { native = false, cold = false, scena
     assert.deepEqual(request.tools?.map(t => t.name), ['mesh_invite', 'mesh_open', 'mesh_send'])
     assert.equal(Buffer.byteLength(JSON.stringify(request.tools)), 1183)
   }
-  const usage = resources.ledger.totalsAt({ treeId: root.id, runId: resources.runId })
+  const usage = resources.ledger.totalsAt({ treeId: caller.id, runId: resources.runId })
   return { starts, inbox, direct, results, requests, historyAttempts, events, emitted, usage, readWorkspaces, revoked: source.signal.aborted }
 }
 
 export function peerResources(
   ctx: Awaited<ReturnType<typeof host>>['ctx'], root: () => Agent, runId: string,
-): MeshResources<Agent> & { ledger: ResourceLedger } {
+): MeshResources<Agent> {
   const ledger = new ResourceLedger({
     limits: { tokens: 0, requests: 24, derivations: 3, childSlots: 3, externalCost: 0 },
   })
@@ -390,7 +390,7 @@ export function registerPeerControls(
         return child.name
       }
       return mesh.invite(agent!, [{ type: 'text', text: question }], ctx.subagents.resolveMaxDepth() ?? 1,
-        signal, operation.get(agent!.id))
+        signal, operation.get(agent!.id)!)
     },
   })
   ctx.tools.register({
@@ -410,7 +410,7 @@ export function registerPeerControls(
       if (extended) assert.equal(requested.id, ref.id)
       else assert.deepEqual(args, { ref })
       if (native) return body
-      return (await mesh.open(agent!, requested, signal, operation.get(agent!.id))).text
+      return (await mesh.open(agent!, requested, signal, operation.get(agent!.id)!)).text
     },
   })
   ctx.tools.register({
@@ -442,7 +442,7 @@ export function registerPeerControls(
         }
       }
       try {
-        return (await mesh.send(agent!, to, payload.text, payload.refs, signal, operation.get(agent!.id), key)).messageId
+        return (await mesh.send(agent!, to, payload.text, payload.refs, signal, operation.get(agent!.id)!, key)).messageId
       } finally {
         if (payload.text === pointer) sent.resolve()
       }
