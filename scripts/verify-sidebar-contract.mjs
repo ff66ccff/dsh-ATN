@@ -1,17 +1,18 @@
 /** Check the consumer projection against the provider's real declaration graph. */
 import ts from 'typescript'
-import { readFile, writeFile, mkdir } from 'node:fs/promises'
+import { readFile, writeFile, mkdir, mkdtemp } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { resolve, sep } from 'node:path'
-import { verifiedSidebarPackage } from './sidebar-compatibility.mjs'
+import { sidebarPeerTypes, verifiedSidebarPackage } from './sidebar-compatibility.mjs'
 
 const { manifest, declarationDirectory, declarationBasis } = await verifiedSidebarPackage()
-const declaration = resolve(declarationDirectory, 'lib/types/client/service.d.ts')
+const declaration = resolve(declarationDirectory, manifest.exports['./client/service'].types)
 const projection = resolve('src/client/better-sidebar-contract.d.ts')
-const fixture = resolve('.scratch/sidebar-contract-check.ts')
 await mkdir(resolve('.scratch'), { recursive: true })
-await writeFile(fixture, `import type { TabDescriptor as Published, TabComponentProps as PublishedProps } from ${JSON.stringify(declaration.replaceAll('\\', '/'))}
-import type { TabDescriptor as Projected, TabComponentProps as ProjectedProps } from 'dsh-better-sidebar'
+const fixture = resolve(await mkdtemp(resolve('.scratch/sidebar-contract-')), 'check.ts')
+await writeFile(fixture, `import type { TabDescriptor as Published, TabComponentProps as PublishedProps,
+  BetterSidebarService, SIDEBAR_SERVICE_VERSION } from ${JSON.stringify(declaration.replaceAll('\\', '/'))}
+import type { TabDescriptor as Projected, TabComponentProps as ProjectedProps, BetterSidebarRegistration } from 'dsh-better-sidebar'
 // Structural assignability alone would silently accept a renamed optional key.
 type SupportedKeys = Pick<Published, keyof Projected>
 type SupportedPropKeys = Pick<PublishedProps, keyof ProjectedProps>
@@ -24,6 +25,12 @@ type ResolvedDescriptorFields = Assert<ConcreteFields<SupportedKeys>>
 type ResolvedProps = Assert<IsNotAny<PublishedProps>>
 type ResolvedPropFields = Assert<ConcreteFields<SupportedPropKeys>>
 type ResolvedComponentInput = Assert<IsNotAny<Parameters<Published['component']>[0]>>
+type Register = BetterSidebarService['registerTab']
+type ResolvedRegister = Assert<IsNotAny<Register>>
+type ResolvedDisposer = Assert<IsNotAny<ReturnType<Register>>>
+type Version = Assert<typeof SIDEBAR_SERVICE_VERSION extends ${JSON.stringify(manifest.version)} ? true : false>
+declare const service: BetterSidebarService
+const registration: BetterSidebarRegistration = service
 declare const descriptor: Projected
 const accepted: Published = descriptor
 // The provider calls our component, so its props must satisfy our read-only projection.
@@ -31,13 +38,12 @@ declare const props: PublishedProps
 const received: ProjectedProps = props
 void accepted
 void received
+void registration
 `)
 const program = ts.createProgram([fixture, projection], {
   strict: true, skipLibCheck: true, noEmit: true, module: ts.ModuleKind.NodeNext,
   moduleResolution: ts.ModuleResolutionKind.NodeNext, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2023,
-  // The isolated provider ships React's runtime, not its dev-only typings. Use the
-  // consumer's locked types even when the provider is outside the workspace.
-  paths: { 'dsh-better-sidebar': [projection], react: [resolve('node_modules/@types/react/index.d.ts')] },
+  paths: { 'dsh-better-sidebar': [projection], ...sidebarPeerTypes },
 })
 const diagnostics = ts.getPreEmitDiagnostics(program)
 const checker = program.getTypeChecker()
@@ -55,7 +61,7 @@ for (const source of program.getSourceFiles()) {
   visit(source)
 }
 if (diagnostics.length || unresolvedImports.length) {
-  console.error('SIDEBAR_CONTRACT_REJECTED: consumer TabDescriptor or TabComponentProps differs from the provider API')
+  console.error('SIDEBAR_CONTRACT_REJECTED: consumer tab or registration differs from the provider API')
   if (unresolvedImports.length) console.error('Unresolved provider declarations: ' + unresolvedImports.join('; '))
   console.error(ts.formatDiagnosticsWithColorAndContext(diagnostics, {
     getCanonicalFileName: value => value, getCurrentDirectory: () => process.cwd(), getNewLine: () => '\n',
@@ -65,4 +71,5 @@ if (diagnostics.length || unresolvedImports.length) {
   declarationSha256: createHash('sha256').update(await readFile(declaration)).digest('hex'),
   consumerDescriptorAssignableToPublished: true, consumerKeysExistInPublished: true,
   consumerPropsAcceptPublishedProps: true, consumerPropKeysExistInPublished: true,
-  scope: 'Public TabDescriptor and consumed TabComponentProps only; not whole-provider or host activation.' }, null, 2))
+  consumerRegistrationCompatible: true,
+  scope: 'Public tab and registration types only; not whole-provider or host activation.' }, null, 2))
