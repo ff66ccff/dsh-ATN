@@ -4,7 +4,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { after } from 'node:test'
-import { createTaskbankMeshCell } from '../../../experiments/mesh/arm-m-live.ts'
+import { createTaskbankMeshCell, rawMeshClient } from '../../../experiments/mesh/arm-m-live.ts'
+import { modelTools } from '../../../src/mesh/protocol/index.ts'
 import { loadTaskbank } from '../../../experiments/mesh/corpus/taskbank.ts'
 import { createAstraRawResponsesTransport } from '../../../experiments/mesh/raw-responses-transport.ts'
 
@@ -83,6 +84,24 @@ test('verified serial cell uses raw SSE once per turn, keeps the oracle private 
   assert.ok(!JSON.stringify(result).includes(endpoint))
   assert.throws(() => createTaskbankMeshCell({ ...input, registeredSha256: '0'.repeat(64) }))
   assert.throws(() => createTaskbankMeshCell({ ...input, questionId: 'absent' }))
+})
+
+test('the raw client itself never returns an invalid tool or mixed answer as a ModelOutput', async () => {
+  const { transport } = fake(
+    tool('query', { view: 'peers', actor: 'p2' }),
+    '{"type":"text","text":"{}","grant":true}',
+    '{"type":"tool-call","name":"record","arguments":"{\\"action\\":\\"create\\",\\"action\\":\\"claim\\"}"}',
+  )
+  const client = rawMeshClient(transport)
+  for (let i = 0; i < 3; i++) {
+    const result = await client.complete({
+      model: 'ccs-pirte-copy/gpt-6.3-astra', reasoning: 'max', messages: [], tools: modelTools,
+      seed: 17, parallelToolCalls: false, maxInputTokens: 9000, maxOutputTokens: 1000, maxResponseBytes: 4096,
+    }, new AbortController().signal, 'turn-' + i)
+    assert.equal(result.output, null)
+    assert.equal(result.usage.inputTokens, 18)
+    assert.equal(result.usage.costMicroUsd, null)
+  }
 })
 
 test('root can submit immediately but an unread oracle earns no credit', async () => {
