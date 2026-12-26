@@ -1,7 +1,7 @@
 /** Reviewed provider versions; the optional peer must describe exactly this set. */
 import ts from 'typescript'
 import { existsSync } from 'node:fs'
-import { access, readFile, mkdir, mkdtemp } from 'node:fs/promises'
+import { readFile, mkdir, mkdtemp, stat } from 'node:fs/promises'
 import { isDeepStrictEqual } from 'node:util'
 import { isAbsolute, resolve } from 'node:path'
 
@@ -58,12 +58,13 @@ export async function verifiedSidebarPackage() {
   }
   let declarationDirectory = directory
   let declarationBasis = 'published'
-  try {
-    await access(resolve(directory, service.types))
-  } catch (error) {
-    if (error.code !== 'ENOENT' || existsSync(resolve(directory, 'lib/client.js'))) {
-      reject({ message: 'Sidebar 发布包缺少可读取的服务声明。' })
+  const clientFiles = [service.types, service.default, manifest.exports['./client'].types]
+  if (clientFiles.some(file => existsSync(resolve(directory, file)))) {
+    for (const file of clientFiles) {
+      const info = await stat(resolve(directory, file)).catch(() => undefined)
+      if (!info?.isFile() || !info.size) reject({ file, message: 'Sidebar 发布包缺少客户端文件。' })
     }
+  } else {
     // Build the real source declaration graph, including its transitive types.
     // A matching service.ts alone cannot prove imported types are unchanged.
     await mkdir(resolve('.scratch'), { recursive: true })

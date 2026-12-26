@@ -27,7 +27,10 @@ type ResolvedPropFields = Assert<ConcreteFields<SupportedPropKeys>>
 type ResolvedComponentInput = Assert<IsNotAny<Parameters<Published['component']>[0]>>
 type Register = BetterSidebarService['registerTab']
 type ResolvedRegister = Assert<IsNotAny<Register>>
+type ResolvedTabInput = Assert<IsNotAny<Parameters<Register>[0]>>
 type ResolvedDisposer = Assert<IsNotAny<ReturnType<Register>>>
+// Assignment to a void callback alone would silently accept an async disposer.
+type SyncDisposer = Assert<ReturnType<ReturnType<Register>> extends void ? true : false>
 type Version = Assert<typeof SIDEBAR_SERVICE_VERSION extends ${JSON.stringify(manifest.version)} ? true : false>
 declare const service: BetterSidebarService
 const registration: BetterSidebarRegistration = service
