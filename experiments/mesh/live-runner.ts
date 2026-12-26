@@ -1,18 +1,18 @@
 import { createHash } from 'node:crypto'
 import { integer, makePlan } from './plan.ts'
 import { accounting, hardStop, type Cell } from './live-budget.ts'
-import { kindSchema, openJournal, quoteSchema, replySchema, type LiveEvent } from './live-journal.ts'
+import { kindSchema, openJournal, quoteSchema, replySchema, tokenBoundsSchema, type LiveEvent } from './live-journal.ts'
 import type { Run } from './stats.ts'
 
 const route = { model: 'ccs-pirte-copy/gpt-6.3-astra', reasoning: 'max' } as const
 type Call = { id: string, kind: 'main' | 'title' | 'auxiliary', prompt: string }
 type Request = typeof route & Omit<Call, 'id'> & { idempotencyKey: string, attempt: number }
-type Quote = { maxInputTokens: number, maxOutputTokens: number, maxCostMicroUsd: number }
+type TokenBounds = { maxInputTokens: number, maxOutputTokens: number }
 
 export interface ModelClient {
   // Pure, local upper bound for ONE physical attempt, including all fixed charges.
-  quote(request: Readonly<Request>): Omit<Quote, 'maxCostMicroUsd'> & { maxCostMicroUsd: number | null } | null
-  send(request: Readonly<Request & Quote & { signal: AbortSignal }>): Promise<{
+  quote(request: Readonly<Request>): (TokenBounds & { maxCostMicroUsd?: number | null }) | null
+  send(request: Readonly<Request & TokenBounds & { maxCostMicroUsd: number | null, signal: AbortSignal }>): Promise<{
     status: 'ok' | 'retryable' | 'failed'
     text?: string
     usage?: { inputTokens: number, outputTokens: number }
@@ -27,18 +27,31 @@ export interface LiveHost extends Cell {
   read(bytes: number): void
 }
 
-export interface LiveOptions {
+interface Schedule {
   manifest: unknown
   registeredSha256: string
   journalPath: string
   mode: 'create' | 'resume'
   client: ModelClient
   runCell(host: LiveHost): Promise<'success' | 'failure' | 'missing'>
-  maxCellCostMicroUsd: number
   priorCostMicroUsd?: number
   concurrency?: number
   signal?: AbortSignal
   onWarning?(exposureMicroUsd: number): void
+}
+
+// Waive money only. The registered tree limits and usage receipts remain mandatory.
+export type LiveOptions = Schedule & (
+  | { waiver?: never, maxCellCostMicroUsd: number }
+  | { waiver: 'unpriced-unlimited', maxCellCostMicroUsd?: number }
+)
+
+type LiveResult<Cost> = {
+  reason: 'complete' | 'cancelled' | Extract<LiveEvent, { type: 'stop' }>['reason']
+  warned: boolean
+  spentMicroUsd: Cost
+  heldMicroUsd: Cost
+  rows: Run[]
 }
 
 const stopped = new Error('cell-stopped')
@@ -91,14 +104,17 @@ function interruptible<T>(work: Promise<T>, signal: AbortSignal) {
 
 function configure(options: LiveOptions) {
   try {
-    const { manifest, registeredSha256, mode } = options
+    const { manifest, registeredSha256, mode, waiver } = options
+    if (waiver !== undefined && waiver !== 'unpriced-unlimited') throw new Error()
     if (typeof registeredSha256 !== 'string' || !['create', 'resume'].includes(mode)) throw new Error()
     const plan = makePlan(manifest, registeredSha256)
     integer(plan.manifest.limits.elapsedMs, 1, 2_147_483_647)
     const header = {
       version: 1, planSha256: plan.sha256, ...route,
-      priorCostMicroUsd: integer(options.priorCostMicroUsd === undefined ? 0 : options.priorCostMicroUsd),
-      maxCellCostMicroUsd: integer(options.maxCellCostMicroUsd),
+      ...(waiver ? { waiver, priorCostMicroUsd: null, maxCellCostMicroUsd: null } : {
+        priorCostMicroUsd: integer(options.priorCostMicroUsd === undefined ? 0 : options.priorCostMicroUsd),
+        maxCellCostMicroUsd: integer(options.maxCellCostMicroUsd),
+      }),
       concurrency: integer(options.concurrency === undefined ? 8 : options.concurrency, 1, 8),
     }
     return { plan, header }
@@ -107,12 +123,16 @@ function configure(options: LiveOptions) {
   }
 }
 
-export async function runLive(options: LiveOptions) {
+export function runLive(options: LiveOptions & { waiver?: never }): Promise<LiveResult<number>>
+export function runLive(options: LiveOptions & { waiver: 'unpriced-unlimited' }): Promise<LiveResult<null>>
+export function runLive(options: LiveOptions): Promise<LiveResult<number | null>>
+export async function runLive(options: LiveOptions): Promise<LiveResult<number | null>> {
   const { plan, header } = configure(options)
   const { client, runCell, signal: external, onWarning } = options
   const { limits, maxMicroUsdPerToken } = plan.manifest
-  const cellLimit = Math.min(header.maxCellCostMicroUsd, limits.tokens * (maxMicroUsdPerToken ?? 0))
-  const book = accounting(plan, cellLimit, header.priorCostMicroUsd)
+  const waived = header.maxCellCostMicroUsd === null
+  const cellLimit = waived ? null : Math.min(header.maxCellCostMicroUsd, limits.tokens * (maxMicroUsdPerToken ?? 0))
+  const book = accounting(plan, cellLimit, header.priorCostMicroUsd ?? 0)
   const { total, cells, trees } = book
   const journal = openJournal(options.journalPath, options.mode, header, book.apply)
   const controller = new AbortController()
@@ -175,7 +195,8 @@ export async function runLive(options: LiveOptions) {
         active()
         let quote
         try {
-          quote = quoteSchema.parse(client.quote(request))
+          const bounds = client.quote(request)
+          quote = waived ? { ...tokenBoundsSchema.parse(bounds), maxCostMicroUsd: null } : quoteSchema.parse(bounds)
         } catch {
           stop('unknown-price')
           throw stopped
@@ -210,7 +231,7 @@ export async function runLive(options: LiveOptions) {
           const tokens = integer(reply.usage.inputTokens + reply.usage.outputTokens)
           integer(tree.usage.tokens + tokens)
           if (!tokens && reply.status === 'ok') throw stopped
-          if (reply.costMicroUsd < 0 || !Number.isSafeInteger(total.spentMicroUsd + reply.costMicroUsd)) {
+          if (!waived && (reply.costMicroUsd < 0 || !Number.isSafeInteger(total.spentMicroUsd + reply.costMicroUsd))) {
             record({ type: 'unpriced', index, key, ...reply.usage })
             throw stopped
           }
@@ -218,7 +239,8 @@ export async function runLive(options: LiveOptions) {
           stop('unknown-usage')
           throw stopped
         }
-        const { status, usage, costMicroUsd } = reply
+        const { status, usage } = reply
+        const costMicroUsd = waived ? null : reply.costMicroUsd
         record({ type: 'settle', index, key, status, ...usage, costMicroUsd })
         if (tree.breached) {
           halt('over-budget')
@@ -286,7 +308,7 @@ export async function runLive(options: LiveOptions) {
     if (total.warned && options.mode === 'create') warn()
     if (total.stop) cancel()
     if (total.spentMicroUsd >= hardStop) stop('hard-stop')
-    if (maxMicroUsdPerToken === null) stop('unknown-price')
+    if (!waived && maxMicroUsdPerToken === null) stop('unknown-price')
     for (const [index, tree] of trees) {
       if (tree.pending.size) stop('unknown-usage')
       if (!tree.outcome) record({ type: 'finish', index, outcome: 'missing', elapsedMs: tree.usage.elapsedMs })
@@ -303,8 +325,8 @@ export async function runLive(options: LiveOptions) {
     if (failed || workers.some(w => w.status === 'rejected')) throw stopped
     const reason = total.stop ?? (controller.signal.aborted ? 'cancelled' : 'complete')
     return {
-      reason, warned: total.warned, spentMicroUsd: total.spentMicroUsd,
-      heldMicroUsd: total.heldMicroUsd, rows: book.rows(),
+      reason, warned: total.warned, spentMicroUsd: waived ? null : total.spentMicroUsd,
+      heldMicroUsd: waived ? null : total.heldMicroUsd, rows: book.rows(),
     }
   } catch {
     throw new Error('journal-unavailable')
