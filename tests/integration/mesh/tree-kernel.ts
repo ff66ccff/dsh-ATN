@@ -148,5 +148,6 @@ export async function tree(t: FixtureScope, { requests = 12, loseSecondReceipt =
     return result.stopReason
   }
   return { ctx, model, root, peer, mesh, stop, invite, seed, name, settle, effects, running, delivered, ledger, entries, totals,
+    completed: () => ends.filter(e => e.stopReason === 'completed').length,
     peak: () => peak, events: () => events }
 }

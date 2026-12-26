@@ -70,9 +70,9 @@ export async function play(t: FixtureScope, { native = false, cold = false, scen
   const inbox: { from: string, to: string, kind: string, id: string, content: string, at: number }[] = []
   const claimed: string[] = []
   const requests: { name: string, input: string, at: number }[] = []
-  const results: { name: string, value: string, error: boolean, meta: unknown, at: number }[] = []
+  const results: { name: string, value: string, error: boolean, meta: unknown, at: number, seq: number, callId: string }[] = []
   const events: { name: string, type: string, at: number, seq: number, session: string }[] = []
-  const insertionSeq = new Map<string, number>()
+  const insertions = new Map<string, { session: string, sender: string, seq: number, at: number }>()
   let tick = 0
   let revokedAt: number | undefined
   grant.signal.addEventListener('abort', () => { revokedAt = ++tick })
@@ -106,12 +106,17 @@ export async function play(t: FixtureScope, { native = false, cold = false, scen
     const name = names.get(session.id)!
     events.push({ name, type: event.type, at: ++tick, seq: event.seq, session: session.id })
     if (event.type === 'agent/inbox/spliced') {
-      for (const message of event.data.inserted) insertionSeq.set(message.id, event.seq)
+      for (const { id, source } of event.data.inserted) {
+        if (source.kind === 'agent-message') {
+          insertions.set(id, { session: session.id, sender: source.senderSessionId, seq: event.seq, at: tick })
+        }
+      }
     }
     if (event.type === 'tool/result') {
       const { message, meta } = event.data
       if (scenario === 'history' && name === A && JSON.stringify(message.content).includes(body)) grant.abort()
-      results.push({ name, value: JSON.stringify(message.content), error: !!message.isError, meta, at: tick })
+      results.push({ name, value: JSON.stringify(message.content), error: !!message.isError, meta,
+        at: tick, seq: event.seq, callId: message.toolCallId })
     }
   })
 
@@ -343,7 +348,7 @@ export async function play(t: FixtureScope, { native = false, cold = false, scen
   }
   const usage = resources.ledger.totalsAt({ treeId: caller.id, runId: resources.runId })
   return { starts, inbox, direct, results, requests, historyAttempts, events, emitted, usage, readWorkspaces,
-    insertionSeq, revokedAt, revoked: source.signal.aborted }
+    insertions, revokedAt, revoked: source.signal.aborted }
 }
 
 export function peerResources(
