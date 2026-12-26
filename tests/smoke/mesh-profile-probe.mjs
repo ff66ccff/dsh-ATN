@@ -14,7 +14,7 @@ const require = createRequire(join(cli, 'package.json'))
 const { runProfile } = await import(pathToFileURL(join(cli, 'lib/profile-boot.js')))
 const { loadLayeredEnv, loadOverlayPatches, composeEntries, readProfilePatches, recomposeProfile } =
   require('@deepseek-ai/dsh-app-boot')
-const { LlmAdapter, createUserMessage } = require('@deepseek-ai/dsh-llm')
+const { LlmAdapter, createUserMessage, isAgentLoopRequest } = require('@deepseek-ai/dsh-llm')
 const log = value => console.log('MESH_PROFILE ' + JSON.stringify(value))
 const preset = 'autonomous-mesh'
 const profile = 'mesh-smoke'
@@ -30,12 +30,13 @@ buildSync({
   bundle: true, format: 'esm', platform: 'node', target: 'es2023', outfile: observer,
   alias: { '@deepseek-ai/dsh-typert-protocol': pathToFileURL(protocol).href }, external: ['file:*'],
 })
+const toolsUrl = new URL('./mesh-profile-tools.mjs', import.meta.url).href
 const experimental = {
   insert: [
     { id: 'mesh-observer-smoke', name: pathToFileURL(observer).href },
     { id: 'preset-mesh-smoke', name: '@deepseek-ai/dsh-agent-preset',
       config: { id: preset, name: 'Mesh (smoke only)', plugins: [
-        { id: 'mesh-tools', name: new URL('./mesh-profile-tools.mjs', import.meta.url).href },
+        { id: 'mesh-tools', name: toolsUrl },
       ] } },
   ],
 }
@@ -55,18 +56,24 @@ class LocalScript extends LlmAdapter {
   }
   async *stream(request) {
     this.requests.push(request)
-    const invoke = request.tools?.some(tool => tool.name === 'mesh_open')
-      && !this.requests.slice(0, -1).some(previous => previous.sessionId === request.sessionId && previous.purpose === undefined)
-    const denied = request.sessionId.startsWith('denied-') && request.purpose === undefined
+    const invoke = isAgentLoopRequest(request) && request.tools?.some(tool => tool.name === 'mesh_open')
+      && !this.requests.slice(0, -1).some(previous => previous.sessionId === request.sessionId && isAgentLoopRequest(previous))
+    const denied = invoke && request.sessionId.startsWith('denied-')
     const block = invoke
       ? { type: 'tool-call', id: 'read-1', name: 'mesh_open', arguments: '{"ref":{"id":"fixture","version":"1"}}' }
       : { type: 'text', text: 'done' }
-    if (denied) block.arguments = '{"ref":{"id":"fixture","version":"1"},"refs":[{"id":"unread","version":"1"}]}'
-    yield { type: 'block-start', blockType: block.type, index: 0 }
+    // Keep the same valid tool call. Only the preceding split, unowned claim differs.
+    if (denied) {
+      yield { type: 'block-start', blockType: 'text', index: 0 }
+      for (const text of ['[source:un', 'read@1]']) yield { type: 'text-delta', index: 0, text }
+      yield { type: 'block-end', index: 0, block: { type: 'text', text: '[source:unread@1]' } }
+    }
+    const index = denied ? 1 : 0
+    yield { type: 'block-start', blockType: block.type, index }
     yield invoke
-      ? { type: 'tool-call-delta', index: 0, id: block.id, name: block.name, argumentsDelta: block.arguments }
-      : { type: 'text-delta', index: 0, text: block.text }
-    yield { type: 'block-end', index: 0, block }
+      ? { type: 'tool-call-delta', index, id: block.id, name: block.name, argumentsDelta: block.arguments }
+      : { type: 'text-delta', index, text: block.text }
+    yield { type: 'block-end', index, block }
     yield { type: 'finish', reason: { kind: invoke ? 'tool-calls' : 'stop' } }
   }
 }
@@ -81,7 +88,12 @@ async function roster(enabled) {
   assert.equal(ctx.agentPresets.defaultId, 'standard')
   assert.equal(mesh.length, enabled ? 1 : 0)
   assert.equal(mesh[0]?.broken, undefined)
-  assert.equal(ctx.agentPresets.inspectCompositions().filter(row => row.id === preset).length, mesh.length)
+  const active = ctx.agentPresets.inspectCompositions().filter(row => row.id === preset)
+  assert.equal(active.length, mesh.length)
+  if (enabled) {
+    assert.deepEqual(active[0].modules.map(row => row.moduleName), [toolsUrl])
+    assert.deepEqual(active[0].leakedServices, [])
+  }
   assert.equal(ctx.tools.getAll().some(tool => tool.name.startsWith('mesh_')), false)
   if (!enabled) assert.equal(ctx.get('meshObserver'), undefined)
 }
@@ -95,14 +107,15 @@ async function turn(sessionId, id) {
   try {
     handle.agent.followup(createUserMessage({ content: [{ type: 'text', text: 'Read fixture.' }], source: { kind: 'user' } }))
     await handle.agent.whenIdle()
-    const requests = adapter.requests.filter(request => request.sessionId === sessionId && request.purpose === undefined)
+    const requests = adapter.requests.filter(request => request.sessionId === sessionId && isAgentLoopRequest(request))
     assert.ok(requests.length, 'missing AgentLoop adapter request for ' + sessionId)
     const tools = requests[0].tools ?? []
     const names = tools.map(tool => tool.name).sort()
     const schema = JSON.stringify(tools)
     log({ sessionId, names, bytes: Buffer.byteLength(schema), sha256: createHash('sha256').update(schema).digest('hex'),
-      requests: requests.length, streams: streams.filter(value => value === sessionId).length })
-    assert.ok(streams.includes(sessionId))
+      requests: requests.length, streams: streams.filter(value => value === sessionId).length,
+      meshDispatches: calls.filter(value => value === sessionId).length })
+    assert.equal(streams.filter(value => value === sessionId).length, requests.length)
     if (id === 'standard') {
       assert.ok(names.length > 0)
       assert.deepEqual(names.filter(name => name.startsWith('mesh_')), [])
@@ -116,18 +129,23 @@ async function turn(sessionId, id) {
         assert.equal(requests.length, 1)
         assert.equal(calls.includes(sessionId), false)
         assert.equal(types.includes('tool/call'), false)
-        assert.match(JSON.stringify(events), /evidence-not-owned/)
-        assert.doesNotMatch(JSON.stringify(events), /unread/)
+        const end = events.findLast(event => event.type === 'turn/end')
+        assert.equal(end?.data.reason.error?.message, 'evidence-not-owned')
+        assert.ok(!JSON.stringify(events).includes('unread'))
         return
       }
       assert.equal(requests.length, 2)
-      assert.match(JSON.stringify(requests[1].messages), /PROFILE_READ_OK/)
+      const result = requests[1].messages.find(message => message.role === 'tool')
+      assert.ok(result && !result.isError, 'expected successful tool result in next request')
+      assert.deepEqual(result.content, [{ type: 'text', text: 'PROFILE_READ_OK' }])
       assert.deepEqual(calls.filter(value => value === sessionId), [sessionId])
       const owner = ctx.connection.createPeer({ principal: { kind: 'owner' } })
       const other = ctx.connection.createPeer({ principal: { kind: 'owner' } })
       const snapshot = (peer, target = sessionId) => ctx.typertGateway.invoke({
         peer, namespace: 'meshObserver', method: 'snapshot', args: { target: { sessionId: target } },
       })
+      const visitor = ctx.connection.createPeer({ principal: { kind: 'smoke-visitor' } })
+      await assert.rejects(snapshot(visitor), { code: 'remote-access/denied' })
       const observer = ctx.get('meshObserver')
       assert.ok(observer, 'missing test observer')
       const revoke = observer.bindReader(owner, sessionId)
@@ -150,7 +168,7 @@ try {
   log({ bundles: ctx.profileContext.startedBundles, productionRows: bundle.map(row => row.id) })
   ctx.llm.registerAdapter(['profile-smoke'], adapter)
   ctx.on('llm/stream', async function* (request, next) {
-    streams.push(request.sessionId)
+    if (isAgentLoopRequest(request)) streams.push(request.sessionId)
     yield* next()
   })
   ctx.on('tools/execute', async (exec, next) => {
@@ -167,7 +185,15 @@ try {
       assert.deepEqual(result.warnings, [])
       await roster(enabled)
       await turn((enabled ? 'mesh-' : 'standard-') + pass, enabled ? preset : 'standard')
-      if (enabled) await turn('denied-' + pass, preset)
+      if (enabled) {
+        await turn('denied-' + pass, preset)
+        await turn('standard-during-' + pass, 'standard')
+      } else {
+        const peer = ctx.connection.createPeer({ principal: { kind: 'owner' } })
+        await assert.rejects(ctx.typertGateway.invoke({
+          peer, namespace: 'meshObserver', method: 'snapshot', args: { target: { sessionId: 'mesh-' + pass } },
+        }), { code: 'gateway/invocation-unavailable' })
+      }
     }
   }
   console.log('MESH_PROFILE complete')
