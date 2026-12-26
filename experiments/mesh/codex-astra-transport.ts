@@ -87,7 +87,13 @@ export function createCodexAstraTransport({
           '--skip-git-repo-check', '--no-subagents', '--no-read-memories', '--web-search', 'disabled',
           '--disable', 'shell_tool', '--disable', 'hooks', '-',
         ], { cwd: cwd.path, windowsHide: true })
-        const kill = () => child.kill('SIGKILL')
+        const kill = () => {
+          child.kill('SIGKILL')
+          // A helper can inherit the pipes and delay 'close' after the CLI exits.
+          child.stdin.destroy()
+          child.stdout.destroy()
+          child.stderr.destroy()
+        }
         signal.addEventListener('abort', kill, { once: true })
         try {
           const closed = once(child, 'close')
