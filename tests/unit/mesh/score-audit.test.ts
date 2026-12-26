@@ -1,0 +1,229 @@
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+import { makePlan } from '../../../experiments/mesh/plan.ts'
+import { fixture } from './cases.ts'
+
+const model = 'ccs-pirte-copy/gpt-6.3-astra'
+const digest = (value: string) => createHash('sha256').update(value).digest('hex')
+const lines = (rows: unknown[]) => rows.map(row => JSON.stringify(row)).join('\n') + '\n'
+const price = {
+  model, costKnown: true, perRequestMicroUsd: 1,
+  usdPerMillion: { input: '2', output: '8', cacheRead: '0.25', cacheWrite: '3' },
+}
+
+function sample(settings = {}, changes = {}) {
+  const base = fixture(1)
+  const plan = {
+    ...base, version: 2, phase: 'pilot', maxMicroUsdPerToken: 10,
+    counterexampleInjection: { mode: 'external-time', atMs: 60_000 },
+    questions: base.questions.map(q => ({ ...q, clusterId: q.id })),
+    ...changes,
+  }
+  const { sha256: planSha256, blocks } = makePlan(plan)
+  const manifest = JSON.stringify({
+    version: 1, source: 'synthetic', planSha256, model, reasoning: 'max', maxConcurrency: 8, price, ...settings,
+  })
+  const manifestSha256 = digest(manifest)
+  const rows = blocks.flatMap(b => b.order.map(arm => ({ questionId: b.questionId, seed: b.seed, arm })))
+    .map((key, i) => {
+      const startedAtMs = Math.floor(i / 8) * 60_000
+      const endedAtMs = startedAtMs + 60_000
+      return {
+        ...key, planSha256, manifestSha256, startedAtMs, endedAtMs, readBytes: 4, spawns: 0,
+        outcome: 'success', reason: null as string | null,
+        attempts: [{
+          requestSha256: digest(String(i)), kind: 'main', retryOf: null as string | null,
+          model, reasoning: 'max', startedAtMs, endedAtMs, status: 'ok',
+          usage: { input: 10, output: 3, cacheRead: 3, cacheWrite: 2, reasoning: 2 },
+          // 5*2 + 3*0.25 + 2*3 + 3*8 = 40.75, round up once and add the fixed fee.
+          costMicroUsd: 42 as number | null,
+        }],
+      }
+    })
+  const input = () => ({ plan, planSha256, manifest, manifestSha256, log: lines(rows) })
+  return { input, rows }
+}
+
+test('offline v2 scoreboard reconstructs the schedule, eight-way peak, usage and costs from attempts', async () => {
+  const { auditScores } = await import('../../../experiments/mesh/score-audit.ts')
+  const { input, rows } = sample()
+  rows.reverse() // completion order need not be plan order
+  const board = auditScores(input())
+  assert.equal(board.source, 'synthetic')
+  assert.equal(board.logSha256, digest(input().log))
+  assert.equal(board.peakConcurrency, 8)
+  assert.equal(board.cells.length, 96)
+  assert.equal(board.cells[0].line, 96)
+  assert.equal(board.totals.requests, 96)
+  assert.equal(board.totals.tokens, 96 * 13)
+  assert.equal(board.totals.costMicroUsd, 96 * 42)
+  assert.equal(board.report.apiVersion, 2)
+  assert.equal(board.report.v2.resampling.draws, 100_000)
+  assert.equal(board.report.byArm.M.successes, 12)
+  assert.equal(board.report.byArm.M.costPerSuccess, 42)
+  assert.equal(board.report.byFamily.serial.N.planned, 3)
+  assert.equal(board.report.decision, 'insufficient')
+  assert.equal(board.report.canClaimFivePoints, false)
+  assert.ok(board.blockers.includes('synthetic'))
+  assert.ok(board.blockers.includes('pilot'))
+  assert.ok(board.blockers.includes('sample-size'))
+})
+
+test('two external registrations, v2 only, exact route and effort on every physical request', async () => {
+  const { auditScores } = await import('../../../experiments/mesh/score-audit.ts')
+  const { input, rows } = sample()
+  const original = input()
+  const wrong = digest('unregistered')
+  for (const patch of [
+    { planSha256: undefined }, { manifestSha256: undefined },
+    { plan: { ...original.plan, orderSeed: 42 } }, { manifest: original.manifest + ' ' },
+    { plan: fixture(1), planSha256: makePlan(fixture(1)).sha256 },
+  ]) assert.throws(() => auditScores({ ...original, ...patch } as typeof original), /registration/)
+  for (const settings of [
+    { planSha256: wrong }, { model: 'gpt-6.3-astra' }, { reasoning: 'high' }, { maxConcurrency: 9 },
+    { price: { ...price, model: 'gpt-6.3-astra' } }, { source: 'stub/simulation' },
+  ]) assert.throws(() => auditScores(sample(settings).input()), /registration/)
+  const row = rows[0]
+  for (const patch of [{ planSha256: wrong }, { manifestSha256: wrong }, { seed: 1 }, { arm: 'M5' },
+    { questionId: 'unregistered' }]) {
+    assert.throws(() => auditScores({ ...original, log: lines([{ ...row, ...patch }]) }), /record/)
+  }
+  for (const patch of [{ model: 'gpt-6.3-astra' }, { model: model + ' ' }, { reasoning: 'MAX' },
+    { reasoning: undefined }, { kind: 'title', reasoning: 'high' }, { kind: 'auxiliary', model: 'fallback' }]) {
+    const attempts = [{ ...row.attempts[0], ...patch }]
+    assert.throws(() => auditScores({ ...original, log: lines([{ ...row, attempts }]) }), /record/)
+  }
+})
+
+test('global overlap, forged timings, duplicate cells, replayed requests and inconsistent billing fail closed', async () => {
+  const { auditScores } = await import('../../../experiments/mesh/score-audit.ts')
+  const { input, rows } = sample()
+  const row = rows[0], attempt = row.attempts[0]
+  const run = (...items: unknown[]) => auditScores({ ...input(), log: lines(items) })
+  assert.throws(() => run({ ...row, outcome: 'failure', reason: 'incorrect' }, row), /duplicate-cell/)
+  assert.throws(() => run(row, { ...rows[1], attempts: [attempt] }), /duplicate-request/)
+  for (const patch of [
+    { startedAtMs: -1 }, { endedAtMs: 0 }, { endedAtMs: row.endedAtMs + 1 }, { costMicroUsd: 41 },
+    { retryOf: digest('unknown') }, { usage: { ...attempt.usage, cacheWrite: 8 } },
+    { usage: { ...attempt.usage, reasoning: 4 } }, { usage: { ...attempt.usage, input: 1.2 } },
+  ]) assert.throws(() => run({ ...row, attempts: [{ ...attempt, ...patch }] }), /record/)
+  assert.throws(() => run({ ...row, attempts: [] }), /record/)
+  assert.throws(() => run({ ...row, outcome: 'timeout', reason: 'deadline' }), /record/)
+  assert.throws(() => run({ ...row, outcome: 'missing' }), /record/)
+  rows[8].startedAtMs--
+  rows[8].attempts[0].startedAtMs--
+  assert.throws(() => auditScores(input()), /concurrency/)
+  assert.throws(() => auditScores(sample({ maxConcurrency: 7 }).input()), /concurrency/)
+})
+
+test('failures, retries, charged timeouts, explicit missing and absent cells stay in the denominator', async () => {
+  const { auditScores } = await import('../../../experiments/mesh/score-audit.ts')
+  const { input, rows } = sample()
+  const [failed, timeout, missing, absent] = rows.filter(row => row.arm === 'M')
+  Object.assign(failed, { outcome: 'failure', reason: 'incorrect' })
+  const first = failed.attempts[0]
+  failed.attempts.push({ ...first, requestSha256: digest('retry'), retryOf: first.requestSha256,
+    startedAtMs: first.startedAtMs + 100 })
+  first.status = 'timeout'
+  first.endedAtMs = first.startedAtMs + 100
+  Object.assign(timeout, { outcome: 'timeout', reason: 'request-timeout' })
+  timeout.attempts[0].status = 'timeout'
+  Object.assign(missing, { outcome: 'missing', reason: 'ungraded' })
+  rows.splice(rows.indexOf(absent), 1)
+  const board = auditScores(input())
+  const m = board.report.byArm.M
+  assert.deepEqual([m.planned, m.successes, m.failures, m.missing], [12, 8, 2, 2])
+  assert.equal(m.zeroFilledRate, 8 / 12)
+  assert.equal(m.totalRequests, 12)
+  assert.equal(m.costPerSuccess, null)
+  assert.equal(board.totals.retries, 1)
+  assert.equal(board.totals.timeoutRequests, 2)
+  assert.equal(board.totals.knownCostMicroUsd, 96 * 42)
+  assert.equal(board.totals.costMicroUsd, null)
+  assert.deepEqual(board.cells.filter(cell => cell.arm === 'M').slice(0, 4).map(cell => cell.reason),
+    ['incorrect', 'request-timeout', 'ungraded', 'no-record'])
+  assert.ok(board.blockers.includes('missing-data'))
+})
+
+test('unreported usage or costs and an unfrozen price cannot make a free success or justify retention', async () => {
+  const { auditScores } = await import('../../../experiments/mesh/score-audit.ts')
+  const { input, rows } = sample({ source: 'recorded' }, { phase: 'holdout' })
+  const [one, two] = rows.filter(r => r.arm === 'N')
+  one.attempts[0].costMicroUsd = null
+  Object.assign(two, { outcome: 'timeout', reason: 'request-timeout' })
+  Object.assign(two.attempts[0], { usage: null, status: 'timeout' })
+  const board = auditScores(input())
+  assert.equal(board.totals.unknownUsageRequests, 1)
+  assert.equal(board.totals.unknownCostRequests, 1)
+  assert.equal(board.totals.knownCostMicroUsd, 95 * 42)
+  assert.equal(board.totals.costMicroUsd, null)
+  assert.equal(board.report.byArm.N.totalCostMicroUsd, null)
+  assert.equal(board.report.byArm.N.failures, 1)
+  assert.equal(board.report.v2.cost.N.estimateRatio, null)
+  assert.equal(board.report.decision, 'insufficient')
+  assert.ok(board.blockers.includes('missing-usage'))
+  assert.ok(board.blockers.includes('missing-price'))
+  const unpriced = auditScores(sample({ price: null }).input())
+  assert.equal(unpriced.totals.knownCostMicroUsd, 96 * 42)
+  assert.equal(unpriced.totals.costMicroUsd, null)
+  assert.equal(unpriced.report.byArm.M.costPerSuccess, null)
+  assert.equal(unpriced.report.v2.cost.S.estimateRatio, null)
+  assert.ok(unpriced.blockers.includes('missing-price'))
+})
+
+test('hard limits reject even with incomplete evidence and unevaluated host gates', async () => {
+  const { auditScores } = await import('../../../experiments/mesh/score-audit.ts')
+  const { input, rows } = sample()
+  rows[0].readBytes = 262_145
+  rows.pop()
+  const board = auditScores(input())
+  assert.equal(board.report.decision, 'reject')
+  assert.equal(board.report.reason, 'hard-limit')
+})
+
+test('public JSONL rejects free text, nested answers, duplicate keys and untrusted gate claims without echo', async () => {
+  const { auditScores } = await import('../../../experiments/mesh/score-audit.ts')
+  const { input, rows } = sample()
+  const row = rows[0], attempt = row.attempts[0]
+  const hidden = 'synthetic-private-answer'
+  for (const patch of [
+    { oracle: hidden }, { reason: hidden }, { checks: { safety: true } }, { questionId: hidden },
+    { attempts: [{ ...attempt, requestSha256: hidden }] },
+    { attempts: [{ ...attempt, usage: { ...attempt.usage, answer: hidden } }] },
+  ]) assert.throws(() => auditScores({ ...input(), log: lines([{ ...row, ...patch }]) }),
+    { message: 'invalid-record:1' })
+  const log = lines([row]).replace('{', '{"outcome":"failure",')
+  assert.throws(() => auditScores({ ...input(), log }), { message: 'invalid-record:1' })
+})
+
+test('read-only CLI accepts a registered log, redacts malformed input and requires both pins', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'astra-audit-'))
+  try {
+    const { plan, planSha256, manifest, manifestSha256, log } = sample().input()
+    writeFileSync(join(dir, 'plan.json'), JSON.stringify(plan))
+    writeFileSync(join(dir, 'manifest.json'), manifest)
+    const file = join(dir, 'public.jsonl')
+    writeFileSync(file, log)
+    const run = (...extra: string[]) => spawnSync(process.execPath, ['experiments/mesh/score-audit.ts',
+      '--plan', join(dir, 'plan.json'), '--plan-sha256', planSha256, '--manifest', join(dir, 'manifest.json'),
+      '--log', file, ...extra], { encoding: 'utf8' })
+    const pin = ['--manifest-sha256', manifestSha256]
+    const success = run(...pin)
+    assert.equal(success.status, 0, success.stderr)
+    assert.equal(JSON.parse(success.stdout).report.decision, 'insufficient')
+    assert.equal(run().status, 2)
+    writeFileSync(file, log + 'synthetic-private-answer')
+    const failure = run(...pin)
+    assert.equal(failure.status, 2)
+    assert.equal(failure.stdout, '')
+    assert.doesNotMatch(failure.stderr, /synthetic-private-answer|public\.jsonl/)
+    assert.equal(JSON.parse(failure.stderr).error, 'invalid-record:97')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
