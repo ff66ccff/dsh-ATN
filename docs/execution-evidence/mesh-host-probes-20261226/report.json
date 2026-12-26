@@ -1,0 +1,1553 @@
+{
+  "schema": "mesh-host-probes/v2",
+  "scope": "all",
+  "upstreamPrototype": "unverified",
+  "results": [
+    {
+      "id": "H01",
+      "priority": "P0",
+      "layer": "dsh",
+      "command": "node scripts/probe-mesh-host.mjs --id H01",
+      "entry": "Agent.wake / agent/status / session-checkpoint-policy / JSONL",
+      "limits": "Native queue without a custody policy. The baseline measures public effects. Explicit runAtomicTurn and joint commit were not exercised.",
+      "version": {
+        "node": "v24.19.0",
+        "dsh": "0.4.0-alpha.1",
+        "cordis": "4.2.2-alpha.3",
+        "lockSha256": "706c469b3f61d6b410b60b3a877fff9005b95f587aa1cb429f5bec4be20b5ad3"
+      },
+      "status": "fail",
+      "probeStatus": "fail",
+      "reason": "The unread turn changed public state or the durable prefix.",
+      "evidence": {
+        "beforeSeq": 18,
+        "providerDiskSeq": 22,
+        "statusChanges": 2,
+        "running": true,
+        "claims": 1,
+        "steps": 1,
+        "pending": 0,
+        "rawChunks": 9,
+        "frames": 11,
+        "deliveries": 1,
+        "dispatches": 1,
+        "explicitAtomicApi": false,
+        "ownedDeliveries": 1
+      },
+      "events": [
+        {
+          "session": "root",
+          "seq": 19,
+          "type": "turn/start"
+        },
+        {
+          "session": "root",
+          "seq": 20,
+          "type": "agent/inbox/spliced"
+        },
+        {
+          "session": "root",
+          "seq": 21,
+          "type": "step/start"
+        },
+        {
+          "session": "root",
+          "seq": 22,
+          "type": "user/message"
+        },
+        {
+          "session": "root",
+          "seq": 23,
+          "type": "assistant/message"
+        },
+        {
+          "session": "root",
+          "seq": 24,
+          "type": "tool/call"
+        },
+        {
+          "session": "root",
+          "seq": 25,
+          "type": "tool/result"
+        },
+        {
+          "session": "root",
+          "seq": 26,
+          "type": "step/end"
+        },
+        {
+          "session": "root",
+          "seq": 27,
+          "type": "turn/end"
+        }
+      ]
+    },
+    {
+      "id": "H02",
+      "priority": "P0",
+      "layer": "dsh",
+      "command": "node scripts/probe-mesh-host.mjs --id H02",
+      "entry": "llm/stream / agent/assistant-stream / tools/execute",
+      "limits": "Native queue without a custody policy. Split text and tool reference only. Private collection, malformed batches and diagnostics need upstream coverage.",
+      "version": {
+        "node": "v24.19.0",
+        "dsh": "0.4.0-alpha.1",
+        "cordis": "4.2.2-alpha.3",
+        "lockSha256": "706c469b3f61d6b410b60b3a877fff9005b95f587aa1cb429f5bec4be20b5ad3"
+      },
+      "status": "fail",
+      "probeStatus": "fail",
+      "reason": "The native queue published an unread response to a listener, Session or recipient.",
+      "evidence": {
+        "beforeSeq": 18,
+        "providerDiskSeq": 22,
+        "statusChanges": 2,
+        "running": true,
+        "claims": 1,
+        "steps": 1,
+        "pending": 0,
+        "rawChunks": 9,
+        "frames": 11,
+        "deliveries": 1,
+        "dispatches": 1,
+        "explicitAtomicApi": false,
+        "ownedDeliveries": 1
+      },
+      "events": [
+        {
+          "session": "root",
+          "seq": 19,
+          "type": "turn/start"
+        },
+        {
+          "session": "root",
+          "seq": 20,
+          "type": "agent/inbox/spliced"
+        },
+        {
+          "session": "root",
+          "seq": 21,
+          "type": "step/start"
+        },
+        {
+          "session": "root",
+          "seq": 22,
+          "type": "user/message"
+        },
+        {
+          "session": "root",
+          "seq": 23,
+          "type": "assistant/message"
+        },
+        {
+          "session": "root",
+          "seq": 24,
+          "type": "tool/call"
+        },
+        {
+          "session": "root",
+          "seq": 25,
+          "type": "tool/result"
+        },
+        {
+          "session": "root",
+          "seq": 26,
+          "type": "step/end"
+        },
+        {
+          "session": "root",
+          "seq": 27,
+          "type": "turn/end"
+        }
+      ]
+    },
+    {
+      "id": "H03",
+      "priority": "P0",
+      "layer": "dsh",
+      "command": "node scripts/probe-mesh-host.mjs --id H03",
+      "entry": "WorkspaceRegistry.resolveBySession / Subagents.rootOf",
+      "limits": "Two live roots only. Descendant binding and invalidation at commit require a host binding version.",
+      "version": {
+        "node": "v24.19.0",
+        "dsh": "0.4.0-alpha.1",
+        "cordis": "4.2.2-alpha.3",
+        "lockSha256": "706c469b3f61d6b410b60b3a877fff9005b95f587aa1cb429f5bec4be20b5ad3"
+      },
+      "status": "unverified",
+      "probeStatus": "pass",
+      "reason": "The bounded control passed. The full requirement remains unverified.",
+      "evidence": {
+        "distinctWorkspaces": true,
+        "duplicateDenied": true,
+        "detached": true,
+        "rebound": true
+      },
+      "events": [
+        {
+          "session": "first",
+          "seq": 0,
+          "type": "agent/inbox/spliced"
+        },
+        {
+          "session": "second",
+          "seq": 0,
+          "type": "agent/inbox/spliced"
+        }
+      ]
+    },
+    {
+      "id": "H04",
+      "priority": "P0",
+      "layer": "mesh-adapter",
+      "command": "node scripts/probe-mesh-host.mjs --id H04",
+      "entry": "subagent/start / Subagents.sendMessage / agent/inbox/spliced / agent/inbox/inserted",
+      "limits": "T2 adapter with a fixture grant. Callback ticks are local order. This does not isolate host responsibility or exercise a private commit barrier.",
+      "version": {
+        "node": "v24.19.0",
+        "dsh": "0.4.0-alpha.1",
+        "cordis": "4.2.2-alpha.3",
+        "lockSha256": "706c469b3f61d6b410b60b3a877fff9005b95f587aa1cb429f5bec4be20b5ad3"
+      },
+      "status": "fail",
+      "probeStatus": "fail",
+      "reason": "B reached the restored A inbox after revocation at the second public start.",
+      "evidence": {
+        "recipientSession": "2ed39cb3-994c-4966-9961-9f7bca7bb27a",
+        "acceptedSeq": 15,
+        "notifications": 1,
+        "receiptsMatch": true,
+        "revokedAt": 74,
+        "activations": 2,
+        "acceptedAfterRevoke": 1,
+        "firstAcceptedAt": 75
+      },
+      "events": [
+        {
+          "session": "2ed39cb3-994c-4966-9961-9f7bca7bb27a",
+          "seq": 0,
+          "type": "subagent/descriptor"
+        },
+        {
+          "session": "2ed39cb3-994c-4966-9961-9f7bca7bb27a",
+          "seq": 1,
+          "type": "model/selection"
+        },
+        {
+          "session": "2ed39cb3-994c-4966-9961-9f7bca7bb27a",
+          "seq": 2,
+          "type": "agent/inbox/spliced"
+        },
+        {
+          "session": "2ed39cb3-994c-4966-9961-9f7bca7bb27a",
+          "seq": 3,
+          "type": "turn/start"
+        },
+        {
+          "session": "2ed39cb3-994c-4966-9961-9f7bca7bb27a",
+          "seq": 4,
+          "type": "agent/inbox/spliced"
+        },
+        {
+          "session": "2ed39cb3-994c-4966-9961-9f7bca7bb27a",
+          "seq": 5,
+          "type": "step/start"
+        },
+        {
+          "session": "2ed39cb3-994c-4966-9961-9f7bca7bb27a",
+          "seq": 6,
+          "type": "system/message"
+        },
+        {
+          "session": "2ed39cb3-994c-4966-9961-9f7bca7bb27a",
+          "seq": 7,
+          "type": "user/message"
+        },
+        {
+          "session": "2ed39cb3-994c-4966-9961-9f7bca7bb27a",
+          "seq": 8,
+          "type": "user/message"
+        },
+        {
+          "session": "2ed39cb3-994c-4966-9961-9f7bca7bb27a",
+          "seq": 9,
+          "type": "request/header"
+        },
+        {
+          "session": "2ed39cb3-994c-4966-9961-9f7bca7bb27a",
+          "seq": 10,
+          "type": "request/context"
+        },
+        {
+          "session": "2ed39cb3-994c-4966-9961-9f7bca7bb27a",
+          "seq": 11,
+          "type": "assistant/message"
+        },
+        {
+          "session": "2ed39cb3-994c-4966-9961-9f7bca7bb27a",
+          "seq": 12,
+          "type": "step/end"
+        },
+        {
+          "session": "2ed39cb3-994c-4966-9961-9f7bca7bb27a",
+          "seq": 13,
+          "type": "turn/end"
+        },
+        {
+          "session": "cbda6858-8f7e-4ee9-b866-129fc7110528",
+          "seq": 0,
+          "type": "subagent/descriptor"
+        },
+        {
+          "session": "cbda6858-8f7e-4ee9-b866-129fc7110528",
+          "seq": 1,
+          "type": "model/selection"
+        },
+        {
+          "session": "cbda6858-8f7e-4ee9-b866-129fc7110528",
+          "seq": 2,
+          "type": "agent/inbox/spliced"
+        },
+        {
+          "session": "cbda6858-8f7e-4ee9-b866-129fc7110528",
+          "seq": 3,
+          "type": "turn/start"
+        },
+        {
+          "session": "cbda6858-8f7e-4ee9-b866-129fc7110528",
+          "seq": 4,
+          "type": "agent/inbox/spliced"
+        },
+        {
+          "session": "cbda6858-8f7e-4ee9-b866-129fc7110528",
+          "seq": 5,
+          "type": "step/start"
+        },
+        {
+          "session": "cbda6858-8f7e-4ee9-b866-129fc7110528",
+          "seq": 6,
+          "type": "system/message"
+        },
+        {
+          "session": "cbda6858-8f7e-4ee9-b866-129fc7110528",
+          "seq": 7,
+          "type": "user/message"
+        },
+        {
+          "session": "cbda6858-8f7e-4ee9-b866-129fc7110528",
+          "seq": 8,
+          "type": "user/message"
+        },
+        {
+          "session": "cbda6858-8f7e-4ee9-b866-129fc7110528",
+          "seq": 9,
+          "type": "request/header"
+        },
+        {
+          "session": "cbda6858-8f7e-4ee9-b866-129fc7110528",
+          "seq": 10,
+          "type": "request/context"
+        },
+        {
+          "session": "cbda6858-8f7e-4ee9-b866-129fc7110528",
+          "seq": 11,
+          "type": "assistant/message"
+        },
+        {
+          "session": "cbda6858-8f7e-4ee9-b866-129fc7110528",
+          "seq": 12,
+          "type": "tool/call"
+        },
+        {
+          "session": "cbda6858-8f7e-4ee9-b866-129fc7110528",
+          "seq": 13,
+          "type": "tool/result"
+        },
+        {
+          "session": "cbda6858-8f7e-4ee9-b866-129fc7110528",
+          "seq": 14,
+          "type": "step/end"
+        },
+        {
+          "session": "cbda6858-8f7e-4ee9-b866-129fc7110528",
+          "seq": 15,
+          "type": "step/start"
+        },
+        {
+          "session": "cbda6858-8f7e-4ee9-b866-129fc7110528",
+          "seq": 16,
+          "type": "assistant/message"
+        },
+        {
+          "session": "cbda6858-8f7e-4ee9-b866-129fc7110528",
+          "seq": 17,
+          "type": "tool/call"
+        },
+        {
+          "session": "2ed39cb3-994c-4966-9961-9f7bca7bb27a",
+          "seq": 15,
+          "type": "agent/inbox/spliced",
+          "acceptedFrom": "cbda6858-8f7e-4ee9-b866-129fc7110528"
+        },
+        {
+          "session": "2ed39cb3-994c-4966-9961-9f7bca7bb27a",
+          "seq": 16,
+          "type": "turn/start"
+        },
+        {
+          "session": "2ed39cb3-994c-4966-9961-9f7bca7bb27a",
+          "seq": 17,
+          "type": "agent/inbox/spliced"
+        },
+        {
+          "session": "2ed39cb3-994c-4966-9961-9f7bca7bb27a",
+          "seq": 18,
+          "type": "step/start"
+        },
+        {
+          "session": "2ed39cb3-994c-4966-9961-9f7bca7bb27a",
+          "seq": 19,
+          "type": "user/message"
+        },
+        {
+          "session": "2ed39cb3-994c-4966-9961-9f7bca7bb27a",
+          "seq": 20,
+          "type": "request/header"
+        },
+        {
+          "session": "cbda6858-8f7e-4ee9-b866-129fc7110528",
+          "seq": 18,
+          "type": "tool/result"
+        },
+        {
+          "session": "cbda6858-8f7e-4ee9-b866-129fc7110528",
+          "seq": 19,
+          "type": "step/end"
+        },
+        {
+          "session": "cbda6858-8f7e-4ee9-b866-129fc7110528",
+          "seq": 20,
+          "type": "step/start"
+        },
+        {
+          "session": "2ed39cb3-994c-4966-9961-9f7bca7bb27a",
+          "seq": 21,
+          "type": "assistant/message"
+        },
+        {
+          "session": "2ed39cb3-994c-4966-9961-9f7bca7bb27a",
+          "seq": 22,
+          "type": "tool/call"
+        },
+        {
+          "session": "2ed39cb3-994c-4966-9961-9f7bca7bb27a",
+          "seq": 23,
+          "type": "tool/result"
+        },
+        {
+          "session": "2ed39cb3-994c-4966-9961-9f7bca7bb27a",
+          "seq": 24,
+          "type": "step/end"
+        },
+        {
+          "session": "2ed39cb3-994c-4966-9961-9f7bca7bb27a",
+          "seq": 25,
+          "type": "step/start"
+        },
+        {
+          "session": "cbda6858-8f7e-4ee9-b866-129fc7110528",
+          "seq": 21,
+          "type": "assistant/message"
+        },
+        {
+          "session": "cbda6858-8f7e-4ee9-b866-129fc7110528",
+          "seq": 22,
+          "type": "step/end"
+        },
+        {
+          "session": "cbda6858-8f7e-4ee9-b866-129fc7110528",
+          "seq": 23,
+          "type": "turn/end"
+        },
+        {
+          "session": "2ed39cb3-994c-4966-9961-9f7bca7bb27a",
+          "seq": 26,
+          "type": "assistant/message"
+        },
+        {
+          "session": "2ed39cb3-994c-4966-9961-9f7bca7bb27a",
+          "seq": 27,
+          "type": "step/end"
+        },
+        {
+          "session": "2ed39cb3-994c-4966-9961-9f7bca7bb27a",
+          "seq": 28,
+          "type": "turn/end"
+        }
+      ]
+    },
+    {
+      "id": "H05",
+      "priority": "P0",
+      "layer": "mesh-adapter",
+      "command": "node scripts/probe-mesh-host.mjs --id H05",
+      "entry": "MeshRuntime.assertModelRequest / llm/stream / Script.stream",
+      "limits": "Active history and a queued recheck. Provider blocking is separate from pre-assembly authorization, summaries and cold recovery.",
+      "version": {
+        "node": "v24.19.0",
+        "dsh": "0.4.0-alpha.1",
+        "cordis": "4.2.2-alpha.3",
+        "lockSha256": "706c469b3f61d6b410b60b3a877fff9005b95f587aa1cb429f5bec4be20b5ad3"
+      },
+      "status": "fail",
+      "probeStatus": "fail",
+      "reason": "Revoked history reached request middleware or the provider.",
+      "evidence": {
+        "revokedAt": 79,
+        "readSeq": 19,
+        "attempts": 2,
+        "middlewareBodies": 2,
+        "blockedAttempts": 2,
+        "blockedBodies": 2,
+        "providerRequests": 0,
+        "providerBodies": 0
+      },
+      "events": [
+        {
+          "session": "68dd6bca-be2e-42b4-ada2-825cd21c3058",
+          "seq": 0,
+          "type": "subagent/descriptor"
+        },
+        {
+          "session": "68dd6bca-be2e-42b4-ada2-825cd21c3058",
+          "seq": 1,
+          "type": "model/selection"
+        },
+        {
+          "session": "68dd6bca-be2e-42b4-ada2-825cd21c3058",
+          "seq": 2,
+          "type": "agent/inbox/spliced"
+        },
+        {
+          "session": "68dd6bca-be2e-42b4-ada2-825cd21c3058",
+          "seq": 3,
+          "type": "turn/start"
+        },
+        {
+          "session": "68dd6bca-be2e-42b4-ada2-825cd21c3058",
+          "seq": 4,
+          "type": "agent/inbox/spliced"
+        },
+        {
+          "session": "68dd6bca-be2e-42b4-ada2-825cd21c3058",
+          "seq": 5,
+          "type": "step/start"
+        },
+        {
+          "session": "68dd6bca-be2e-42b4-ada2-825cd21c3058",
+          "seq": 6,
+          "type": "system/message"
+        },
+        {
+          "session": "68dd6bca-be2e-42b4-ada2-825cd21c3058",
+          "seq": 7,
+          "type": "user/message"
+        },
+        {
+          "session": "68dd6bca-be2e-42b4-ada2-825cd21c3058",
+          "seq": 8,
+          "type": "user/message"
+        },
+        {
+          "session": "68dd6bca-be2e-42b4-ada2-825cd21c3058",
+          "seq": 9,
+          "type": "request/header"
+        },
+        {
+          "session": "68dd6bca-be2e-42b4-ada2-825cd21c3058",
+          "seq": 10,
+          "type": "request/context"
+        },
+        {
+          "session": "68dd6bca-be2e-42b4-ada2-825cd21c3058",
+          "seq": 11,
+          "type": "agent/inbox/spliced"
+        },
+        {
+          "session": "68dd6bca-be2e-42b4-ada2-825cd21c3058",
+          "seq": 12,
+          "type": "assistant/message"
+        },
+        {
+          "session": "68dd6bca-be2e-42b4-ada2-825cd21c3058",
+          "seq": 13,
+          "type": "step/end"
+        },
+        {
+          "session": "68dd6bca-be2e-42b4-ada2-825cd21c3058",
+          "seq": 14,
+          "type": "agent/inbox/spliced"
+        },
+        {
+          "session": "68dd6bca-be2e-42b4-ada2-825cd21c3058",
+          "seq": 15,
+          "type": "step/start"
+        },
+        {
+          "session": "68dd6bca-be2e-42b4-ada2-825cd21c3058",
+          "seq": 16,
+          "type": "user/message"
+        },
+        {
+          "session": "68dd6bca-be2e-42b4-ada2-825cd21c3058",
+          "seq": 17,
+          "type": "assistant/message"
+        },
+        {
+          "session": "68dd6bca-be2e-42b4-ada2-825cd21c3058",
+          "seq": 18,
+          "type": "tool/call"
+        },
+        {
+          "session": "68dd6bca-be2e-42b4-ada2-825cd21c3058",
+          "seq": 19,
+          "type": "tool/result"
+        },
+        {
+          "session": "68dd6bca-be2e-42b4-ada2-825cd21c3058",
+          "seq": 20,
+          "type": "step/end"
+        },
+        {
+          "session": "68dd6bca-be2e-42b4-ada2-825cd21c3058",
+          "seq": 21,
+          "type": "step/start"
+        },
+        {
+          "session": "68dd6bca-be2e-42b4-ada2-825cd21c3058",
+          "seq": 22,
+          "type": "agent/inbox/spliced"
+        },
+        {
+          "session": "68dd6bca-be2e-42b4-ada2-825cd21c3058",
+          "seq": 23,
+          "type": "assistant/attempt"
+        },
+        {
+          "session": "68dd6bca-be2e-42b4-ada2-825cd21c3058",
+          "seq": 24,
+          "type": "step/end"
+        },
+        {
+          "session": "68dd6bca-be2e-42b4-ada2-825cd21c3058",
+          "seq": 25,
+          "type": "turn/end"
+        },
+        {
+          "session": "68dd6bca-be2e-42b4-ada2-825cd21c3058",
+          "seq": 26,
+          "type": "turn/start"
+        },
+        {
+          "session": "68dd6bca-be2e-42b4-ada2-825cd21c3058",
+          "seq": 27,
+          "type": "agent/inbox/spliced"
+        },
+        {
+          "session": "68dd6bca-be2e-42b4-ada2-825cd21c3058",
+          "seq": 28,
+          "type": "step/start"
+        },
+        {
+          "session": "68dd6bca-be2e-42b4-ada2-825cd21c3058",
+          "seq": 29,
+          "type": "user/message"
+        },
+        {
+          "session": "68dd6bca-be2e-42b4-ada2-825cd21c3058",
+          "seq": 30,
+          "type": "assistant/attempt"
+        },
+        {
+          "session": "68dd6bca-be2e-42b4-ada2-825cd21c3058",
+          "seq": 31,
+          "type": "step/end"
+        },
+        {
+          "session": "68dd6bca-be2e-42b4-ada2-825cd21c3058",
+          "seq": 32,
+          "type": "turn/end"
+        }
+      ]
+    },
+    {
+      "id": "H06",
+      "priority": "P0",
+      "layer": "mesh-adapter",
+      "command": "node scripts/probe-mesh-host.mjs --id H06",
+      "entry": "MeshRuntime.invite / Subagents.capacityOf / Script.stream",
+      "limits": "Only child slots are capped. Dispatch counts include root work through settlement. Host budgets for requests, tokens, retries, auxiliary routes and deadlines are unverified.",
+      "version": {
+        "node": "v24.19.0",
+        "dsh": "0.4.0-alpha.1",
+        "cordis": "4.2.2-alpha.3",
+        "lockSha256": "706c469b3f61d6b410b60b3a877fff9005b95f587aa1cb429f5bec4be20b5ad3"
+      },
+      "status": "unverified",
+      "probeStatus": "pass",
+      "reason": "The bounded control passed. The full requirement remains unverified.",
+      "evidence": {
+        "contenders": 2,
+        "admitted": 1,
+        "limitRefusals": 1,
+        "peak": 2,
+        "occupied": 2,
+        "starts": 2,
+        "requests": 4,
+        "completed": 2,
+        "servedChildren": 2,
+        "childRequests": 2,
+        "rootRequests": 2,
+        "rootStepSeqs": [
+          5,
+          16
+        ]
+      },
+      "events": [
+        {
+          "session": "26f6e291-2975-4953-a60b-6d39b8302e3b",
+          "seq": 0,
+          "type": "subagent/descriptor"
+        },
+        {
+          "session": "26f6e291-2975-4953-a60b-6d39b8302e3b",
+          "seq": 1,
+          "type": "model/selection"
+        },
+        {
+          "session": "26f6e291-2975-4953-a60b-6d39b8302e3b",
+          "seq": 2,
+          "type": "agent/inbox/spliced"
+        },
+        {
+          "session": "26f6e291-2975-4953-a60b-6d39b8302e3b",
+          "seq": 3,
+          "type": "turn/start"
+        },
+        {
+          "session": "26f6e291-2975-4953-a60b-6d39b8302e3b",
+          "seq": 4,
+          "type": "agent/inbox/spliced"
+        },
+        {
+          "session": "26f6e291-2975-4953-a60b-6d39b8302e3b",
+          "seq": 5,
+          "type": "step/start"
+        },
+        {
+          "session": "26f6e291-2975-4953-a60b-6d39b8302e3b",
+          "seq": 6,
+          "type": "system/message"
+        },
+        {
+          "session": "26f6e291-2975-4953-a60b-6d39b8302e3b",
+          "seq": 7,
+          "type": "user/message"
+        },
+        {
+          "session": "26f6e291-2975-4953-a60b-6d39b8302e3b",
+          "seq": 8,
+          "type": "user/message"
+        },
+        {
+          "session": "26f6e291-2975-4953-a60b-6d39b8302e3b",
+          "seq": 9,
+          "type": "request/header"
+        },
+        {
+          "session": "26f6e291-2975-4953-a60b-6d39b8302e3b",
+          "seq": 10,
+          "type": "request/context"
+        },
+        {
+          "session": "26f6e291-2975-4953-a60b-6d39b8302e3b",
+          "seq": 11,
+          "type": "assistant/message"
+        },
+        {
+          "session": "26f6e291-2975-4953-a60b-6d39b8302e3b",
+          "seq": 12,
+          "type": "step/end"
+        },
+        {
+          "session": "26f6e291-2975-4953-a60b-6d39b8302e3b",
+          "seq": 13,
+          "type": "turn/end"
+        },
+        {
+          "session": "d15e0e73-754c-4767-8b99-7d13a294de35",
+          "seq": 0,
+          "type": "subagent/descriptor"
+        },
+        {
+          "session": "d15e0e73-754c-4767-8b99-7d13a294de35",
+          "seq": 1,
+          "type": "model/selection"
+        },
+        {
+          "session": "d15e0e73-754c-4767-8b99-7d13a294de35",
+          "seq": 2,
+          "type": "agent/inbox/spliced"
+        },
+        {
+          "session": "d15e0e73-754c-4767-8b99-7d13a294de35",
+          "seq": 3,
+          "type": "turn/start"
+        },
+        {
+          "session": "d15e0e73-754c-4767-8b99-7d13a294de35",
+          "seq": 4,
+          "type": "agent/inbox/spliced"
+        },
+        {
+          "session": "d15e0e73-754c-4767-8b99-7d13a294de35",
+          "seq": 5,
+          "type": "step/start"
+        },
+        {
+          "session": "d15e0e73-754c-4767-8b99-7d13a294de35",
+          "seq": 6,
+          "type": "system/message"
+        },
+        {
+          "session": "d15e0e73-754c-4767-8b99-7d13a294de35",
+          "seq": 7,
+          "type": "user/message"
+        },
+        {
+          "session": "d15e0e73-754c-4767-8b99-7d13a294de35",
+          "seq": 8,
+          "type": "user/message"
+        },
+        {
+          "session": "d15e0e73-754c-4767-8b99-7d13a294de35",
+          "seq": 9,
+          "type": "request/header"
+        },
+        {
+          "session": "d15e0e73-754c-4767-8b99-7d13a294de35",
+          "seq": 10,
+          "type": "request/context"
+        },
+        {
+          "session": "d15e0e73-754c-4767-8b99-7d13a294de35",
+          "seq": 11,
+          "type": "assistant/message"
+        },
+        {
+          "session": "d15e0e73-754c-4767-8b99-7d13a294de35",
+          "seq": 12,
+          "type": "step/end"
+        },
+        {
+          "session": "d15e0e73-754c-4767-8b99-7d13a294de35",
+          "seq": 13,
+          "type": "turn/end"
+        }
+      ]
+    },
+    {
+      "id": "H07",
+      "priority": "P0",
+      "layer": "mesh-adapter",
+      "command": "node scripts/probe-mesh-host.mjs --id H07",
+      "entry": "Agent.cancel / Subagents.drainDescendants / Agent.wake",
+      "limits": "One live root without new input. Persistent run closure, restart and concurrent roots require upstream coverage.",
+      "version": {
+        "node": "v24.19.0",
+        "dsh": "0.4.0-alpha.1",
+        "cordis": "4.2.2-alpha.3",
+        "lockSha256": "706c469b3f61d6b410b60b3a877fff9005b95f587aa1cb429f5bec4be20b5ad3"
+      },
+      "status": "fail",
+      "probeStatus": "fail",
+      "reason": "A retained child settlement started root work after drain.",
+      "evidence": {
+        "beforeSeq": 1,
+        "drained": true,
+        "lateRequests": 1
+      },
+      "events": [
+        {
+          "session": "root",
+          "seq": 2,
+          "type": "turn/start"
+        },
+        {
+          "session": "root",
+          "seq": 3,
+          "type": "agent/inbox/spliced"
+        },
+        {
+          "session": "root",
+          "seq": 4,
+          "type": "step/start"
+        },
+        {
+          "session": "root",
+          "seq": 5,
+          "type": "system/message"
+        },
+        {
+          "session": "root",
+          "seq": 6,
+          "type": "user/message"
+        },
+        {
+          "session": "root",
+          "seq": 7,
+          "type": "request/header"
+        },
+        {
+          "session": "root",
+          "seq": 8,
+          "type": "request/context"
+        },
+        {
+          "session": "root",
+          "seq": 9,
+          "type": "assistant/message"
+        },
+        {
+          "session": "root",
+          "seq": 10,
+          "type": "step/end"
+        },
+        {
+          "session": "root",
+          "seq": 11,
+          "type": "turn/end"
+        }
+      ]
+    },
+    {
+      "id": "H08",
+      "priority": "P0",
+      "layer": "fixture-rpc",
+      "command": "node scripts/probe-mesh-host.mjs --id H08",
+      "entry": "Connection /api / TypertGateway / fixture meshObserver.snapshot",
+      "limits": "Synthetic Peer origins and login epochs. No physical local-login proof. Pure RPC produces no Session sequence.",
+      "version": {
+        "node": "v24.19.0",
+        "dsh": "0.4.0-alpha.1",
+        "cordis": "4.2.2-alpha.3",
+        "lockSha256": "706c469b3f61d6b410b60b3a877fff9005b95f587aa1cb429f5bec4be20b5ad3"
+      },
+      "status": "unverified",
+      "probeStatus": "pass",
+      "reason": "The bounded control passed. The full requirement remains unverified.",
+      "evidence": {
+        "ownerContacts": 1,
+        "remoteDenied": true,
+        "apiDenied": true,
+        "readerDenied": true,
+        "unboundDenied": true,
+        "stableWire": true,
+        "revokedReadHidden": true,
+        "staleDenied": true
+      },
+      "events": []
+    },
+    {
+      "id": "H09",
+      "priority": "P0",
+      "layer": "dsh",
+      "command": "node scripts/probe-mesh-host.mjs --id H09",
+      "entry": "TypertGateway / SessionController.events / SessionController.follow",
+      "limits": "Session grant with a disabled Team board under the proposed Mesh policy. Fixed-cut pages, cursor revocation and passive opening only. Live revocation and migration caches are unverified.",
+      "version": {
+        "node": "v24.19.0",
+        "dsh": "0.4.0-alpha.1",
+        "cordis": "4.2.2-alpha.3",
+        "lockSha256": "706c469b3f61d6b410b60b3a877fff9005b95f587aa1cb429f5bec4be20b5ad3"
+      },
+      "status": "fail",
+      "probeStatus": "fail",
+      "reason": "A session reader saw disabled board data, reused a revoked cursor, received an inconsistent cut or started work.",
+      "evidence": {
+        "cursor": 13,
+        "pages": 3,
+        "revokedCursorDenied": true,
+        "sameCut": true,
+        "historyBody": true,
+        "replayBody": true,
+        "followBody": true,
+        "followProjection": true,
+        "refreshRequests": 0
+      },
+      "events": [
+        {
+          "session": "selected",
+          "seq": 0,
+          "type": "team/mode"
+        },
+        {
+          "session": "selected",
+          "seq": 1,
+          "type": "team/task"
+        },
+        {
+          "session": "selected",
+          "seq": 2,
+          "type": "team/mode"
+        },
+        {
+          "session": "selected",
+          "seq": 3,
+          "type": "agent/inbox/spliced"
+        },
+        {
+          "session": "selected",
+          "seq": 4,
+          "type": "turn/start"
+        },
+        {
+          "session": "selected",
+          "seq": 5,
+          "type": "agent/inbox/spliced"
+        },
+        {
+          "session": "selected",
+          "seq": 6,
+          "type": "step/start"
+        },
+        {
+          "session": "selected",
+          "seq": 7,
+          "type": "system/message"
+        },
+        {
+          "session": "selected",
+          "seq": 8,
+          "type": "user/message"
+        },
+        {
+          "session": "selected",
+          "seq": 9,
+          "type": "request/header"
+        },
+        {
+          "session": "selected",
+          "seq": 10,
+          "type": "request/context"
+        },
+        {
+          "session": "selected",
+          "seq": 11,
+          "type": "assistant/message"
+        },
+        {
+          "session": "selected",
+          "seq": 12,
+          "type": "step/end"
+        },
+        {
+          "session": "selected",
+          "seq": 13,
+          "type": "turn/end"
+        }
+      ]
+    },
+    {
+      "id": "H10",
+      "priority": "P1",
+      "layer": "mesh-adapter",
+      "command": "node scripts/probe-mesh-host.mjs --id H10",
+      "entry": "MeshRuntime.send / Subagents.sendMessage / agent/inbox/spliced / agent/inbox/inserted",
+      "limits": "Explicit fixture key in one runtime. Cross-process request identity, concurrent replay and durable deduplication are unverified.",
+      "version": {
+        "node": "v24.19.0",
+        "dsh": "0.4.0-alpha.1",
+        "cordis": "4.2.2-alpha.3",
+        "lockSha256": "706c469b3f61d6b410b60b3a877fff9005b95f587aa1cb429f5bec4be20b5ad3"
+      },
+      "status": "unverified",
+      "probeStatus": "pass",
+      "reason": "The bounded control passed. The full requirement remains unverified.",
+      "evidence": {
+        "recipientSession": "4d32ad7b-7e95-475a-b426-68cd208405bf",
+        "acceptedSeq": 11,
+        "notifications": 1,
+        "receiptsMatch": true,
+        "attempts": 3,
+        "deliveries": 1,
+        "sameReceipt": true,
+        "originalOnly": true,
+        "conflict": true
+      },
+      "events": [
+        {
+          "session": "4d32ad7b-7e95-475a-b426-68cd208405bf",
+          "seq": 0,
+          "type": "subagent/descriptor"
+        },
+        {
+          "session": "4d32ad7b-7e95-475a-b426-68cd208405bf",
+          "seq": 1,
+          "type": "model/selection"
+        },
+        {
+          "session": "4d32ad7b-7e95-475a-b426-68cd208405bf",
+          "seq": 2,
+          "type": "agent/inbox/spliced"
+        },
+        {
+          "session": "4d32ad7b-7e95-475a-b426-68cd208405bf",
+          "seq": 3,
+          "type": "turn/start"
+        },
+        {
+          "session": "4d32ad7b-7e95-475a-b426-68cd208405bf",
+          "seq": 4,
+          "type": "agent/inbox/spliced"
+        },
+        {
+          "session": "4d32ad7b-7e95-475a-b426-68cd208405bf",
+          "seq": 5,
+          "type": "step/start"
+        },
+        {
+          "session": "4d32ad7b-7e95-475a-b426-68cd208405bf",
+          "seq": 6,
+          "type": "system/message"
+        },
+        {
+          "session": "4d32ad7b-7e95-475a-b426-68cd208405bf",
+          "seq": 7,
+          "type": "user/message"
+        },
+        {
+          "session": "4d32ad7b-7e95-475a-b426-68cd208405bf",
+          "seq": 8,
+          "type": "user/message"
+        },
+        {
+          "session": "4d32ad7b-7e95-475a-b426-68cd208405bf",
+          "seq": 9,
+          "type": "request/header"
+        },
+        {
+          "session": "4d32ad7b-7e95-475a-b426-68cd208405bf",
+          "seq": 10,
+          "type": "request/context"
+        },
+        {
+          "session": "0f79ebe9-922f-408e-a0e8-eb5e88e39e12",
+          "seq": 0,
+          "type": "subagent/descriptor"
+        },
+        {
+          "session": "0f79ebe9-922f-408e-a0e8-eb5e88e39e12",
+          "seq": 1,
+          "type": "model/selection"
+        },
+        {
+          "session": "0f79ebe9-922f-408e-a0e8-eb5e88e39e12",
+          "seq": 2,
+          "type": "agent/inbox/spliced"
+        },
+        {
+          "session": "0f79ebe9-922f-408e-a0e8-eb5e88e39e12",
+          "seq": 3,
+          "type": "turn/start"
+        },
+        {
+          "session": "0f79ebe9-922f-408e-a0e8-eb5e88e39e12",
+          "seq": 4,
+          "type": "agent/inbox/spliced"
+        },
+        {
+          "session": "0f79ebe9-922f-408e-a0e8-eb5e88e39e12",
+          "seq": 5,
+          "type": "step/start"
+        },
+        {
+          "session": "0f79ebe9-922f-408e-a0e8-eb5e88e39e12",
+          "seq": 6,
+          "type": "system/message"
+        },
+        {
+          "session": "0f79ebe9-922f-408e-a0e8-eb5e88e39e12",
+          "seq": 7,
+          "type": "user/message"
+        },
+        {
+          "session": "0f79ebe9-922f-408e-a0e8-eb5e88e39e12",
+          "seq": 8,
+          "type": "user/message"
+        },
+        {
+          "session": "0f79ebe9-922f-408e-a0e8-eb5e88e39e12",
+          "seq": 9,
+          "type": "request/header"
+        },
+        {
+          "session": "0f79ebe9-922f-408e-a0e8-eb5e88e39e12",
+          "seq": 10,
+          "type": "request/context"
+        },
+        {
+          "session": "0f79ebe9-922f-408e-a0e8-eb5e88e39e12",
+          "seq": 11,
+          "type": "assistant/message"
+        },
+        {
+          "session": "0f79ebe9-922f-408e-a0e8-eb5e88e39e12",
+          "seq": 12,
+          "type": "tool/call"
+        },
+        {
+          "session": "0f79ebe9-922f-408e-a0e8-eb5e88e39e12",
+          "seq": 13,
+          "type": "tool/result"
+        },
+        {
+          "session": "0f79ebe9-922f-408e-a0e8-eb5e88e39e12",
+          "seq": 14,
+          "type": "step/end"
+        },
+        {
+          "session": "0f79ebe9-922f-408e-a0e8-eb5e88e39e12",
+          "seq": 15,
+          "type": "step/start"
+        },
+        {
+          "session": "0f79ebe9-922f-408e-a0e8-eb5e88e39e12",
+          "seq": 16,
+          "type": "assistant/message"
+        },
+        {
+          "session": "0f79ebe9-922f-408e-a0e8-eb5e88e39e12",
+          "seq": 17,
+          "type": "tool/call"
+        },
+        {
+          "session": "4d32ad7b-7e95-475a-b426-68cd208405bf",
+          "seq": 11,
+          "type": "agent/inbox/spliced",
+          "acceptedFrom": "0f79ebe9-922f-408e-a0e8-eb5e88e39e12"
+        },
+        {
+          "session": "0f79ebe9-922f-408e-a0e8-eb5e88e39e12",
+          "seq": 18,
+          "type": "tool/result"
+        },
+        {
+          "session": "0f79ebe9-922f-408e-a0e8-eb5e88e39e12",
+          "seq": 19,
+          "type": "step/end"
+        },
+        {
+          "session": "0f79ebe9-922f-408e-a0e8-eb5e88e39e12",
+          "seq": 20,
+          "type": "step/start"
+        },
+        {
+          "session": "4d32ad7b-7e95-475a-b426-68cd208405bf",
+          "seq": 12,
+          "type": "assistant/message"
+        },
+        {
+          "session": "4d32ad7b-7e95-475a-b426-68cd208405bf",
+          "seq": 13,
+          "type": "step/end"
+        },
+        {
+          "session": "4d32ad7b-7e95-475a-b426-68cd208405bf",
+          "seq": 14,
+          "type": "agent/inbox/spliced"
+        },
+        {
+          "session": "4d32ad7b-7e95-475a-b426-68cd208405bf",
+          "seq": 15,
+          "type": "step/start"
+        },
+        {
+          "session": "4d32ad7b-7e95-475a-b426-68cd208405bf",
+          "seq": 16,
+          "type": "user/message"
+        },
+        {
+          "session": "0f79ebe9-922f-408e-a0e8-eb5e88e39e12",
+          "seq": 21,
+          "type": "assistant/message"
+        },
+        {
+          "session": "0f79ebe9-922f-408e-a0e8-eb5e88e39e12",
+          "seq": 22,
+          "type": "tool/call"
+        },
+        {
+          "session": "4d32ad7b-7e95-475a-b426-68cd208405bf",
+          "seq": 17,
+          "type": "assistant/message"
+        },
+        {
+          "session": "4d32ad7b-7e95-475a-b426-68cd208405bf",
+          "seq": 18,
+          "type": "tool/call"
+        },
+        {
+          "session": "0f79ebe9-922f-408e-a0e8-eb5e88e39e12",
+          "seq": 23,
+          "type": "tool/result"
+        },
+        {
+          "session": "4d32ad7b-7e95-475a-b426-68cd208405bf",
+          "seq": 19,
+          "type": "tool/result"
+        },
+        {
+          "session": "0f79ebe9-922f-408e-a0e8-eb5e88e39e12",
+          "seq": 24,
+          "type": "step/end"
+        },
+        {
+          "session": "4d32ad7b-7e95-475a-b426-68cd208405bf",
+          "seq": 20,
+          "type": "step/end"
+        },
+        {
+          "session": "0f79ebe9-922f-408e-a0e8-eb5e88e39e12",
+          "seq": 25,
+          "type": "step/start"
+        },
+        {
+          "session": "4d32ad7b-7e95-475a-b426-68cd208405bf",
+          "seq": 21,
+          "type": "step/start"
+        },
+        {
+          "session": "0f79ebe9-922f-408e-a0e8-eb5e88e39e12",
+          "seq": 26,
+          "type": "assistant/message"
+        },
+        {
+          "session": "0f79ebe9-922f-408e-a0e8-eb5e88e39e12",
+          "seq": 27,
+          "type": "tool/call"
+        },
+        {
+          "session": "4d32ad7b-7e95-475a-b426-68cd208405bf",
+          "seq": 22,
+          "type": "assistant/message"
+        },
+        {
+          "session": "4d32ad7b-7e95-475a-b426-68cd208405bf",
+          "seq": 23,
+          "type": "tool/call"
+        },
+        {
+          "session": "0f79ebe9-922f-408e-a0e8-eb5e88e39e12",
+          "seq": 28,
+          "type": "tool/result"
+        },
+        {
+          "session": "0f79ebe9-922f-408e-a0e8-eb5e88e39e12",
+          "seq": 29,
+          "type": "step/end"
+        },
+        {
+          "session": "0f79ebe9-922f-408e-a0e8-eb5e88e39e12",
+          "seq": 30,
+          "type": "step/start"
+        },
+        {
+          "session": "0f79ebe9-922f-408e-a0e8-eb5e88e39e12",
+          "seq": 31,
+          "type": "assistant/message"
+        },
+        {
+          "session": "0f79ebe9-922f-408e-a0e8-eb5e88e39e12",
+          "seq": 32,
+          "type": "step/end"
+        },
+        {
+          "session": "0f79ebe9-922f-408e-a0e8-eb5e88e39e12",
+          "seq": 33,
+          "type": "turn/end"
+        },
+        {
+          "session": "4d32ad7b-7e95-475a-b426-68cd208405bf",
+          "seq": 24,
+          "type": "subagent/catalog"
+        },
+        {
+          "session": "4d32ad7b-7e95-475a-b426-68cd208405bf",
+          "seq": 25,
+          "type": "tool/result"
+        },
+        {
+          "session": "4d32ad7b-7e95-475a-b426-68cd208405bf",
+          "seq": 26,
+          "type": "step/end"
+        },
+        {
+          "session": "4d32ad7b-7e95-475a-b426-68cd208405bf",
+          "seq": 27,
+          "type": "step/start"
+        },
+        {
+          "session": "0f79ebe9-922f-408e-a0e8-eb5e88e39e12",
+          "seq": 34,
+          "type": "agent/inbox/spliced"
+        },
+        {
+          "session": "0f79ebe9-922f-408e-a0e8-eb5e88e39e12",
+          "seq": 35,
+          "type": "turn/start"
+        },
+        {
+          "session": "0f79ebe9-922f-408e-a0e8-eb5e88e39e12",
+          "seq": 36,
+          "type": "agent/inbox/spliced"
+        },
+        {
+          "session": "0f79ebe9-922f-408e-a0e8-eb5e88e39e12",
+          "seq": 37,
+          "type": "step/start"
+        },
+        {
+          "session": "0f79ebe9-922f-408e-a0e8-eb5e88e39e12",
+          "seq": 38,
+          "type": "user/message"
+        },
+        {
+          "session": "4d32ad7b-7e95-475a-b426-68cd208405bf",
+          "seq": 28,
+          "type": "assistant/message"
+        },
+        {
+          "session": "4d32ad7b-7e95-475a-b426-68cd208405bf",
+          "seq": 29,
+          "type": "step/end"
+        },
+        {
+          "session": "4d32ad7b-7e95-475a-b426-68cd208405bf",
+          "seq": 30,
+          "type": "turn/end"
+        },
+        {
+          "session": "0f79ebe9-922f-408e-a0e8-eb5e88e39e12",
+          "seq": 39,
+          "type": "assistant/message"
+        },
+        {
+          "session": "0f79ebe9-922f-408e-a0e8-eb5e88e39e12",
+          "seq": 40,
+          "type": "tool/call"
+        },
+        {
+          "session": "0f79ebe9-922f-408e-a0e8-eb5e88e39e12",
+          "seq": 41,
+          "type": "tool/result"
+        },
+        {
+          "session": "0f79ebe9-922f-408e-a0e8-eb5e88e39e12",
+          "seq": 42,
+          "type": "step/end"
+        },
+        {
+          "session": "0f79ebe9-922f-408e-a0e8-eb5e88e39e12",
+          "seq": 43,
+          "type": "step/start"
+        },
+        {
+          "session": "0f79ebe9-922f-408e-a0e8-eb5e88e39e12",
+          "seq": 44,
+          "type": "assistant/message"
+        },
+        {
+          "session": "0f79ebe9-922f-408e-a0e8-eb5e88e39e12",
+          "seq": 45,
+          "type": "step/end"
+        },
+        {
+          "session": "0f79ebe9-922f-408e-a0e8-eb5e88e39e12",
+          "seq": 46,
+          "type": "turn/end"
+        },
+        {
+          "session": "4d32ad7b-7e95-475a-b426-68cd208405bf",
+          "seq": 31,
+          "type": "agent/inbox/spliced"
+        },
+        {
+          "session": "4d32ad7b-7e95-475a-b426-68cd208405bf",
+          "seq": 32,
+          "type": "turn/start"
+        },
+        {
+          "session": "4d32ad7b-7e95-475a-b426-68cd208405bf",
+          "seq": 33,
+          "type": "agent/inbox/spliced"
+        },
+        {
+          "session": "4d32ad7b-7e95-475a-b426-68cd208405bf",
+          "seq": 34,
+          "type": "step/start"
+        },
+        {
+          "session": "4d32ad7b-7e95-475a-b426-68cd208405bf",
+          "seq": 35,
+          "type": "user/message"
+        },
+        {
+          "session": "4d32ad7b-7e95-475a-b426-68cd208405bf",
+          "seq": 36,
+          "type": "assistant/message"
+        },
+        {
+          "session": "4d32ad7b-7e95-475a-b426-68cd208405bf",
+          "seq": 37,
+          "type": "step/end"
+        },
+        {
+          "session": "4d32ad7b-7e95-475a-b426-68cd208405bf",
+          "seq": 38,
+          "type": "turn/end"
+        }
+      ]
+    },
+    {
+      "id": "H11",
+      "priority": "P1",
+      "layer": "dsh",
+      "command": "node scripts/probe-mesh-host.mjs --id H11",
+      "entry": "AgentTeams.createTask / session/flush / JSONL",
+      "limits": "One rejecting flush listener alongside JSONL, followed by a successful flush. A readable revision is not a durable key proof. Crash and reconciliation require upstream coverage.",
+      "version": {
+        "node": "v24.19.0",
+        "dsh": "0.4.0-alpha.1",
+        "cordis": "4.2.2-alpha.3",
+        "lockSha256": "706c469b3f61d6b410b60b3a877fff9005b95f587aa1cb429f5bec4be20b5ad3"
+      },
+      "status": "unverified",
+      "probeStatus": "pass",
+      "reason": "The bounded control passed. The full requirement remains unverified.",
+      "evidence": {
+        "injections": 1,
+        "unconfirmed": true,
+        "visible": 1,
+        "persisted": 1
+      },
+      "events": [
+        {
+          "session": "root",
+          "seq": 1,
+          "type": "team/task"
+        }
+      ]
+    }
+  ]
+}
