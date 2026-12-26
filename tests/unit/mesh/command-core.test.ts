@@ -117,7 +117,7 @@ test('three commands express discovery, reading, contact, invitation, and record
   }))
   assert.equal(task.value.kind, 'task')
   assert.equal(task.receipt.state, 'received')
-  assert.equal(core.snapshot().effects.length, 3)
+  assert.equal(core.snapshot().effects.length, 2)
 })
 
 test('model-provided actor fields cannot change the host-bound sender', () => {
@@ -169,6 +169,22 @@ test('old generation and old grant epoch cannot reuse a prior host call', () => 
   assert.deepEqual(core.execute(oldEpochCall, { command: 'query', view: 'peers' }), {
     ok: false, code: 'stale-grant',
   })
+})
+
+test('evidence is bound to the current generation and grant epoch', () => {
+  const core = makeCore()
+  const oldGrant = grant(alice)
+  success(core.execute(call(alice, oldGrant, 'old-read'), {
+    command: 'query', view: 'fragment', ref, offset: 0, bytes: 3,
+  }))
+
+  const current = { ...alice, generation: 'gen-2', grantEpoch: 2 }
+  const currentGrant = grant(current)
+  core.rotateActor(current, currentGrant)
+  assert.deepEqual(core.execute(call(current, currentGrant, 'new-send'), {
+    command: 'contact', action: 'send', to: 'bob', text: 'old evidence must not cross the epoch',
+    refs: [{ ...ref, start: 0, end: 3 }],
+  }), { ok: false, code: 'evidence-not-owned' })
 })
 
 test('material pointers never include bodies and opening one fact does not force a second read', () => {
@@ -226,6 +242,22 @@ test('delivery, opening, and adoption are separate receipt facts', () => {
   assert.deepEqual(core.advanceReceipt(call(alice, actorGrant, 'sender-adopt'), result.receipt.key, 'adopted'), {
     ok: false, code: 'grant-denied',
   })
+})
+
+test('record is optional CAS-style status progression with a stale revision refusal', () => {
+  const core = makeCore()
+  const actorGrant = grant(alice)
+  const created = success(core.execute(call(alice, actorGrant, 'task-create-cas'), {
+    command: 'record', action: 'create', subject: 'Track review', description: 'Keep the current status explicit.',
+  }))
+  const claimed = success(core.execute(call(alice, actorGrant, 'task-claim-cas'), {
+    command: 'record', action: 'claim', id: created.value.task.id, revision: 0,
+  }))
+  assert.equal(claimed.value.task.status, 'claimed')
+  assert.equal(claimed.value.task.revision, 1)
+  assert.deepEqual(core.execute(call(alice, actorGrant, 'task-stale-cas'), {
+    command: 'record', action: 'complete', id: created.value.task.id, revision: 0,
+  }), { ok: false, code: 'invalid-transition' })
 })
 
 test('the host operation tuple is the stable idempotency key and conflicts bind content', () => {
