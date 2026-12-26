@@ -130,7 +130,8 @@ export async function runMeshArm(input: MeshArmInput) {
   let reason: RefusalCode | undefined
 
   function stop(outcome: Status, code?: RefusalCode) {
-    if (status) return
+    // Root submission is provisional until all outstanding physical calls have settled.
+    if (status && !(status === 'submitted' && (outcome === 'unknown' || outcome === 'over-budget'))) return
     status = outcome
     reason = code
     controller.abort()
@@ -165,10 +166,12 @@ export async function runMeshArm(input: MeshArmInput) {
     if (stopped()) return
     if (tool) tool.result = 'unknown'
     const receipt = host.commit(bound, decision, remaining, signal)
-    if (!receipt.ok) {
+    if (receipt.ok === false) {
       if (tool) tool.result = 'refused'
       return refuse(receipt.code)
     }
+    if (receipt.ok !== true) return stop('unknown')
+    const resultBytes = integer(receipt.resultBytes)
     if (!tool) {
       row.result = 'finish'
       if (id === root.id) stop('submitted')
@@ -177,7 +180,7 @@ export async function runMeshArm(input: MeshArmInput) {
     const readBytes = integer(receipt.readBytes ?? 0, fragment ? 1 : 0, fragment ? fragment.bytes ?? 8192 : 0)
     tool.readBytes = readBytes
     tool.spawns = spawn
-    tool.resultBytes = integer(receipt.resultBytes)
+    tool.resultBytes = resultBytes
     usage.readBytes += readBytes
     usage.spawns += spawn
     if (readBytes > remaining.readBytes) return refuse('budget-exceeded')
@@ -205,12 +208,15 @@ export async function runMeshArm(input: MeshArmInput) {
       return refuse('budget-exceeded')
     }
     const { call: bound, messages } = structuredClone(host.next(member))
-    const { actor, operation } = bound
+    const { actor, grant, operation } = bound
     if (actor.id !== member || actor.rootId !== root.id || root.rootId !== root.id ||
-        actor.workspaceId !== root.workspaceId || actor.runId !== root.runId ||
-        !operation.requestId?.trim() || operation.batchIndex !== 0 || !(operation.upperBound > 0)) {
+        actor.workspaceId !== root.workspaceId || actor.runId !== root.runId) {
       return refuse('actor-mismatch')
     }
+    if (grant?.actorId !== member || grant.workspaceId !== actor.workspaceId ||
+        grant.generation !== actor.generation || grant.grantEpoch !== actor.grantEpoch) return refuse('stale-grant')
+    if (typeof operation?.requestId !== 'string' || !/^\S+$/u.test(operation.requestId) || operation.batchIndex !== 0 ||
+        !Number.isSafeInteger(operation.upperBound) || operation.upperBound < 1) return refuse('invalid-input')
     const request: ModelRequest = {
       model: 'ccs-pirte-copy/gpt-6.3-astra', reasoning: 'max', seed,
       messages: [{ role: 'system', content: prompt }, ...messages],
@@ -246,8 +252,8 @@ export async function runMeshArm(input: MeshArmInput) {
         host.ledger.settle(ticket.key, { outcome: 'unknown' })
         return refuse('budget-exceeded')
       }
-      host.ledger.settle(ticket.key, { outcome: 'success', usage: { ...upperBound, tokens, externalCost: cost } })
       output = result.output
+      host.ledger.settle(ticket.key, { outcome: 'success', usage: { ...upperBound, tokens, externalCost: cost } })
     } catch {
       host.ledger.settle(ticket.key, { outcome: 'unknown' })
       return stop('unknown')
@@ -285,7 +291,7 @@ export async function runMeshArm(input: MeshArmInput) {
       }
     } catch (error) {
       if (error instanceof LedgerError && error.code === 'operation-conflict') refuse(error.code)
-      else stop('unknown')
+      else if (!signal.aborted) stop('unknown')
     } finally {
       running.delete(member)
     }
