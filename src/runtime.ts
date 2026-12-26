@@ -18,7 +18,7 @@
 import { Context, Service } from '@deepseek-ai/cordis'
 import type { Agent, AgentHandle } from '@deepseek-ai/dsh-agent'
 import type { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
-import { SessionId, type Session } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import { captureDelegatedPolicyOverrides, appendDelegatedPolicyOverrides } from '@deepseek-ai/dsh-subagent'
 import { createScope, type Scope } from '@deepseek-ai/dsh-scope'
 import type {} from '@deepseek-ai/dsh-storage-domain'
@@ -1168,7 +1168,12 @@ export class AtnRuntime extends Service<Config> {
           // has since changed. Ownership remains with ATN, not the creator.
           const joined = presets?.composeFrom(agentCtx, agent.ctx) ?? null
           if (joined !== presetId) throw new AtnRefusal('preset-changed', 'creator preset changed during node creation')
-          appendDelegatedPolicyOverrides(child.session as Session, inherited)
+          // The policy seeds the allowed hosts. The working directory owns the selection.
+          const selected = inherited.execHosts?.host
+          const directory = agentCtx.get('workingDirectory')
+          if (selected && !directory) throw new Error('delegating an execution host requires the working-directory service')
+          appendDelegatedPolicyOverrides(agentCtx, child.session, inherited)
+          if (directory && selected !== undefined) await directory.setHost(child, selected, signal)
         },
       })
     } catch (error) {
