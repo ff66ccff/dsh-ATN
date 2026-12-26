@@ -11,55 +11,15 @@ import {
   freezeFlashCompare,
   verifyFlashCompareCatalog,
   validateFlashCompareManifest,
-  type CatalogRecord,
 } from '../../../experiments/mesh/flash-compare/protocol.ts'
+import { catalog, prepareFlashFixture } from '../../fixtures/flash-compare.ts'
 
 const sha = (text: string) => createHash('sha256').update(text).digest('hex')
-
-function catalog(): CatalogRecord {
-  return {
-    version: 1,
-    round: 11,
-    startedAt: '2026-12-26T00:00:00.000Z',
-    checkedAt: '2026-12-26T00:01:00.000Z',
-    targetModel: 'deepseek-v4.1-flash',
-    provider: PROVIDER_ID,
-    status: 'available',
-    failure: null,
-    readOnly: true,
-    issuedModelCalls: 0,
-    causalClaim: false,
-    limitation: 'read-only catalog fixture',
-    catalog: {
-      checkedAt: '2026-12-26T00:01:00.000Z',
-      provider: PROVIDER_ID,
-      models: [{
-        id: 'deepseek-v4.1-flash',
-        name: 'DeepSeek V4.1 Flash',
-        api: 'openai-completions',
-        contextWindow: 128_000,
-        catalogFree: false,
-        referenceCostPerMillion: { input: 0.15, output: 0.6, cacheRead: 0.003, cacheWrite: 0 },
-      }],
-    },
-  }
-}
 
 function workspace(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), 'mesh-flash-compare-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
-  const seedFile = join(root, 'seed.txt')
-  writeFileSync(seedFile, 'b'.repeat(64) + '\n')
-  const bank = join(root, 'bank')
-  const result = spawnSync(process.execPath, [
-    '--import', 'tsx/esm', 'experiments/mesh/corpus/index.ts', 'generate',
-    '--out', bank, '--seed-file', seedFile, '--per-family', '2',
-  ], { cwd: process.cwd(), encoding: 'utf8' })
-  assert.equal(result.status, 0, result.stderr)
-  const summary = JSON.parse(result.stdout)
-  const catalogFile = join(root, 'catalog.json')
-  writeFileSync(catalogFile, JSON.stringify(catalog()) + '\n')
-  return { root, bank, bankSha256: summary.sha256, catalogFile }
+  return prepareFlashFixture(root)
 }
 
 test('freezes the same four questions across solo-one, benchmark-only M/C3 and reserved N', t => {
