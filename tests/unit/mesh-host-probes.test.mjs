@@ -56,15 +56,28 @@ test('locked offline matrix keeps native counterexamples, partial controls and r
   assert.ok(rows.H02.evidence.rawChunks > 0 && rows.H02.evidence.frames > 0)
   assert.equal(rows.H03.evidence.distinctWorkspaces, true)
   assert.ok(rows.H04.evidence.acceptedAfterRevoke > 0)
+  for (const id of ['H04', 'H10']) {
+    const { evidence, events } = rows[id]
+    assert.ok(events.some(e => e.type === 'agent/inbox/spliced' && e.seq === evidence.acceptedSeq &&
+      e.session === evidence.recipientSession))
+    assert.equal(new Set(events.map(e => e.session)).size, 2)
+  }
+  assert.ok(rows.H05.evidence.attempts >= 2)
+  assert.equal(rows.H05.evidence.blockedBodies, rows.H05.evidence.middlewareBodies)
   assert.ok(rows.H05.evidence.middlewareBodies > 0)
   assert.equal(rows.H05.evidence.providerBodies, 0)
   assert.equal(rows.H06.evidence.peak, 2)
+  assert.equal(rows.H06.evidence.limitRefusals, 1)
+  assert.equal(new Set(rows.H06.events.map(e => e.session)).size, 2)
   assert.ok(rows.H07.evidence.lateRequests > 0)
   assert.equal(rows.H08.evidence.remoteDenied, true)
+  assert.equal(rows.H08.evidence.revokedReadHidden, true)
   assert.equal(rows.H08.status, 'unverified')
   assert.equal(rows.H09.evidence.followBody, true)
   assert.equal(rows.H09.evidence.historyBody, true)
   assert.equal(rows.H09.evidence.replayBody, true)
+  assert.ok(rows.H09.evidence.pages > 1)
+  assert.equal(rows.H09.evidence.revokedCursorDenied, true)
   assert.equal(rows.H09.evidence.refreshRequests, 0)
   assert.equal(rows.H10.evidence.deliveries, 1)
   assert.equal(rows.H11.evidence.unconfirmed, true)
@@ -76,11 +89,22 @@ test('locked offline matrix keeps native counterexamples, partial controls and r
     r => { r.results[7].status = 'pass' },
     r => { r.results[1].status = 'unverified' },
     r => { r.results[2].version.dsh = '0.2.3-alpha.4' },
+    r => { r.results[2].version.lockSha256 = '0'.repeat(64) },
+    r => { r.results[2].version.skipped = true },
+    r => { r.skipped = true },
     r => { r.results[3].skipped = true },
+    r => { r.results[3].evidence.acceptedSeq = 9999 },
     r => { r.results[4].events = [] },
+    r => { r.results[4].evidence.attempts = 0 },
+    r => { r.results[5].evidence.limitRefusals = 0 },
+    r => { r.results[5].events = r.results[5].events.slice(0, 1) },
     r => { r.results[5].evidence.peak = -1 },
     r => { r.results[6].events[0].seq = null },
+    r => { r.results[6].events = [] },
     r => { delete r.results[8].evidence.followBody },
+    r => { r.results[8].evidence.pages = 0 },
+    r => { r.results[9].evidence.recipientSession = 'no-such-session' },
+    r => { r.results[10].events[0].type = 'unrelated' },
     r => { r.results[9] = r.results[10] },
     r => { r.results.pop() },
     ...['id', 'priority', 'command', 'version', 'status', 'events', 'evidence', 'limits', 'reason']
