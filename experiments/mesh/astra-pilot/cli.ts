@@ -1,0 +1,55 @@
+import { randomBytes } from 'node:crypto'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { parseArgs } from 'node:util'
+import { z } from 'zod'
+import { parseJson } from '../../../src/mesh/protocol/json.ts'
+import { freezePilot, preview, protocol } from './protocol.ts'
+
+function main() {
+  const { values, tokens } = parseArgs({
+    tokens: true,
+    options: {
+      'dry-run': { type: 'boolean' }, schema: { type: 'boolean' }, config: { type: 'string' },
+      out: { type: 'string' }, verify: { type: 'string' }, sha256: { type: 'string' },
+    },
+  })
+  if (tokens.length !== Object.keys(values).length) throw new Error()
+  if (values.schema && tokens.length === 1) {
+    console.log(JSON.stringify(z.toJSONSchema(protocol), null, 2))
+    return
+  }
+  const { config, out, verify, sha256 } = values
+  if (!values['dry-run'] || values.schema || out === '' || verify === '' ||
+      (out && verify) || (verify === undefined) !== (sha256 === undefined)) throw new Error()
+  const input = parseJson(readFileSync(config ?? new URL('pilot.json', import.meta.url), 'utf8'))
+  const report = preview(input)
+  const dir = out ?? verify
+  let digest
+  if (dir) {
+    const privateFile = join(dir, 'private-seeds.json')
+    const publicFile = join(dir, 'manifest.json')
+    const seeds = verify ? parseJson(readFileSync(privateFile, 'utf8'))
+      : protocol.parse(input).families.map(() => randomBytes(32).toString('hex'))
+    const frozen = freezePilot(input, seeds)
+    const content = JSON.stringify(frozen.manifest) + '\n'
+    if (verify) {
+      if (sha256 !== frozen.sha256 || readFileSync(publicFile, 'utf8') !== content) throw new Error()
+    } else {
+      mkdirSync(dir, { mode: 0o700 })
+      writeFileSync(privateFile, JSON.stringify(seeds) + '\n', { flag: 'wx', mode: 0o600 })
+      writeFileSync(publicFile, content, { flag: 'wx' })
+    }
+    digest = frozen.sha256
+  }
+  console.log(JSON.stringify({ ...report, sha256: digest }))
+  process.exitCode = 1
+}
+
+try {
+  main()
+} catch {
+  // Validation errors can include arbitrary file contents or argument values.
+  console.error(JSON.stringify({ error: 'invalid-pilot', executable: false, issuedRequests: 0 }))
+  process.exitCode = 2
+}
