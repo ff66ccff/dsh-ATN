@@ -288,3 +288,87 @@ test('arm counts distinguish omitted, ungraded, timeout and stopped cells under 
   assert.equal(board.report.byArm.S.failures, 2)
   assert.equal(board.report.byArm.S.missing, 2)
 })
+
+const unlimited = { source: 'recorded', mode: 'unpriced-unlimited', price: null }
+
+test('pinned unpriced-unlimited ignores the token ceiling only, with exact measured usage and no cost claims', async () => {
+  const { auditScores } = await import('../../../experiments/mesh/score-audit.ts')
+  const { input, rows } = sample(unlimited, { maxMicroUsdPerToken: null })
+  for (const r of rows) {
+    r.attempts[0].usage.input = 250_000
+    r.attempts[0].costMicroUsd = null
+  }
+  const board = auditScores(input())
+  assert.equal(board.mode, 'unpriced-unlimited')
+  assert.equal(board.auditStatus, 'complete')
+  assert.equal(board.costClaimsAllowed, false)
+  assert.equal(board.planSha256, input().planSha256)
+  assert.equal(board.report.sha256, board.planSha256)
+  assert.equal(board.report.byArm.M.totalTokens, 12 * 250_003)
+  assert.equal(board.report.byArm.M.totalRequests, 12)
+  assert.equal(board.report.byArm.M.successes, 12)
+  assert.equal(board.peakConcurrency, 8)
+  assert.equal(board.totals.unknownCostRequests, 96)
+  assert.equal(board.totals.costMicroUsd, null)
+  assert.ok(!board.blockers.includes('missing-price') && !board.blockers.includes('undefined-cost-ratio'))
+  assert.equal(board.report.decision, 'insufficient')
+  assert.equal(board.report.canClaimFivePoints, false)
+  assert.throws(() => auditScores({ ...input(), manifest: input().manifest.replace('unpriced-unlimited', 'other') }),
+    /registration/)
+  assert.throws(() => auditScores(sample({ ...unlimited, mode: 'other' }).input()), /registration/)
+  const limited = sample({ source: 'recorded', price: null })
+  limited.rows[0].attempts[0].usage.input = 250_000
+  assert.equal(auditScores(limited.input()).report.reason, 'hard-limit')
+})
+
+test('unpriced runs never use incidental rates or amounts, including fully populated cost fields', async () => {
+  const { auditScores } = await import('../../../experiments/mesh/score-audit.ts')
+  for (const offered of [undefined, price]) {
+    const { input, rows } = sample({ ...unlimited, price: offered })
+    rows[0].attempts[0].costMicroUsd = 900
+    const board = auditScores(input())
+    assert.equal(board.auditStatus, 'complete')
+    assert.equal(board.totals.costMicroUsd, null)
+    assert.equal(board.report.byArm.S.costPerSuccess, null)
+    assert.equal(board.report.byFamily.serial.M.totalCostMicroUsd, null)
+    assert.equal(board.report.byFamily.serial.M.costPerSuccess, null)
+    for (const interval of Object.values(board.report.v2.cost)) {
+      assert.equal(interval.estimateRatio, null)
+      assert.equal(interval.lowerRatio, null)
+      assert.equal(interval.upperRatio, null)
+    }
+    assert.notEqual(board.report.decision, 'retain')
+  }
+})
+
+test('unpriced mode keeps request and time limits, route, usage, concurrency, privacy and missing cells', async () => {
+  const { auditScores } = await import('../../../experiments/mesh/score-audit.ts')
+  const { input, rows } = sample(unlimited)
+  const row = rows[0], a = row.attempts[0]
+  for (const patch of [{ model: 'gpt-6.3-astra' }, { reasoning: 'high' }, { answer: 'hidden' },
+    { usage: { ...a.usage, input: -1 } }, { endedAtMs: a.startedAtMs }]) {
+    assert.throws(() => auditScores({ ...input(), log: lines([{ ...row, attempts: [{ ...a, ...patch }] }]) }), /record/)
+  }
+  assert.throws(() => auditScores({ ...input(), log: lines([row, row]) }), /duplicate-cell/)
+  assert.throws(() => auditScores(sample({ ...unlimited, maxConcurrency: 9 }).input()), /registration/)
+  const overlap = sample(unlimited)
+  overlap.rows[8].startedAtMs--
+  overlap.rows[8].attempts[0].startedAtMs--
+  assert.throws(() => auditScores(overlap.input()), /concurrency/)
+  const capped = sample(unlimited, { limits: { ...fixture(1).limits, requests: 1 } })
+  const first = capped.rows[0].attempts[0]
+  capped.rows[0].attempts.push({ ...first, requestSha256: digest('aux'), kind: 'auxiliary', startedAtMs: 30_000 })
+  first.endedAtMs = 30_000
+  assert.equal(auditScores(capped.input()).report.reason, 'hard-limit')
+  row.endedAtMs = 600_001
+  assert.equal(auditScores(input()).auditStatus, 'rejected')
+  row.endedAtMs = 60_000
+  rows.pop()
+  Object.assign(a, { usage: null, status: 'timeout', costMicroUsd: null })
+  Object.assign(row, { outcome: 'timeout', reason: 'request-timeout' })
+  const partial = auditScores(input())
+  assert.equal(partial.auditStatus, 'incomplete')
+  assert.ok(partial.blockers.includes('missing-data') && partial.blockers.includes('missing-usage'))
+  assert.equal(partial.totals.timeoutRequests, 1)
+  assert.equal(partial.report.byArm[row.arm].failures, 1)
+})
