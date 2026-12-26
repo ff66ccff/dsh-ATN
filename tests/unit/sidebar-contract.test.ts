@@ -5,7 +5,6 @@ import { existsSync, readFileSync, readdirSync, mkdtempSync, mkdirSync, writeFil
 import { execFileSync, spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join, dirname, resolve, basename } from 'node:path'
-import { fileURLToPath } from 'node:url'
 
 // Synthetic verifier fixtures, not evidence of a real provider or host mount.
 // Temp-directory providers cannot inherit the consumer's node_modules. Like the
@@ -25,10 +24,9 @@ const fixtureManifest = {
       .map(name => '@deepseek-ai/dsh-client-' + name) },
   },
 }
-const cordisTypes = fileURLToPath(new URL('../../node_modules/@deepseek-ai/cordis/lib/types/index.d.ts', import.meta.url)).replaceAll('\\', '/')
 const fixtureService = `import type { SessionScope } from './scope.ts'
   import type { ReactNode } from 'react'
-  import type { Context } from ${JSON.stringify(cordisTypes)}
+  import type { Context } from '@deepseek-ai/cordis'
   export interface TabComponentProps {
     ctx: Context; store: unknown; scope: SessionScope
     tab: { id: string; type: string; title: string; path?: string; line?: number; meta?: unknown }
@@ -139,6 +137,8 @@ test('SIDEBAR-PUBLISHED: shipped declarations override source and reject transit
     writeFileSync(join(provider, 'package.json'), JSON.stringify(fixtureManifest))
     writeFileSync(join(provider, 'lib/types/client/service.d.ts'), service)
     writeFileSync(join(provider, 'lib/types/client/scope.d.ts'), fixtureScope)
+    writeFileSync(join(provider, 'lib/types/client/index.d.ts'), 'export {}')
+    writeFileSync(join(provider, 'lib/client.js'), 'export {}')
     // Passing must use the shipped declarations, never a lookalike source fallback.
     writeFileSync(join(provider, 'src/client/service.ts'), 'export interface Broken {')
     const check = () => spawnSync(process.execPath, ['scripts/verify-sidebar-contract.mjs'], {
@@ -150,6 +150,21 @@ test('SIDEBAR-PUBLISHED: shipped declarations override source and reject transit
     assert.match(matching.stdout, /"declarationBasis": "published"/)
     assert.match(matching.stdout, /"declarationSha256": "[a-f0-9]{64}"/)
     assert.match(matching.stdout, /"consumerPropsAcceptPublishedProps": true/)
+    for (const file of ['lib/client.js', 'lib/types/client/index.d.ts']) {
+      rmSync(join(provider, file))
+      const missing = check()
+      assert.equal(missing.status, 1, file)
+      assert.match(missing.stderr, /SIDEBAR_CONTRACT_REJECTED/)
+      writeFileSync(join(provider, file), 'export {}')
+    }
+    for (const drift of [service.replace('descriptor: TabDescriptor', 'descriptor: any'),
+      service.replace('=> () => void', '=> () => Promise<void>')]) {
+      writeFileSync(join(provider, 'lib/types/client/service.d.ts'), drift)
+      const invalid = check()
+      assert.equal(invalid.status, 1)
+      assert.match(invalid.stderr, /SIDEBAR_CONTRACT_REJECTED/)
+    }
+    writeFileSync(join(provider, 'lib/types/client/service.d.ts'), service)
     for (const change of [
       (m: typeof fixtureManifest) => { m.exports['./client/service'].types = '../outside.d.ts' },
       (m: typeof fixtureManifest) => { m.exports['./client/service'].default = './other.js' },
