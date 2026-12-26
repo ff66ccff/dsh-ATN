@@ -9,6 +9,8 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { SessionId } from '@deepseek-ai/dsh-session'
+import LocalFileSystem from '@deepseek-ai/dsh-fs-local'
+import WorkingDirectory from '@deepseek-ai/dsh-working-directory'
 import { bootKernel, createHostAgent, drive, settle, atnMessages, type Kernel } from '../fixtures/kernel.ts'
 import { SHARED_RULES } from '../../src/tools.ts'
 
@@ -116,6 +118,40 @@ test('AGENT-02: every node advertises the same ATN tool set', async () => {
     }
   })
 })
+
+for (const mounted of [true, false]) {
+  test(`delegation preserves the selected execution host or refuses the child (working directory mounted: ${mounted})`, async () => {
+    await withKernel(async (kernel) => {
+      const { ctx, scratch } = kernel
+      if (mounted) {
+        await ctx.plugin(LocalFileSystem, { cwd: scratch })
+        await ctx.plugin(WorkingDirectory, { defaultDirectory: scratch })
+      }
+      const target = { id: 'remote-test', cwd: '/work' }
+      const allowed = [{ kind: 'exec-host', ...target }]
+      const seeded = new Map<string, unknown>()
+      ctx.provide('execHostPolicy', {
+        currentHost: () => allowed[0],
+        allowedHosts: () => allowed,
+        setAllowedHosts: (session: { id: string }, hosts: unknown) => seeded.set(session.id, hosts),
+      })
+      const host = await createHostAgent(kernel, 'session-host')
+      const { networkId } = await ctx.atn.start(host, goal)
+      const spawn = ctx.atn.spawn(host, { task: 'Stay on the selected host.', context: '' })
+      if (!mounted) {
+        await assert.rejects(spawn, /working-directory/)
+        assert.equal(seeded.size, 0)
+        const record = await ctx.atn.network(networkId)
+        assert.equal(Object.values(record.nodes).some(node => !node.isEntry && node.lifecycle === 'active'), false)
+        return
+      }
+      const { sessionId } = await spawn
+      const child = ctx.agents.get(SessionId(sessionId))!
+      assert.deepEqual(seeded.get(child.id), allowed)
+      assert.deepEqual(ctx.workingDirectory.host(child.session), target)
+    })
+  })
+}
 
 test('AGENT-03: the child inherits the route the parent actually used', async () => {
   await withKernel(async (kernel) => {

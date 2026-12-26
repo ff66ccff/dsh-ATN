@@ -32,3 +32,13 @@ No change to production Mesh activation or historical results is intended.
 ## Offline integration imports
 
 `node --import tsx/esm --test tests/integration/fixed-context.test.ts tests/integration/information-boundary.test.ts tests/integration/cce/dsh-adapter.test.ts tests/integration/vaf/dsh-adapter.test.ts tests/integration/mesh/custody-plugin.test.ts tests/integration/experiment-telemetry.test.ts` failed to load all six files before any test ran. The published dsh-app-boot imports @deepseek-ai/cordis-plugin-group and dsh-session-query imports @deepseek-ai/dsh-session-title. Both raised ERR_MODULE_NOT_FOUND with the legacy peer install. A separate import of dsh-api-session-controller covers the controller-side dependencies.
+
+## Run after installing host imports at dc76989
+
+The six-file command now reached 109 tests. 91 passed and 18 failed (including nested cases). Three independent reproductions in addition to the delegation failures were:
+
+- `TELEMETRY-TEAM-BOUND` failed with `Missing official continuable spawn provider`.
+- The Mesh retry test observed no failure callback for `provider unavailable`.
+- The VAF host-only projection test threw `viewCheckpoint is not a function`.
+
+Both new execution-host cases in `tests/integration/agent.test.ts` failed with the old two-argument delegation call. The CCE restore calls only failed compilation, so their constructor migration is tracked by the first run.
