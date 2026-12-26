@@ -15,8 +15,8 @@ function emptyUsage(): Usage {
 
 function tree() {
   return {
-    usage: emptyUsage(), pending: new Map<string, Reservation>(),
-    heldTokens: 0, heldMicroUsd: 0, spentMicroUsd: 0,
+    usage: emptyUsage(), pending: new Map<string, Reservation & { previousPeak: number }>(),
+    heldTokens: 0, heldMicroUsd: 0, spentMicroUsd: 0, breached: false,
     outcome: undefined as Run['outcome'] | undefined,
   }
 }
@@ -67,7 +67,7 @@ export function accounting(plan: Plan, cellLimit: number, prior: number) {
       if (total.stop || pending.has(event.key) || pending.size >= Math.min(8, limits.concurrency) || check(event)) {
         throw new Error()
       }
-      pending.set(event.key, event)
+      pending.set(event.key, { ...event, previousPeak: usage.concurrency })
       usage.requests++
       usage.concurrency = Math.max(usage.concurrency, pending.size)
       t.heldTokens += event.maxInputTokens + event.maxOutputTokens
@@ -77,11 +77,17 @@ export function accounting(plan: Plan, cellLimit: number, prior: number) {
     } else {
       const r = pending.get(event.key)
       if (!r) throw new Error()
+      if (event.type === 'unpriced') {
+        usage.tokens = integer(usage.tokens + event.inputTokens + event.outputTokens)
+        total.stop ??= 'unknown-usage'
+        return
+      }
       pending.delete(event.key)
       t.heldTokens -= r.maxInputTokens + r.maxOutputTokens
       t.heldMicroUsd -= r.maxCostMicroUsd
       total.heldMicroUsd -= r.maxCostMicroUsd
       if (event.type === 'release') {
+        usage.concurrency = r.previousPeak
         usage.requests--
         return
       }
@@ -89,7 +95,10 @@ export function accounting(plan: Plan, cellLimit: number, prior: number) {
       t.spentMicroUsd = integer(t.spentMicroUsd + event.costMicroUsd)
       total.spentMicroUsd = integer(total.spentMicroUsd + event.costMicroUsd)
       if (event.inputTokens > r.maxInputTokens || event.outputTokens > r.maxOutputTokens ||
-          event.costMicroUsd > r.maxCostMicroUsd) total.stop = 'bound-exceeded'
+          event.costMicroUsd > r.maxCostMicroUsd) {
+        t.breached = true
+        total.stop = 'bound-exceeded'
+      }
     }
   }
 

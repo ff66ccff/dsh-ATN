@@ -12,9 +12,11 @@ export const quoteSchema = z.object({
   maxOutputTokens: z.int().positive(),
   maxCostMicroUsd: count,
 })
-export const billSchema = z.object({
+export const replySchema = z.object({
+  status: z.enum(['ok', 'retryable', 'failed']),
+  text: z.unknown(),
   usage: z.object({ inputTokens: count, outputTokens: count }),
-  costMicroUsd: count,
+  costMicroUsd: count.catch(-1),
 })
 export const kindSchema = z.enum(['main', 'title', 'auxiliary'])
 const eventSchema = z.discriminatedUnion('type', [
@@ -25,6 +27,7 @@ const eventSchema = z.discriminatedUnion('type', [
     ...quoteSchema.shape,
   }),
   z.strictObject({ type: z.literal('release'), index, key }),
+  z.strictObject({ type: z.literal('unpriced'), index, key, inputTokens: count, outputTokens: count }),
   z.strictObject({
     type: z.literal('settle'), index, key, status: z.enum(['ok', 'retryable', 'failed']),
     inputTokens: count, outputTokens: count, costMicroUsd: count,
