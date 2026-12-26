@@ -8,7 +8,7 @@ import * as NativeTools from '@deepseek-ai/dsh-tool-agent-team'
 import { meshTeamTools } from '../../../src/mesh/dsh/team.ts'
 import { MeshRuntime } from '../../../src/mesh/runtime.ts'
 import { fixtureActors, host, Script, type Reply } from './kernel.ts'
-import { body, PointReads, ref, registerPeerControls } from './peer-kernel.ts'
+import { body, peerResources, PointReads, ref, registerPeerControls } from './peer-kernel.ts'
 
 type Host = Awaited<ReturnType<typeof host>>['ctx']
 export const done = { text: ['Done.'] }
@@ -47,6 +47,10 @@ export async function team(t: TestContext, native = false, authorize: (caller: A
     if (event.type === 'tool/result' && event.data.meta) notices.push(JSON.stringify(event.data.meta))
   })
 
+  const agentOptions = { provider: 'fixture', model: 'script' }
+  const id = SessionId('t4-root')
+  let handle = await ctx.agents.create({ sessionId: id, meta: { cwd }, agentOptions })
+  const resources = peerResources(ctx, handle.agent, 't4')
   const mesh = new MeshRuntime<Agent>({
     resolveName: (a, name, signal) => ctx.subagents.resolveName(a, name, signal),
     sendMessage: (a, id, content, signal) =>
@@ -59,7 +63,8 @@ export async function team(t: TestContext, native = false, authorize: (caller: A
       return child
     },
   }, {
-    ...fixtureActors(ctx, 't4', 'fixture'),
+    resources,
+    ...fixtureActors(ctx, resources.runId, 'fixture'),
     canInvite: (_, prompt) => !JSON.stringify(prompt).includes(body),
     canShareText: (_, __, text) => !text.includes(body),
     isCurrent: a => !!ctx.agents.get(SessionId(a.id)),
@@ -68,12 +73,10 @@ export async function team(t: TestContext, native = false, authorize: (caller: A
   })
   registerPeerControls(ctx, mesh, false, errors, { resolve() {} })
   let remove = await install(ctx, native, authorize)
-  const agentOptions = { provider: 'fixture', model: 'script' }
-  const id = SessionId('t4-root')
-  let handle = await ctx.agents.create({ sessionId: id, meta: { cwd }, agentOptions })
   async function resume() {
     await handle.dispose()
     handle = await ctx.agents.resume({ resumeSessionId: id, agentOptions })
+    resources.root = handle.agent
   }
   async function remount() {
     await remove()
@@ -98,6 +101,7 @@ export async function team(t: TestContext, native = false, authorize: (caller: A
   return {
     ctx, model, changes, notices, run, resume, remount,
     get root() { return handle.agent },
+    get usage() { return resources.ledger.totalsAt({ treeId: id, runId: resources.runId }) },
     enable: (value: boolean) => ctx.agentTeams.setEnabled(handle.agent, value),
     projection: () => ctx.sessionProjections.getProjections(handle.agent.session).values.agentTeam!,
   }
