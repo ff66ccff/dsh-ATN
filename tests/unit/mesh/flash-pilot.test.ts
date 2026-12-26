@@ -139,3 +139,50 @@ test('CLI requires explicit smoke, fresh output and a credential before any live
   assert.ok(!existsSync(env.DSH_HOME))
   assert.equal(call('--smoke').status, 2)
 })
+
+// Real plugin and DSH runtime, synthetic directory and SSE only. No socket or real credential.
+test('OpenCode Go 0.5.4 sends one capped chat request and projects usage through DSH', t => {
+  const out = join(scratch(t), 'offline-wire')
+  const preload = String.raw`
+    import { Socket } from 'node:net'
+    import { randomUUID } from 'node:crypto'
+    Socket.prototype.connect = function () { throw Error('network forbidden') }
+    process.env.OPENCODE_API_KEY = randomUUID()
+    let gets = 0, posts = 0
+    const model = 'deepseek-v4.1-flash'
+    globalThis.fetch = async (input, init) => {
+      const request = new Request(input, init)
+      if (request.method === 'GET' && request.url.endsWith('/models')) {
+        gets++
+        return Response.json({ data: [{ id: model, type: 'chat', family: 'deepseek',
+          api: { 'chat-completions': {} }, modalities: { input: ['text'] },
+          limit: { context: 8192, output: 256 },
+          cost: { text: { input: { price: 1 }, output: { price: 2 } } },
+        }] })
+      }
+      posts++
+      const body = await request.json()
+      if (!request.url.endsWith('/chat/completions') || request.method !== 'POST' ||
+        body.model !== model || body.max_tokens !== 64 || body.tools?.length || body.messages.length !== 1) {
+        throw Error('unexpected request')
+      }
+      const events = [
+        { choices: [{ index: 0, delta: { role: 'assistant', content: 'unmounted' }, finish_reason: null }] },
+        { choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] },
+        { choices: [], usage: { prompt_tokens: 9, completion_tokens: 2, total_tokens: 11 } },
+      ]
+      const data = events.map(e => 'data: ' + JSON.stringify({ ...e, model, id: 'fake' }) + '\n\n').join('')
+      return new Response(data + 'data: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } })
+    }
+    process.on('exit', () => console.log('offline-counts', gets, posts))
+  `
+  const r = spawnSync(process.execPath, ['--import', 'data:text/javascript,' + encodeURIComponent(preload),
+    '--import', 'tsx/esm', entry, '--out', out, '--smoke'],
+    { env: { ...process.env, OPENCODE_API_KEY: '' }, encoding: 'utf8', timeout: 12_000 })
+  assert.ok(r.stdout.includes('offline-counts 1 1'), 'expected one fake catalog GET and one fake inference POST')
+  assert.equal(r.status, 0)
+  const row = JSON.parse(readFileSync(join(out, 'result.json'), 'utf8'))
+  assert.equal(row.usage.totalTokens, 11)
+  assert.equal(row.exact, true)
+  assert.equal(row.dispatched, 1)
+})

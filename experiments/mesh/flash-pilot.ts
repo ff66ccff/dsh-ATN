@@ -1,6 +1,5 @@
 /** One isolated DSH provider call. No agent loop, retry middleware or account switching. */
 import type { Context } from '@deepseek-ai/cordis'
-import type { TokenUsage } from '@deepseek-ai/dsh-llm'
 import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
@@ -75,14 +74,11 @@ async function run(directory: string, fake?: Mount) {
         signal.throwIfAborted()
         row.dispatched = 1
         row.reason = 'provider-failure'
-        let text = '', stopped = false, usage: TokenUsage | undefined
+        let text = '', stopped = false
         for await (const chunk of call.stream({
           ...call.config, signal, tools: [], messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
         })) {
-          if (chunk.type === 'usage') {
-            usage = chunk.usage
-            row.usage = normalizeUsage(usage)
-          }
+          if (chunk.type === 'usage') row.usage = normalizeUsage(chunk.usage)
           if (chunk.type === 'block-end' && chunk.block.type === 'text') text += chunk.block.text
           if (chunk.type === 'finish') {
             stopped = chunk.reason.kind === 'stop'
