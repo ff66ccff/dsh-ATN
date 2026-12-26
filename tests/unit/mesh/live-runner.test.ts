@@ -464,3 +464,92 @@ test('OS releases the writer lock when a fake client process dies inside send', 
   assert.equal(restored.rows[0].costMicroUsd, null)
   assert.ok(restored.rows.every(r => r.outcome === 'missing'))
 })
+
+const waiver = 'unpriced-unlimited' as const
+
+test('explicit waiver accepts token-only quotes, including retries, and journals no monetary estimates', async t => {
+  const { maxCellCostMicroUsd, ...input } = setup(t, { requests: 2, tokens: 17 })
+  const manifest = { ...input.manifest, maxMicroUsdPerToken: null }
+  let active = 0, peak = 0
+  const keys: string[] = []
+  const client: ModelClient = {
+    quote: () => ({ maxInputTokens: 7, maxOutputTokens: 5 }),
+    async send(req) {
+      keys.push(req.idempotencyKey)
+      peak = Math.max(peak, ++active)
+      await delay(3)
+      active--
+      return { ...reply, status: req.attempt === 1 ? 'retryable' : 'ok', costMicroUsd: null }
+    },
+  }
+  const options = {
+    ...input, client, waiver, manifest, registeredSha256: makePlan(manifest).sha256, concurrency: 8,
+  }
+  const result = await runLive(options)
+  assert.equal(result.reason, 'complete')
+  assert.equal(peak, 8)
+  assert.equal(keys.length, 48)
+  assert.equal(new Set(keys).size, 24)
+  assert.equal(result.spentMicroUsd, null)
+  assert.equal(result.heldMicroUsd, null)
+  assert.ok(result.rows.every(r => r.costMicroUsd === null && r.outcome === 'success' &&
+    r.usage.tokens === 10 && r.usage.requests === 2))
+  const before = log(input.journalPath)
+  const events = before.trim().split('\n').map(line => JSON.parse(line).data)
+  assert.equal(events[0].waiver, waiver)
+  assert.ok(events.filter(e => e.type === 'reserve').every(e => e.maxCostMicroUsd === null))
+  assert.ok(events.filter(e => e.type === 'settle').every(e => e.costMicroUsd === null))
+  const resumed = await runLive({ ...options, mode: 'resume' })
+  assert.deepEqual(resumed.rows, result.rows)
+  assert.equal(keys.length, 48)
+  assert.equal(log(input.journalPath), before)
+  await assert.rejects(runLive({ ...options, waiver: undefined, maxCellCostMicroUsd, mode: 'resume' }), /journal/)
+  const stats = analyze(manifest, options.registeredSha256, result.rows)
+  assert.equal(stats.byArm.M.totalCostMicroUsd, null)
+  assert.equal(stats.byArm.M.costPerSuccess, null)
+  assert.equal(stats.v2?.cost.N.estimateRatio, null)
+  assert.equal(stats.v2?.cost.S.estimateRatio, null)
+  assert.notEqual(stats.decision, 'retain')
+})
+
+test('waiver is exact and ignores even supplied prices and dollar stops without reporting free runs', async t => {
+  const input = setup(t)
+  await assert.rejects(runLive({ ...input, waiver: true as unknown as typeof waiver }), /invalid/)
+  const result = await runLive({ ...input, waiver, maxCellCostMicroUsd: 0, priorCostMicroUsd: 30_000_000 })
+  assert.equal(result.reason, 'complete')
+  assert.equal(result.warned, false)
+  assert.ok(result.rows.every(r => r.costMicroUsd === null && r.outcome === 'success'))
+  const stats = analyze(input.manifest, input.registeredSha256, result.rows)
+  assert.equal(stats.byArm.S.costPerSuccess, null)
+  assert.equal(stats.v2?.cost.S.estimateRatio, null)
+  const paid = setup(t)
+  await runLive(paid)
+  await assert.rejects(runLive({ ...paid, mode: 'resume', waiver }), /journal/)
+})
+
+test('waiver retains per-tree caps, timeout and durable unknown-usage stops', async t => {
+  const quote = () => ({ ...bound, maxCostMicroUsd: null })
+  for (const limits of [{ requests: 1 }, { tokens: 16 }]) {
+    const result = await runLive({
+      ...setup(t, limits), waiver, client: { quote, send: async () => ({ ...reply, status: 'retryable' }) },
+    })
+    assert.ok(result.rows.every(r => r.outcome === 'over-budget' && r.usage.requests === 1 &&
+      r.usage.tokens === 5 && r.costMicroUsd === null))
+  }
+  const input = setup(t)
+  let sent = 0
+  const client = { quote, async send() { sent++; return { ...reply, usage: undefined } } }
+  const result = await runLive({ ...input, client, waiver })
+  assert.equal(result.reason, 'unknown-usage')
+  assert.ok(result.rows.every(r => r.outcome === 'missing' && r.costMicroUsd === null))
+  const resumed = await runLive({ ...input, client, waiver, mode: 'resume' })
+  assert.equal(resumed.reason, 'unknown-usage')
+  assert.equal(sent, 1)
+  const timeout = await runLive({
+    ...setup(t, { elapsedMs: 80 }), waiver,
+    client: { quote, async send() { await delay(150); return reply } },
+  })
+  assert.equal(timeout.rows[0].outcome, 'timeout')
+  assert.equal(timeout.rows[0].costMicroUsd, null)
+  await assert.rejects(runLive({ ...setup(t), waiver, concurrency: 9 }), /invalid/)
+})
