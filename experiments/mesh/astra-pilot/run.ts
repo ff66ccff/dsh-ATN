@@ -19,7 +19,7 @@ const unlimited = 'unpriced-unlimited'
 const transportFile = new URL('../codex-astra-transport.ts', import.meta.url)
 type Row = z.infer<typeof resultsSchema>['rows'][number]
 type Input = {
-  pilot?: string, bank?: string, sha256: string, arm: 'solo-one' | 'both', waiver?: typeof unlimited
+  pilot?: string, bank?: string, sha256: string, arm: Row['arm'] | 'both', waiver?: typeof unlimited
 }
 type Request = typeof route & {
   kind: 'main', attempt: 1, idempotencyKey: string, prompt: string, signal: AbortSignal,
@@ -35,7 +35,7 @@ export type PilotSend = (request: Request) => Promise<{
 }>
 
 function prepare(input: Input) {
-  if (!!input.pilot === !!input.bank || !['solo-one', 'both'].includes(input.arm) ||
+  if (!!input.pilot === !!input.bank || !['solo-one', 'solo-batch', 'both'].includes(input.arm) ||
       (input.waiver !== undefined && input.waiver !== unlimited)) throw new Error('invalid-pilot')
   const dir = realpathSync(input.pilot ?? input.bank!)
   const config = protocol.parse(parseJson(readFileSync(new URL('pilot.json', import.meta.url), 'utf8')))
@@ -56,7 +56,7 @@ function prepare(input: Input) {
     }
     return { plan, fixtures: config.families.map((f, i) => generate(f, seeds[i])) }
   })()
-  const runs = input.arm === 'solo-one' ? 12 : 24
+  const runs = input.arm === 'both' ? 24 : 12
   const maxRequests = runs * limits.requests
   const summary = {
     ...route, registrationSha256: input.sha256, planSha256: registration.plan.sha256,
@@ -79,7 +79,7 @@ async function runCell(source: Source, i: number, options: Options, mode: string
   const calls: Row['calls'] = []
   let error: 'transport' | 'deadline' | 'limit' | undefined
   const bound = options.waiver ? Number.MAX_SAFE_INTEGER : limits.maxInputTokens + limits.maxOutputTokens
-  const result = slot.arm === 'solo-batch' && options.arm !== 'both' ? null : await runAstraArmS({
+  const result = options.arm !== 'both' && slot.arm !== options.arm ? null : await runAstraArmS({
     fixture, registeredSha256: questions[q].sha256, clock: options.clock?.(),
     pilot: { arm: slot.arm, prompt: prompts[slot.arm] },
     limits: {
@@ -176,8 +176,10 @@ async function execute(source: Source, options: Options, mode: 'offline-fake' | 
   }
   const bindingSha256 = sha(json(binding))
   mkdirSync(options.out, { mode: 0o700 })
-  // Claim the registration before the first attempt. A crash never reopens a paid run.
-  save(dir + '.' + mode + '.started', { bindingSha256, planSha256: plan.sha256 })
+  // Keep the original solo-one claim valid and claim each arm before dispatch.
+  const claim = { bindingSha256, planSha256: plan.sha256 }
+  if (options.arm !== 'solo-batch') save(dir + '.' + mode + '.started', claim)
+  if (options.arm !== 'solo-one') save(dir + '.solo-batch.' + mode + '.started', claim)
   save(join(options.out, 'binding.json'), binding)
   writeFileSync(join(options.out, 'traces.jsonl'), '', { flag: 'wx', mode: 0o600 })
   const rows = await runRegisteredCells(source, options, mode)
@@ -218,12 +220,13 @@ async function main() {
     bank: { type: 'string' }, sha256: { type: 'string' }, arm: { type: 'string' },
     waiver: { type: 'string' }, out: { type: 'string' },
   } })
+  const arm = v.arm ?? 'solo-one'
   if (tokens.length !== Object.keys(v).length || Object.values(v).includes('') ||
       !!v.live === !!v['dry-run'] || !!v.out !== !!v.live || !v.sha256 ||
-      v.arm && v.arm !== 'solo-one' || v.waiver && v.waiver !== unlimited ||
+      arm !== 'solo-one' && arm !== 'solo-batch' || v.waiver && v.waiver !== unlimited ||
       v.live && v.waiver !== unlimited) throw new Error()
   const input: Input = {
-    pilot: v.pilot, bank: v.bank, sha256: v.sha256, arm: 'solo-one', waiver: v.waiver ? unlimited : undefined,
+    pilot: v.pilot, bank: v.bank, sha256: v.sha256, arm, waiver: v.waiver ? unlimited : undefined,
   }
   const source = prepare(input)
   if (!v.live) {
