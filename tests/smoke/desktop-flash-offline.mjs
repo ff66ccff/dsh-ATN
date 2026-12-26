@@ -6,8 +6,9 @@ import { join, resolve } from 'node:path'
 import { buildSync } from 'esbuild'
 
 const desktop = resolve(process.env.DSH_DESKTOP_DIR ?? 'D:/DeepSeekDesktop')
-const solo = process.argv[2] === '--solo-one'
-if (process.argv.length !== (solo ? 3 : 2)) throw new Error('expected no arguments or --solo-one')
+const cell = process.argv[2] === '--solo-cell'
+const solo = cell || process.argv[2] === '--solo-one'
+if (process.argv.length !== (solo ? 3 : 2)) throw new Error('expected no arguments, --solo-one or --solo-cell')
 const executable = join(desktop, 'DeepSeek Harness.exe')
 if (!existsSync(executable)) throw new Error('Set DSH_DESKTOP_DIR to an installed Desktop directory')
 const scratch = resolve(import.meta.dirname, '../../.scratch')
@@ -16,7 +17,9 @@ const cwd = mkdtempSync(join(scratch, 'flash-offline-'))
 try {
   if (solo) {
     const { frozenSoloFixture } = await import('../fixtures/flash-compare.ts')
-    writeFileSync(join(cwd, 'job.json'), JSON.stringify(frozenSoloFixture(cwd)), { flag: 'wx' })
+    const job = frozenSoloFixture(cwd)
+    if (cell) job.mode = 'cell'
+    writeFileSync(join(cwd, 'job.json'), JSON.stringify(job), { flag: 'wx' })
     // The bundled verifier checks the source files beside import.meta.dirname against the private bank.
     for (const name of ['generate.ts', 'index.ts', 'taskbank.ts']) {
       copyFileSync(join(import.meta.dirname, '../../experiments/mesh/corpus', name), join(cwd, name))
@@ -46,16 +49,26 @@ try {
   } else if (solo) {
     const line = rows.find(row => row.startsWith('FLASH_OFFLINE {'))
     const report = JSON.parse(line.slice('FLASH_OFFLINE '.length))
-    assert.equal(report.solo?.status, 'read')
+    assert.equal(report.solo?.status, cell ? 'success' : 'read')
     assert.equal(report.solo.cell.arm, 'solo-one')
-    assert.equal(report.solo.requests, 1)
+    assert.equal(report.solo.requests, cell ? 4 : 1)
     assert.ok(report.solo.readBytes > 0)
-    assert.equal(report.solo.usage.inputTokens, 4)
-    assert.equal(report.solo.usage.outputTokens, 2)
+    assert.equal(report.solo.usage.inputTokens, cell ? 16 : 4)
+    assert.equal(report.solo.usage.outputTokens, cell ? 8 : 2)
     assert.equal(report.solo.costMicroUsd, null)
     assert.equal(report.solo.costClaimsAllowed, false)
     assert.equal(report.network, 0)
-    assert.equal(report.calls, 1)
+    assert.equal(report.calls, cell ? 4 : 1)
+    if (cell) {
+      assert.deepEqual(report.startedBundles, [])
+      assert.equal(report.tools, 0)
+      assert.equal(report.retries, 0)
+      assert.deepEqual(report.actions, ['read', 'read', 'read', 'submit'])
+      assert.equal(report.solo.cell.family, 'serial')
+      assert.equal(report.solo.submissions, 1)
+      assert.deepEqual(report.solo.grade, { outcome: 'success' })
+      assert.equal(report.solo.readBytes, report.bodyBytes)
+    }
   }
 } finally {
   rmSync(cwd, { recursive: true, force: true, maxRetries: 3 })
