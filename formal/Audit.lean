@@ -22,3 +22,24 @@ run_cmd do
       if !seen.contains dep then seen := seen.push dep
   if total == 0 then throwError "No project declarations found"
   logInfo m!"Audited {total} declarations in {modules}. Axiom dependencies {seen}."
+
+/- Small regression cases. A shared public bit and an addressed message have different audiences. -/
+open Mesh.Comparison in
+example :
+    Isolated (c3 (fun _ => True) (fun _ => True) (fun i => i = 1)) (fun _ => True) (fun i => i = 1) ∧
+    ¬ Isolated (swarm (fun _ => True) 0) (fun _ => True) (fun i => i = 1) := by
+  constructor
+  · exact c3_isolated ..
+  · intro h
+    exact Nat.zero_ne_one ((isolated_iff ..).mp h 0 ⟨trivial, trivial⟩)
+
+open Mesh.Comparison in
+example : Mesh.Routing.Minimum (star 0) 1 2 2 ∧
+    Mesh.Routing.Minimum (claudeTeams (fun _ => True) (fun _ => True) 0).link 1 2 1 :=
+  ⟨star_minimum (by decide) (by decide) (by decide),
+   Mesh.Routing.direct (by decide) ⟨trivial, trivial, by decide⟩⟩
+
+run_cmd do
+  for name in #[`Mesh.Comparison.adaptive_gap, `Mesh.Comparison.verifier_and_witness,
+      `Mesh.Comparison.read_safety, `Mesh.Comparison.closed_suffix] do
+    unless (← getEnv).contains name do throwError "Missing comparison theorem {name}"
