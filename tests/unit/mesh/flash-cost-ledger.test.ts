@@ -49,6 +49,14 @@ test('prices one Flash request with exact integer microUSD and one final ceiling
   })
   assert.ok(million)
   assert.equal(ledger.cost(million).costMicroUsd, 456_000)
+
+  const writeOnly = projectDshFlashUsage({
+    provider: 'dsh-opencode-go',
+    model: 'deepseek-v4.1-flash',
+    usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 1 },
+  })
+  assert.ok(writeOnly)
+  assert.deepEqual(ledger.cost(writeOnly), { costMicroUsd: 0, blocked: null })
 })
 
 test('cache read and cache write are mutually exclusive per request', () => {
