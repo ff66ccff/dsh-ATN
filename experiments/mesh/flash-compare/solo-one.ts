@@ -254,10 +254,17 @@ async function runCell(input: SoloInput, { manifest, cell, fixture }: ReturnType
       if (after) return after
       if (usage.inputTokens > limits.maxInputTokens || usage.outputTokens > limits.maxOutputTokens) return 'over-budget'
       if (reply.status !== 'ok') return 'provider-failed'
-      if (typeof reply.text !== 'string') return 'invalid-action'
-      if (Buffer.byteLength(reply.text) > limits.actionBytes) return 'over-budget'
       let action: ReturnType<typeof parseAction>
-      try { action = parseAction('solo-one', reply.text) } catch { return 'invalid-action' }
+      try {
+        const text = reply.text
+        if (typeof text !== 'string') return interrupted(deadline) ?? 'invalid-action'
+        if (Buffer.byteLength(text) > limits.actionBytes) return interrupted(deadline) ?? 'over-budget'
+        action = parseAction('solo-one', text)
+      } catch {
+        return interrupted(deadline) ?? 'invalid-action'
+      }
+      const beforeAction = interrupted(deadline)
+      if (beforeAction) return beforeAction
       if (action.action === 'submit') {
         trial.submit(action.answer)
         submissions++
