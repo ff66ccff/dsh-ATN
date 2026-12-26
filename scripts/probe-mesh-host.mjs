@@ -51,17 +51,20 @@ const specs = {
   },
   H05: {
     entry: 'MeshRuntime.assertModelRequest / llm/stream / Script.stream',
-    counts: 'revokedAt middlewareBodies providerBodies',
-    control: e => e.revokedAt > 0,
+    counts: 'revokedAt attempts middlewareBodies blockedBodies providerBodies',
+    control: e => e.revokedAt > 0 && e.attempts >= 2 && e.middlewareBodies <= e.attempts &&
+      e.blockedBodies <= e.middlewareBodies && e.providerBodies <= e.attempts,
     satisfied: e => !e.middlewareBodies && !e.providerBodies,
     failure: 'Revoked history reached request middleware or the provider.',
     limits: 'Active history and a queued recheck. Provider blocking is separate from pre-assembly authorization, summaries and cold recovery.',
   },
   H06: {
     entry: 'MeshRuntime.invite / Subagents.capacityOf / Script.stream',
-    counts: 'contenders admitted peak occupied starts requests',
-    control: e => e.contenders === 2 && e.starts > 0 && e.requests > 0,
-    satisfied: e => e.admitted === 1 && e.peak === 2 && e.occupied === 2 && e.starts === 2 && e.requests === 2,
+    counts: 'contenders admitted limitRefusals peak occupied starts requests',
+    control: e => e.contenders === 2 && e.admitted + e.limitRefusals === e.contenders &&
+      e.starts > 0 && e.requests > 0,
+    satisfied: e => e.admitted === 1 && e.limitRefusals === 1 && e.peak === 2 && e.occupied === 2 &&
+      e.starts === 2 && e.requests === 2,
     failure: 'The root and descendant did not share the last available child slot.',
     limits: 'Plugin admission and adapter dispatches before release only. Host tickets for tokens, retries, auxiliary routes and deadlines are unverified.',
   },
@@ -75,19 +78,21 @@ const specs = {
   },
   H08: {
     entry: 'Connection /api / TypertGateway / fixture meshObserver.snapshot',
-    counts: 'ownerContacts', flags: 'remoteDenied apiDenied readerDenied unboundDenied stableWire staleDenied',
+    counts: 'ownerContacts', flags: 'remoteDenied apiDenied readerDenied unboundDenied stableWire revokedReadHidden staleDenied',
     control: e => e.ownerContacts === 1,
-    satisfied: e => e.remoteDenied && e.apiDenied && e.readerDenied && e.unboundDenied && e.stableWire && e.staleDenied,
+    satisfied: e => e.remoteDenied && e.apiDenied && e.readerDenied && e.unboundDenied && e.stableWire &&
+      e.revokedReadHidden && e.staleDenied,
     failure: 'The fixture RPC exposed hidden data or admitted an ineligible viewer.',
     limits: 'Synthetic Peer origins and login epochs. No physical local-login proof. Pure RPC produces no Session sequence.',
   },
   H09: {
     entry: 'TypertGateway / SessionController.events / SessionController.follow',
-    counts: 'cursor refreshRequests', flags: 'sameCut historyBody replayBody followBody followProjection',
-    control: (e, events) => e.cursor === events.at(-1)?.seq && events.some(event => event.type === 'team/task'),
-    satisfied: e => e.sameCut && !e.historyBody && !e.replayBody && !e.followBody && !e.followProjection && !e.refreshRequests,
-    failure: 'A session reader received a disabled board marker, an inconsistent cut or new work.',
-    limits: 'Session grant with a disabled Team board under the proposed Mesh policy. Fixed cut and passive opening only, without migration cache or live revocation.',
+    counts: 'cursor pages refreshRequests', flags: 'sameCut revokedCursorDenied historyBody replayBody followBody followProjection',
+    control: (e, events) => e.pages > 1 && e.cursor === events.at(-1)?.seq && events.some(event => event.type === 'team/task'),
+    satisfied: e => e.sameCut && e.revokedCursorDenied && !e.historyBody && !e.replayBody &&
+      !e.followBody && !e.followProjection && !e.refreshRequests,
+    failure: 'A session reader saw disabled board data, reused a revoked cursor, received an inconsistent cut or started work.',
+    limits: 'Session grant with a disabled Team board under the proposed Mesh policy. Fixed-cut pages, cursor revocation and passive opening only. Live revocation and migration caches are unverified.',
   },
   H10: {
     entry: 'MeshRuntime.send / Subagents.sendMessage / agent/inbox/inserted',
@@ -100,7 +105,7 @@ const specs = {
   H11: {
     entry: 'AgentTeams.createTask / session/flush / JSONL',
     counts: 'injections visible persisted', flags: 'unconfirmed',
-    control: e => e.injections > 0,
+    control: (e, events) => e.injections > 0 && events.filter(event => event.type === 'team/task').length === e.persisted,
     satisfied: e => e.unconfirmed && e.visible === 1 && e.persisted === 1,
     failure: 'The injected flush failure did not leave exactly one visible, unconfirmed task.',
     limits: 'One rejecting flush listener alongside JSONL, followed by a successful flush. A readable revision is not a durable key proof. Crash and reconciliation require upstream coverage.',
@@ -114,7 +119,9 @@ function observation(id, evidence, events) {
   const spec = specs[id]
   const counts = fields(spec.counts)
   const flags = fields(spec.flags)
-  assert.deepEqual(Object.keys(evidence).sort(), [...counts, ...flags].sort(), id + ' evidence fields')
+  const delivery = id === 'H04' || id === 'H10'
+  const extra = delivery ? ['recipientSession', 'acceptedSeq'] : []
+  assert.deepEqual(Object.keys(evidence).sort(), [...counts, ...flags, ...extra].sort(), id + ' evidence fields')
   for (const key of counts) assert.ok(integer(evidence[key]), id + ' ' + key)
   for (const key of flags) assert.equal(typeof evidence[key], 'boolean', id + ' ' + key)
   assert.ok(Array.isArray(events))
@@ -126,10 +133,25 @@ function observation(id, evidence, events) {
     assert.ok(integer(seq) && seq > (last.get(session) ?? -1), id + ' event order')
     last.set(session, seq)
   }
-  if (id === 'H08') assert.equal(events.length, 0)
+  if (delivery) {
+    const { recipientSession, acceptedSeq } = evidence
+    assert.equal(last.size, 2)
+    assert.ok(last.has(recipientSession))
+    if (evidence.acceptedAfterRevoke ?? evidence.deliveries) {
+      assert.ok(events.some(e => e.session === recipientSession && e.seq === acceptedSeq && e.type === 'agent/inbox/spliced'),
+        id + ' missing recipient insertion')
+    } else assert.equal(acceptedSeq, null)
+  } else if (id === 'H03') {
+    assert.ok(last.has('first') && last.has('second'))
+  } else if (id === 'H06') {
+    assert.equal(last.size, evidence.starts)
+    assert.equal(events.filter(e => e.type === 'step/start').length, evidence.requests)
+  } else if (id === 'H08') assert.equal(events.length, 0)
   else if (['H01', 'H02', 'H07'].includes(id)) {
     events.forEach((event, i) => assert.equal(event.seq, evidence.beforeSeq + 1 + i))
-    if (id !== 'H07') {
+    if (id === 'H07') {
+      if (evidence.lateRequests) assert.ok(events.some(e => e.type === 'step/start'))
+    } else {
       assert.equal(events.filter(e => e.type === 'step/start').length, evidence.steps)
       assert.ok(evidence.providerDiskSeq <= (events.at(-1)?.seq ?? evidence.beforeSeq))
     }
@@ -161,20 +183,20 @@ function matrix(scope) {
 }
 
 export function validateReport(report) {
-  assert.equal(report.schema, schema)
+  assert.deepEqual(report, { schema, scope: report.scope, results: report.results })
   assert.deepEqual(report.results.map(row => row.id), matrix(report.scope))
+  let digest
   for (const row of report.results) {
     const { id, version, probeStatus } = row
+    assert.deepEqual(version, report.results[0].version)
     assert.match(version.node, /^v\d+\.\d+\.\d+$/)
     const executed = probeStatus === 'pass' || probeStatus === 'fail'
     if (version.dsh === null) {
       assert.equal(probeStatus, 'blocked')
-      assert.equal(version.cordis, null)
-      assert.equal(version.lockSha256, null)
+      assert.deepEqual(version, { node: version.node, dsh: null, cordis: null, lockSha256: null })
     } else {
-      assert.equal(version.dsh, dsh)
-      assert.equal(version.cordis, cordis)
-      assert.match(version.lockSha256, /^[a-f0-9]{64}$/)
+      digest ??= fixtureLock().lockSha256
+      assert.deepEqual(version, { node: version.node, dsh, cordis, lockSha256: digest })
     }
     assert.deepEqual(row, {
       ...metadata(id), version,
@@ -183,9 +205,13 @@ export function validateReport(report) {
   }
 }
 
-function checkFixture() {
+function fixtureLock() {
   const lockText = readFileSync(join(fixture, 'package-lock.json'), 'utf8').replaceAll('\r\n', '\n')
-  const { packages } = JSON.parse(lockText)
+  return { packages: JSON.parse(lockText).packages, lockSha256: createHash('sha256').update(lockText).digest('hex') }
+}
+
+function checkFixture() {
+  const { packages, lockSha256 } = fixtureLock()
   const modules = realpathSync(join(fixture, 'node_modules')) + sep
   for (const [path, pkg] of Object.entries(packages)) {
     if (!path || pkg.optional) continue
@@ -197,7 +223,7 @@ function checkFixture() {
   }
   assert.equal(packages['node_modules/@deepseek-ai/dsh-agent-loop'].version, dsh)
   assert.equal(packages['node_modules/@deepseek-ai/cordis'].version, cordis)
-  return { node: process.version, dsh, cordis, lockSha256: createHash('sha256').update(lockText).digest('hex') }
+  return { node: process.version, dsh, cordis, lockSha256 }
 }
 
 function execute(id) {

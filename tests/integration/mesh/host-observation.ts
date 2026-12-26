@@ -45,6 +45,7 @@ export async function workspaces(t: FixtureScope) {
   const distinctWorkspaces = w1.id !== w2.id && resolve(a) === w1.id && resolve(b) === w2.id
   const [collision] = await Promise.allSettled([w2.attachSession(a.id)])
   const duplicateDenied = collision.status === 'rejected' && collision.reason?.code === 'WORKSPACE_SESSION_OWNED'
+  if (collision.status === 'rejected' && !duplicateDenied) throw collision.reason
   await w1.detachSession(a.id)
   const detached = resolve(a) === undefined
   await w2.attachSession(a.id)
@@ -55,7 +56,7 @@ export async function workspaces(t: FixtureScope) {
 
 export async function authentication(t: FixtureScope) {
   const { observerHost } = await import('./observer-host.ts')
-  const { rpc, owner, granted, peer, state, selected, ctx } = await observerHost(t)
+  const { rpc, owner, granted, peer, state, selected, ctx, bindings } = await observerHost(t)
   const read = async (client: typeof owner) => {
     const raw = await rpc(client)
     const { result } = JSON.parse(raw)
@@ -72,6 +73,11 @@ export async function authentication(t: FixtureScope) {
   selected.contacts[0].body = 'PRIVATE-CHANGED'
   selected.reads[0].text = 'PRIVATE-CHANGED'
   const stableWire = allowed.raw === (await read(owner)).raw && !allowed.raw.includes('PRIVATE-')
+  bindings.get(owner)!.materials.delete('manifest')
+  ctx.remoteAccess.invalidate()
+  const filtered = await read(owner)
+  const revokedReadHidden = filtered.value?.reads.length === 0 && filtered.value.contacts.length === 1 &&
+    !filtered.raw.includes('manifest')
   let crossed = false
   state.afterRead = () => { state.loginEpoch++; crossed = true }
   const staleDenied = (await read(owner)).value === null
@@ -79,7 +85,7 @@ export async function authentication(t: FixtureScope) {
   // RPC does not append Session events. acceptedAt is synthetic source data, never a Session seq.
   return { events: [], evidence: {
     ownerContacts: allowed.value.contacts.length, remoteDenied, apiDenied, readerDenied, unboundDenied,
-    stableWire, staleDenied,
+    stableWire, revokedReadHidden, staleDenied,
   } }
 }
 
@@ -124,19 +130,30 @@ export async function history(t: FixtureScope) {
   assert.equal(before, 1)
   const address = { kind: 'session', sessionId }
   const peer = ctx.connection.createPeer({ principal: { kind: 't5-reader', id: 'history' } })
+  let allowed = true
   ctx.remoteAccess.registerPolicy('t5-reader', {
-    bindings: () => [{
+    bindings: () => !allowed ? [] : [{
       role: { name: 'history-reader', resource: 'session', actions: ['session/events', 'session/follow'] },
       resource: { kind: 'session', id: sessionId },
     }],
   })
-  const page = async (throughSeq?: number) => await ctx.typertGateway.invoke({
+  const page = async (cuts: { throughSeq?: number, beforeSeq?: number } = {}) => await ctx.typertGateway.invoke({
     peer, namespace: 'session', method: 'events',
-    args: { request: { address, maxMessages: 5, ...(throughSeq === undefined ? {} : { throughSeq }) } },
+    args: { request: { address, maxMessages: 1, ...cuts } },
   }) as import('@deepseek-ai/dsh-api-session-controller').SessionEventsPage
   const first = await page()
   assert.ok(JSON.stringify(first).includes('Public answer'))
-  const replay = await page(first.cursor)
+  const pages = [first]
+  let current = first
+  let boundary = first.cursor + 1
+  while (current.hasMore) {
+    const beforeSeq = current.records[0].event.seq
+    assert.ok(beforeSeq > 0 && beforeSeq < boundary)
+    boundary = beforeSeq
+    current = await page({ throughSeq: first.cursor, beforeSeq })
+    pages.push(current)
+  }
+  const replay = await page({ throughSeq: first.cursor, beforeSeq: boundary })
   const stream = await ctx.typertGateway.stream({
     peer, namespace: 'session', method: 'follow',
     args: { request: { address, assistantStream: true, activate: false } },
@@ -146,10 +163,16 @@ export async function history(t: FixtureScope) {
   const frame = opening.value as import('@deepseek-ai/dsh-api-session-controller').SessionFollowFrame
   assert.ok(!opening.done && frame.type === 'snapshot')
   assert.ok(JSON.stringify(frame.records).includes('Public answer'))
+  allowed = false
+  ctx.remoteAccess.invalidate()
+  const [revoked] = await Promise.allSettled([page({ throughSeq: first.cursor, beforeSeq: boundary })])
+  const revokedCursorDenied = revoked.status === 'rejected' && revoked.reason?.code === 'remote-access/denied'
+  if (revoked.status === 'rejected' && !revokedCursorDenied) throw revoked.reason
   const events = (await root.session.readEvents()).map(({ seq, type }) => ({ session: sessionId, seq, type }))
   return { events, evidence: {
-    cursor: first.cursor, sameCut: first.cursor === replay.cursor && first.cursor === frame.cursor,
-    historyBody: JSON.stringify(first.records).includes(marker), replayBody: JSON.stringify(replay.records).includes(marker),
+    cursor: first.cursor, pages: pages.length, revokedCursorDenied,
+    sameCut: [...pages, replay, frame].every(p => p.cursor === first.cursor),
+    historyBody: JSON.stringify(pages).includes(marker), replayBody: JSON.stringify(replay.records).includes(marker),
     followBody: JSON.stringify(frame.records).includes(marker),
     followProjection: JSON.stringify(frame.projections).includes(marker), refreshRequests: model.requests.length - before,
   } }

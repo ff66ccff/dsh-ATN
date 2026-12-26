@@ -72,6 +72,7 @@ export async function play(t: FixtureScope, { native = false, cold = false, scen
   const requests: { name: string, input: string, at: number }[] = []
   const results: { name: string, value: string, error: boolean, meta: unknown, at: number }[] = []
   const events: { name: string, type: string, at: number, seq: number, session: string }[] = []
+  const insertionSeq = new Map<string, number>()
   let tick = 0
   let revokedAt: number | undefined
   grant.signal.addEventListener('abort', () => { revokedAt = ++tick })
@@ -104,6 +105,9 @@ export async function play(t: FixtureScope, { native = false, cold = false, scen
   ctx.on('session/event', (session, event) => {
     const name = names.get(session.id)!
     events.push({ name, type: event.type, at: ++tick, seq: event.seq, session: session.id })
+    if (event.type === 'agent/inbox/spliced') {
+      for (const message of event.data.inserted) insertionSeq.set(message.id, event.seq)
+    }
     if (event.type === 'tool/result') {
       const { message, meta } = event.data
       if (scenario === 'history' && name === A && JSON.stringify(message.content).includes(body)) grant.abort()
@@ -200,7 +204,7 @@ export async function play(t: FixtureScope, { native = false, cold = false, scen
   }, policy)
 
   let retryPeer: Agent | undefined
-  const historyAttempts: { name: string, input: string }[] = []
+  const historyAttempts: { name: string, input: string, blocked: boolean }[] = []
   if (!native && scenario === 'history') {
     ctx.on('llm/stream', (request, next) => (async function* () {
       const caller = request.sessionId === undefined ? undefined : ctx.agents.get(request.sessionId)
@@ -208,9 +212,11 @@ export async function play(t: FixtureScope, { native = false, cold = false, scen
         yield* next()
         return
       }
+      let attempt: typeof historyAttempts[number] | undefined
       if (grant.signal.aborted) {
         const name = names.get(caller.id)!
-        historyAttempts.push({ name, input: JSON.stringify(request.messages) })
+        attempt = { name, input: JSON.stringify(request.messages), blocked: false }
+        historyAttempts.push(attempt)
         // A blocked continuation cannot itself trigger another tool step.
         // Queue a fresh turn to exercise a second replay of the same history.
         if (name === A && !retryPeer) {
@@ -224,6 +230,7 @@ export async function play(t: FixtureScope, { native = false, cold = false, scen
         mesh.assertModelRequest(caller, request.messages, request.signal ?? new AbortController().signal)
       } catch (error) {
         if (String(error).includes(MESH_EVIDENCE_NOT_OWNED) || String(error).includes('unavailable')) {
+          if (attempt) attempt.blocked = true
           yield { type: 'finish', reason: { kind: 'error', failure: {
             code: 'EVIDENCE_NOT_OWNED', message: MESH_EVIDENCE_NOT_OWNED,
           } } }
@@ -335,7 +342,8 @@ export async function play(t: FixtureScope, { native = false, cold = false, scen
     assert.equal(Buffer.byteLength(JSON.stringify(request.tools)), 1183)
   }
   const usage = resources.ledger.totalsAt({ treeId: caller.id, runId: resources.runId })
-  return { starts, inbox, direct, results, requests, historyAttempts, events, emitted, usage, readWorkspaces, revokedAt, revoked: source.signal.aborted }
+  return { starts, inbox, direct, results, requests, historyAttempts, events, emitted, usage, readWorkspaces,
+    insertionSeq, revokedAt, revoked: source.signal.aborted }
 }
 
 export function peerResources(
