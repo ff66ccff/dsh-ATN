@@ -15,7 +15,7 @@ async function fixture(t, mount = true) {
   assert.ok(rc5 || target === 'alpha', 'BLOCKED: expected rc5 or alpha')
   const sdk = await import('@deepseek-ai/dsh-subagent/package.json', { with: { type: 'json' } })
   assert.equal(sdk.default.version, rc5 ? '0.3.0-rc.5' : '0.4.0-alpha.2', 'BLOCKED: wrong SDK')
-  const { bootKernel, createHostAgent } = await import('../../tests/fixtures/kernel.ts')
+  const { bootKernel, createHostAgent, settle } = await import('../../tests/fixtures/kernel.ts')
   const dir = await mkdtemp(join(tmpdir(), 'atn-policy-'))
   const kernel = await bootKernel(dir)
   const { ctx } = kernel
@@ -29,6 +29,8 @@ async function fixture(t, mount = true) {
   }
   const host = await createHostAgent(kernel, 'host')
   const { networkId } = await ctx.atn.start(host, goal)
+  // Finish the entry's initial task before measuring any steps attributable to spawn.
+  await settle(kernel)
   const created = []
   ctx.on('session/created', session => { created.push(session.id) })
   return { ctx, host, networkId, created, dir }

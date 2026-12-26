@@ -87,17 +87,15 @@ function hasHostPolicy(seed: LocalDelegation | HostDelegation): seed is HostDele
 }
 
 function captureDelegation(agent: Agent): LocalDelegation | HostDelegation {
-  const seed = { inherited: captureDelegatedPolicyOverrides(agent), append: appendPolicy }
-  if (!hasHostPolicy(seed)) {
-    const directory = agent.ctx.get('workingDirectory')
-    // An unmounted projection must not hide a selection committed before a restart.
-    const selected = directory ? directory.host(agent.session)
-      : agent.session.snapshotEvents().findLast(event => event.type === 'workspace-root/change')?.data.host
-    if (selected || agent.ctx.get('execHostPolicy') !== undefined) {
-      throw new AtnRefusal('exec-host-unavailable', 'execution host delegation requires working-directory.setHost and host policy inheritance')
-    }
-  }
-  return seed
+  return { inherited: captureDelegatedPolicyOverrides(agent), append: appendPolicy }
+}
+
+function requiresHostDelegation(agent: Agent): boolean {
+  const directory = agent.ctx.get('workingDirectory')
+  // An unmounted projection must not hide a selection committed before a restart.
+  const selected = directory ? directory.host(agent.session)
+    : agent.session.snapshotEvents().findLast(event => event.type === 'workspace-root/change')?.data.host
+  return selected !== undefined || agent.ctx.get('execHostPolicy') !== undefined
 }
 
 function currentModelRoute(agent: Agent): NodeRecord['modelRoute'] {
@@ -1118,6 +1116,7 @@ export class AtnRuntime extends Service<Config> {
     // Capture the inherited policy BEFORE the first await, so a later permission
     // change on the creator cannot widen the child.
     const delegation = captureDelegation(agent)
+    const unsupportedHost = !hasHostPolicy(delegation) && requiresHostDelegation(agent)
     const presets = agent.ctx.get('agentPresets')
     const presetId = presets?.composedPreset(agent.ctx) ?? null
     const route = currentModelRoute(agent)
@@ -1140,6 +1139,9 @@ export class AtnRuntime extends Service<Config> {
       }
       assertNodeCapacity(current, current.limits)
       this.admitOutbound(current, currentCreator, { channel: 'spawn', input })
+      if (unsupportedHost) {
+        throw new AtnRefusal('exec-host-unavailable', 'execution host delegation requires working-directory.setHost and host policy inheritance')
+      }
       assertTaskReferences(current, { ...input, requesterId: creator.id })
       // The initial task is part of the same spawn: refuse before creating an
       // Agent when the task quota cannot hold it.
