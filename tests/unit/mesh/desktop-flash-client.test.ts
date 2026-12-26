@@ -63,6 +63,26 @@ function harness(chunks: unknown[] = [
   return { llm, createUserMessage, calls }
 }
 
+test('refuses tool output, duplicate usage and data after a terminal event even with a clean stop', async () => {
+  const meter = { type: 'usage', usage }
+  const stop = { type: 'finish', reason: { kind: 'stop' } }
+  for (const chunks of [
+    [{ type: 'block-start', blockType: 'tool-call' }, meter, stop],
+    [{ type: 'tool-call-delta' }, meter, stop],
+    [{ type: 'block-end', block: { type: 'tool-call' } }, meter, stop],
+    [meter, meter, stop],
+    [meter, stop, { type: 'text-delta', text: 'late' }],
+    [meter, { type: 'finish', reason: { kind: 'error' } }, stop],
+  ]) {
+    const h = harness(chunks)
+    const client = createDesktopFlashClient({ llm: h.llm, createUserMessage: h.createUserMessage, ...bound })
+    const reply = await client.send(request())
+    assert.equal(reply.status, 'failed')
+    if (chunks[0] === meter && chunks[1] === meter) assert.equal(reply.usage, undefined)
+    assert.equal(h.calls.filter(c => c.stage === 'stream').length, 1)
+  }
+})
+
 test('resolves only the observed direct or explicitly mapped Desktop Flash routes', () => {
   assert.deepEqual(resolveDesktopFlashRoute([{ id: 'dsh-opencode-go' }]), {
     requestedProvider: 'dsh-opencode-go',
