@@ -107,6 +107,13 @@ function decode(output: ModelOutput): Decision {
   return parseCommand({ command: output.name, ...args })
 }
 
+/** Reject duplicate keys before decoding, including those inside the arguments string. */
+export function parseModelOutput(text: string): ModelOutput {
+  const output = parseJson(text) as ModelOutput
+  decode(output)
+  return output
+}
+
 export async function runMeshArm(input: MeshArmInput) {
   const { client, host } = input
   const root = structuredClone(host.root)

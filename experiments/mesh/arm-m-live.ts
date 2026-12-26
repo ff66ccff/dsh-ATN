@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { capabilities, MeshCommandCore, type HostCall, type HostGrant } from '../../src/mesh/command-core.ts'
 import { ResourceLedger } from '../../src/mesh/ledger/index.ts'
 import { parseJson } from '../../src/mesh/protocol/json.ts'
-import { runMeshArm, type MeshArmInput, type MeshHost, type ModelClient, type ModelOutput } from './arm-m.ts'
+import { parseModelOutput, runMeshArm, type MeshArmInput, type MeshHost, type ModelClient, type ModelOutput } from './arm-m.ts'
 import { start, type Ref } from './corpus/index.ts'
 import { loadTaskbank } from './corpus/taskbank.ts'
 import { integer, readUsage } from './plan.ts'
@@ -29,9 +29,8 @@ export function rawMeshClient(transport: Transport): ModelClient {
       const responseBytes = Buffer.byteLength(reply.text)
       let output: ModelOutput | null = null
       if (responseBytes <= maxResponseBytes) {
-        // The arm checks the exact envelope and calls parseCommand on the original arguments.
-        // A bad envelope still has a bill, so leave rejection until after ledger settlement.
-        try { output = parseJson(reply.text) as ModelOutput } catch { /* charged invalid response */ }
+        // Return the meter even when decoding fails. The arm settles before rejecting.
+        try { output = parseModelOutput(reply.text) } catch { /* charged invalid response */ }
       }
       return { output, responseBytes, usage: { ...reply.usage, costMicroUsd: reply.costMicroUsd } }
     },
