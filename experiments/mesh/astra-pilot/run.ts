@@ -60,7 +60,7 @@ function prepare(input: Input) {
   const maxRequests = runs * limits.requests
   const summary = {
     ...route, registrationSha256: input.sha256, planSha256: registration.plan.sha256,
-    arm: input.arm, waiver: input.waiver ?? null, runs, concurrency: runs / config.seeds.length,
+    arm: input.arm, waiver: input.waiver ?? null, runs, concurrency: config.concurrency,
     maxRequests, maxTokens: input.waiver ? null : maxRequests * (limits.maxInputTokens + limits.maxOutputTokens),
     requestMs: limits.requestMs, cellMs: limits.elapsedMs, costMicroUsd: null, retentionEligible: false,
   }
@@ -150,6 +150,22 @@ async function runCell(source: Source, i: number, options: Options, mode: string
   return { ...base, traceSha256: sha(trace) }
 }
 
+async function runRegisteredCells(source: Source, options: Options, mode: string) {
+  const slots = source.plan.manifest.waves.flat()
+  const rows = Array<Row>(slots.length)
+  let next = 0
+  async function worker() {
+    while (true) {
+      const i = next++
+      if (i >= slots.length) return
+      rows[i] = await runCell(source, i, options, mode)
+    }
+  }
+  const width = Math.min(source.plan.manifest.config.concurrency, slots.length)
+  await Promise.all(Array.from({ length: width }, worker))
+  return rows
+}
+
 async function execute(source: Source, options: Options, mode: 'offline-fake' | 'live') {
   const { plan, summary, dir } = source
   const files = [import.meta.url, '../astra-arm-s.ts', '../live-runner.ts', '../corpus/taskbank.ts']
@@ -164,12 +180,7 @@ async function execute(source: Source, options: Options, mode: 'offline-fake' | 
   save(dir + '.' + mode + '.started', { bindingSha256, planSha256: plan.sha256 })
   save(join(options.out, 'binding.json'), binding)
   writeFileSync(join(options.out, 'traces.jsonl'), '', { flag: 'wx', mode: 0o600 })
-  const rows: Row[] = []
-  for (const wave of plan.manifest.waves) {
-    const offset = rows.length
-    const finished = await Promise.all(wave.map((_, i) => runCell(source, offset + i, options, mode)))
-    rows.push(...finished)
-  }
+  const rows = await runRegisteredCells(source, options, mode)
   const data = { planSha256: plan.sha256, bindingSha256, rows }
   const checked = checkResults(plan, data, options.waiver)
   save(join(options.out, 'rows.json'), data)
