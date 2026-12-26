@@ -54,3 +54,8 @@ git diff --check 2a13450...HEAD
 ```powershell
 node --import tsx/esm --test --test-name-pattern="parent settlement" tests/integration/mesh/recovery.test.ts
 ```
+
+## 待处理项（pending）
+
+- `pending` 修复并复验上表 6 个反例、完整夹具的 9 个持续红灯。两组观察有重叠，不能相加。另需在父级结算场景明确触发撤权、确认结算可观察后再判定。
+- `pending` 补齐 H03、H06、H08、H10、H11 的完整宿主证据。上游原型、可选 H12、真实登录与模型验证均留待独立验收。
