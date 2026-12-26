@@ -226,6 +226,16 @@ function selectedFixtures(fixtures: readonly Fixture[], recipe: FlashCompareReci
   })
 }
 
+/** Reconstruct the frozen selection from the verified private bank before exposing a brief. */
+export function loadFlashFixtures(manifest: FlashCompareManifest, bank: string) {
+  const loaded = loadTaskbank(bank, manifest.bankSha256)
+  const fixtures = selectedFixtures(loaded.fixtures, FLASH_COMPARE_RECIPE)
+  if (!isDeepStrictEqual(fixtures.map(register), manifest.questions)) {
+    throw new Error('Flash comparison taskbank selection mismatch')
+  }
+  return fixtures
+}
+
 function shuffledArms(seed: number) {
   const next = randomStream(seed)
   const arms: ('solo-one' | 'M/C3' | 'N')[] = ['solo-one', 'M/C3', 'N']

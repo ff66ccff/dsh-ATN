@@ -39,7 +39,7 @@ export const protocol = z.strictObject({
   }),
 })
 
-function instructions(maxRefs: number) {
+export function instructions(maxRefs: number) {
   return '每轮只输出一个 JSON 对象，不加解释。读取用 {"action":"read","refs":[{"id":"…","version":"…"}]}，' +
     '每次至少一份，最多 ' + maxRefs + ' 份。只使用已开放的定位符。结果按请求顺序返回，不可读为 null。' +
     '答复用 {"action":"submit","answer":{}}，在 answer 中按题面填写完整答案。若收到更新，可重新读取并提交，最后一次答复为准。'
