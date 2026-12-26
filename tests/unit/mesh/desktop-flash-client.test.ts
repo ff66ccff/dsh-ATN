@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { Context } from '@deepseek-ai/cordis'
+import LlmRuntime, { createUserMessage, LlmAdapter, resolveRetryPolicy } from '@deepseek-ai/dsh-llm'
 import {
+  bindDesktopFlashProfile,
   createDesktopFlashClient,
   resolveDesktopFlashRoute,
   type DesktopFlashLlm,
@@ -62,6 +65,31 @@ function harness(chunks: unknown[] = [
   }
   return { llm, createUserMessage, calls }
 }
+
+test('a Profile binding refuses retry-enabled adapters and cannot switch or repeat after a quota failure', async t => {
+  const ctx = new Context()
+  t.after(() => ctx.fiber.dispose())
+  await ctx.plugin(LlmRuntime)
+  const calls: string[] = []
+  class Offline extends LlmAdapter {
+    constructor(private readonly retries: number) { super() }
+    override providerRetryPolicy() {
+      return resolveRetryPolicy({ mode: 'normal', maxRetries: this.retries }, 'offline')
+    }
+    override async *stream() {
+      calls.push('fixture')
+      throw new Error('FREE_QUOTA')
+    }
+  }
+  for (const retries of [1, 0]) {
+    const release = ctx.llm.registerAdapter(['dsh-opencode-go', 'dsh-opencode-free'], new Offline(retries))
+    const client = bindDesktopFlashProfile(ctx, createUserMessage, bound)
+    assert.deepEqual(await client.send(request()), { status: 'failed', text: '' })
+    await assert.rejects(client.send(request()), /already-dispatched/)
+    assert.equal(calls.length, retries === 1 ? 0 : 1)
+    release()
+  }
+})
 
 test('refuses tool output, duplicate usage and data after a terminal event even with a clean stop', async () => {
   const meter = { type: 'usage', usage }

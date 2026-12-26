@@ -46,6 +46,8 @@ test('one pinned solo opening request exposes just the public brief and meters o
   assert.equal(request.maxInputTokens, 4096)
   assert.equal(request.maxOutputTokens, 4096)
   assert.equal(request.maxCostMicroUsd, null)
+  assert.match(request.prompt, /只执行首个动作/)
+  assert.doesNotMatch(request.prompt, /若收到更新|重新读取/)
   assert.match(request.prompt, /"action":"read"/)
   assert.ok(request.prompt.includes(JSON.stringify(fixture.brief.task)))
   assert.ok(request.prompt.includes(JSON.stringify(fixture.brief.index)))
@@ -60,6 +62,24 @@ test('one pinned solo opening request exposes just the public brief and meters o
   assert.equal(result.costMicroUsd, null)
   assert.deepEqual(result.usage, { inputTokens: 8, outputTokens: 3, cacheReadTokens: 2, cacheWriteTokens: 0, reasoningTokens: 1 })
   assert.ok(!JSON.stringify(result).includes(fixture.brief.index[0].id))
+})
+
+test('cancellation at reply settlement retains measured usage without applying the action', async t => {
+  const { input, client, calls } = setup(t)
+  const stop = new AbortController()
+  const result = await runFlashSoloOne({
+    ...input, signal: stop.signal,
+    client: { ...client, async send(request) {
+      const reply = await client.send(request)
+      stop.abort()
+      return reply
+    } },
+  })
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].signal.aborted, true)
+  assert.equal(result.status, 'cancelled')
+  assert.equal(result.usage?.inputTokens, 8)
+  assert.equal(result.readBytes, 0)
 })
 
 test('wrong pin, catalog, bank, reserved arms, alias and bounds all stop before dispatch', async t => {
