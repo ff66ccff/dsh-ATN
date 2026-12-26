@@ -49,6 +49,7 @@ test('dry run verifies registration without loading a transport or claiming a ce
   assert.equal(check.status, 0, check.stderr)
   const report = JSON.parse(check.stdout)
   assert.equal(report.issuedRequests, 0)
+  assert.equal(report.concurrency, 8)
   assert.equal(report.maxRequests, 96)
   assert.equal(report.maxTokens, 786432)
   assert.equal(report.costMicroUsd, null)
@@ -127,6 +128,34 @@ test('offline full waves use only the registered prompts, ordered reads and blin
   const count = calls.length
   await assert.rejects(runPilot({ ...opts, send, clock, out: opts.out + '-again' }))
   assert.equal(calls.length, count)
+})
+
+test('solo-one schedules all registered cells through one global pool of eight', async t => {
+  const opts = setup(t)
+  let active = 0, peak = 0
+  const send: PilotSend = async request => {
+    peak = Math.max(peak, ++active)
+    await new Promise(resolve => setTimeout(resolve, 5))
+    active--
+    const { index, reads, last } = JSON.parse(request.prompt.split('\n')[1])
+    const pending = index.filter((r: any) => !reads.some((m: any) => m.ref.id === r.id))
+    if (pending.length) return ok({ action: 'read', refs: pending.slice(0, 1) })
+    const current = reads.at(-1).body.releases?.find((r: any) => r.state === 'current')
+    if (current) return ok({ action: 'submit', answer: {
+      endpoint: current.endpoint, version: current.version, sources: reads.map((r: any) => r.ref),
+    } })
+    const prior = reads[0]
+    const probe = reads.slice(1).find((r: any) => r.body.target && r.body.target === prior.body.target)
+    if (probe) return ok({ action: 'submit', answer: {
+      supersedes: prior.ref, source: probe.ref, loader: probe.body.loader,
+      dependencies: probe.body.dependencies, mounted: false, verdict: 'failure',
+    } })
+    return ok({ action: 'submit', answer: { last, placeholder: 'private-never-echo' } })
+  }
+
+  const report = await runPilot({ ...opts, send, clock })
+  assert.equal(report.runs, 12)
+  assert.equal(peak, 8)
 })
 
 test('solo-one never retries, preserves missing placeholders and rejects over-limit replies before grading', async t => {
