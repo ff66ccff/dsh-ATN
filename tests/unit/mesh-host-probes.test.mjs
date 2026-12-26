@@ -27,6 +27,7 @@ test('missing fixture never falls back to the parent DSH or counts as a behavior
   assert.deepEqual(report.results.map(r => r.id), ids)
   for (const row of report.results) {
     assert.equal(row.status, 'blocked')
+    assert.equal(row.probeStatus, 'blocked')
     assert.equal(row.version.dsh, null)
     assert.ok(row.reason)
     assert.deepEqual(row.events, [])
@@ -85,6 +86,29 @@ test('locked offline matrix keeps native counterexamples, partial controls and r
   assert.doesNotMatch(JSON.stringify(report), /T2-ORIGINAL|T4-BOARD-BODY|PRIVATE-MESSAGE|PRIVATE-BODY/)
 
   for (const mutate of [
+    ...[3, 9].map(i => r => {
+      const { events, evidence } = r.results[i]
+      evidence.acceptedSeq = events.find(e => e.session === evidence.recipientSession &&
+        e.type === 'agent/inbox/spliced' && e.seq !== evidence.acceptedSeq).seq
+    }),
+    r => { r.results[3].events = r.results[3].events.filter(e => !e.acceptedFrom) },
+    r => { r.results[4].events = r.results[4].events.filter(e => e.type !== 'assistant/attempt') },
+    r => { r.results[4].events = r.results[4].events.filter(e => e.type !== 'tool/result') },
+    r => { r.results[4].evidence.providerRequests = 1 },
+    r => { r.results[4].evidence.attempts = 1 },
+    r => {
+      const replay = r.results[4]
+      Object.assign(replay.evidence, { attempts: 0, middlewareBodies: 0, blockedBodies: 0,
+        blockedAttempts: 0, providerRequests: 0, providerBodies: 0 })
+      Object.assign(replay, { status: 'unverified', probeStatus: 'pass', reason: r.results[2].reason })
+    },
+    r => { r.results[5].evidence.completed = 1 },
+    r => { r.results[5].events = r.results[5].events.filter(e => e.type !== 'turn/end') },
+    r => { r.results[9].evidence.sameReceipt = false },
+    r => { r.results[9].events = r.results[9].events.filter(e => e.type !== 'tool/result') },
+    r => { r.results[3].layer = 'dsh' },
+    r => { r.upstreamPrototype = 'pass' },
+    r => { for (const row of r.results) row.version.lockSha256 = '0'.repeat(64) },
     r => { r.results[0].status = 'pass' },
     r => { r.results[7].status = 'pass' },
     r => { r.results[1].status = 'unverified' },
@@ -114,6 +138,26 @@ test('locked offline matrix keeps native counterexamples, partial controls and r
     mutate(changed)
     assert.throws(() => validateReport(changed), undefined, String(mutate))
   }
+
+  assert.equal(report.upstreamPrototype, 'unverified')
+  for (const row of report.results) {
+    const adapter = ['H04', 'H05', 'H06', 'H07', 'H10'].includes(row.id)
+    assert.equal(row.layer, adapter ? 'mesh-adapter' : row.id === 'H08' ? 'fixture-rpc' : 'dsh')
+    assert.equal(row.probeStatus, ['H03', 'H06', 'H08', 'H10', 'H11'].includes(row.id) ? 'pass' : 'fail')
+    assert.equal(row.status, row.probeStatus === 'pass' ? 'unverified' : 'fail')
+  }
+  for (const id of ['H04', 'H10']) {
+    const { evidence, events } = rows[id]
+    const insert = events.find(e => e.session === evidence.recipientSession && e.seq === evidence.acceptedSeq)
+    assert.notEqual(insert.acceptedFrom, evidence.recipientSession)
+    assert.ok(events.some(e => e.session === insert.acceptedFrom && e.type === 'tool/call'))
+  }
+  const replay = rows.H05.evidence
+  assert.ok(rows.H05.events.some(e => e.seq === replay.readSeq && e.type === 'tool/result'))
+  assert.equal(replay.blockedAttempts, replay.attempts)
+  assert.equal(replay.providerRequests, 0)
+  assert.equal(rows.H06.evidence.completed, 2)
+  assert.equal(rows.H10.evidence.sameReceipt, true)
 })
 
 test('individual probe reruns exactly its own entry point', () => {
