@@ -227,3 +227,64 @@ test('read-only CLI accepts a registered log, redacts malformed input and requir
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('ambiguous registration bytes are rejected even when the digest matches, ordinary JSONL spacing is valid', async () => {
+  const { auditScores } = await import('../../../experiments/mesh/score-audit.ts')
+  const original = sample().input()
+  const manifest = original.manifest.replace('{', '{"reasoning":"low",')
+  assert.throws(() => auditScores({ ...original, manifest, manifestSha256: digest(manifest), log: '' }), /registration/)
+  const spaced = original.log.replaceAll('":', '": ').replaceAll('\n', '\r\n')
+  assert.equal(auditScores({ ...original, log: spaced }).sample.submitted, 96)
+})
+
+test('CLI rejects duplicate plan fields and ambiguous option overrides without exposing rejected bytes', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'astra-registration-'))
+  try {
+    const { plan, planSha256, manifest, manifestSha256 } = sample().input()
+    const path = join(dir, 'plan.json')
+    writeFileSync(join(dir, 'manifest.json'), manifest)
+    writeFileSync(join(dir, 'empty.jsonl'), '')
+    const run = (...extra: string[]) => spawnSync(process.execPath, ['experiments/mesh/score-audit.ts',
+      ...extra, '--plan', path, '--plan-sha256', planSha256, '--manifest', join(dir, 'manifest.json'),
+      '--manifest-sha256', manifestSha256, '--log', join(dir, 'empty.jsonl')], { encoding: 'utf8' })
+    writeFileSync(path, JSON.stringify(plan).replace('{', '{"phase":"synthetic-private-answer",'))
+    const badPlan = run()
+    assert.equal(badPlan.status, 2)
+    assert.doesNotMatch(badPlan.stderr, /synthetic-private-answer/)
+    writeFileSync(path, JSON.stringify(plan))
+    assert.equal(run('--manifest-sha256', digest('replaced')).status, 2)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('zero cost references are undefined even in the in-memory report, without inventing free usage', async () => {
+  const { auditScores } = await import('../../../experiments/mesh/score-audit.ts')
+  const { input, rows } = sample({ price: { ...price, perRequestMicroUsd: 0,
+    usdPerMillion: { input: '0', output: '0', cacheRead: '0', cacheWrite: '0' } } })
+  for (const row of rows) row.attempts[0].costMicroUsd = 0
+  const board = auditScores(input())
+  assert.equal(board.totals.costMicroUsd, 0)
+  assert.equal(board.report.v2.cost.N.estimateRatio, null)
+  assert.equal(board.report.v2.cost.S.upperRatio, null)
+  assert.ok(board.blockers.includes('undefined-cost-ratio'))
+  assert.equal(board.report.decision, 'insufficient')
+})
+
+test('arm counts distinguish omitted, ungraded, timeout and stopped cells under the registered denominator', async () => {
+  const { auditScores } = await import('../../../experiments/mesh/score-audit.ts')
+  const { input, rows } = sample()
+  const [timeout, limit, ungraded, omitted] = rows.filter(row => row.arm === 'S')
+  Object.assign(timeout, { outcome: 'timeout', reason: 'deadline', endedAtMs: timeout.startedAtMs + 600_000 })
+  Object.assign(limit, { outcome: 'over-budget', reason: 'limit' })
+  Object.assign(ungraded, { outcome: 'missing', reason: 'ungraded' })
+  rows.splice(rows.indexOf(omitted), 1)
+  const board = auditScores(input())
+  assert.deepEqual(board.outcomes.S, {
+    success: 8, failure: 0, timeout: 1, 'over-budget': 1, missing: 1, absent: 1,
+  })
+  assert.equal(board.sample.byFamily.serial.clusters, 1)
+  assert.equal(board.sample.minPerFamily, 30)
+  assert.equal(board.report.byArm.S.failures, 2)
+  assert.equal(board.report.byArm.S.missing, 2)
+})
