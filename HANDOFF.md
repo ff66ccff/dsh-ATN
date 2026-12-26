@@ -1,16 +1,19 @@
 # dsh-ATN Autonomous Mesh 主控交接
 
-## 0. 主控续作现场（2026-12-26 19:03 +08，主线 `12fa80f` 后）
+## 0. 主控续作现场（2026-12-26 20:34 +08，主线 `70d1c49` 合并后）
 
-- **用户授权 Astra 自主推进；生产 Mesh 仍关闭。** 两位 Astra `max` 长线程及两条满足 100 轮上限后的新续作线程已完成两阶段工作，主控逐 diff 审查并集成。真实模型、付费 alias、日用 Profile 和 T6 均未调用。
+- **用户连续授权 Astra 自主推进；生产 Mesh 仍关闭。** 第三阶段由新的 Flash solo-cell 长线程和既有 rc.5 回移线程完成，主控逐 diff 审查并集成。真实模型、付费 alias、日用 Profile 和 T6 均未调用。
+- **完整 Flash solo-one cell 已集成。** `feat/mesh-astra-solo-cell@c2e96ac`（主线快进到该提交，随后 `70d1c49` 合并 rc.5 实验）。默认 `runFlashSoloOne` 保留未评分首动作；显式 `mode:'cell'` 支持串行/并行读取、拒绝不可见引用、UTF-8 字节计费、最终提交、60s 外部 r2、忙碌时收件、后续重读与覆盖提交、宿主 corpus 判分、取消/超时及共享八物理槽。红绿：`c482627→337fccb`，Desktop 四动作烟测 `d49b09e→1d60fa0`，解析期跨截止边界 `0e7d8ca→89348bc`。主树独立：typecheck/build 通过，新/既有定向 31/31，真实 Desktop 空 Profile 内存适配器完成 read→read→read→submit，宿主 success、284 字节、4 请求/1 提交、usage 16+8、网络/工具/重试均 0；成本固定 null。Astra 复跑 Mesh 全量 449 通过、1 环境跳过、0 失败。
+- **rc.5 私有回移候选已作为实验集成。** `feat/mesh-astra-dsh03-backport@8f76d1b` 由主线合并 `70d1c49` 带入同源适配和候选生成器；根 package/lock 仍是 0.4。`src/runtime.ts` 以同 SDK 捕获对象是否自有 `execHosts` 配对写入方式，不按函数长度/版本/any 猜；0.4 原行为不变，rc.5 本机委派可继承三条策略，rc.5 不支持远端执行宿主时在 custody 批准后、分配节点/建 Agent 前以 `exec-host-unavailable` 原子拒绝。
+- **rc.5 回移实测范围。** 私有候选 `dsh-atn@1.0.0-rc5-backport.0` 普通三包安装 `npm ls` 0、无豁免 Profile 启动五目标行、10/10 服务端入口可导入；rc.5 新委派 6/6，0.4 本机策略、旧远端、固定字节/信息边界与 custody conformance 在主树独立复跑 43 通过、6 个 opt-in rc.5 明示跳过，typecheck/build 通过；Mesh custody 四文件 39/39。rc.5 完整类型仍需单独 `agent/request-error` 测试补丁；原远端委派断言在 rc.5 保留失败，不把私有候选写成正式发布或完整 0.4 等价。
 - **固定上游。** DSH `origin/master` / npm `alpha` = `22f5e5ba5fe4990824a6d5101e75d752763d9ac0` / `0.4.0-alpha.2`（npm `latest` 仍为旧 `0.1.0-rc.6`）。Better Sidebar `origin/main`、`v0.36.0`、npm `0.36.0` = `3116c5f34f2a6d439efc7deca474c8474c7b0f9a`，源码与 npm 480 文件归一后一致。DSH `latest`/`next` 发布线为 `0.3.0-rc.5`，Git tag 记录 `42235f1263a2e7bd2e07617d27f498dcbb77a261`。
 - **0.4 核心与 Sidebar 已集成。** `feat/mesh-astra-dsh04-fixes@46cb2ad` 修复 0.4 API：子会话委派主机、恢复/投影/重试、Native Team 官方 continuable 工具和累计创建名额。`feat/mesh-astra-sidebar-036@f4e08ee` 将正式 peer 锁为 `0.36.0` 并验证真实声明图、四 tab、通知/注销/重挂与发布文件。主树复跑 typecheck/build/pack、29/29 legacy、106/106 宿主集成、172/172 客户端、`verify:sidebar` 均通过；固定字节 7,956 / 5,910 未变。
 - **DSH alpha.2 真实离线 Profile 已补证。** `feat/mesh-astra-runtime-next@8eee2b0`（主线快进）用 Node 24.24.0、published CLI/app-boot/runtime 0.4.0-alpha.2 加载实际打包的 `dsh-atn`，退出 0；loaded/started bundles 含 dsh-base、dsh-web-app、dsh-atn，无 skip，6 个插件行均 fiber state 2，atn/sessions 服务存在。关闭 web-runtime 后仍有本地 TCP 监听，已如实记录；仅证明离线包启动，无模型调用。
-- **Flash Desktop 离线接线已推进。** 同一分支将真实 Desktop `runProfile`（自带 0.4.0-alpha.1/Node24.22.3）接到一次、无工具、零重试客户端，再贯通 digest 固定 manifest/catalog/taskbank 的 solo-one 首动作。主树独立复跑两条无网络烟测通过：各 1 次内存调用、0 socket/fetch、0 工具、0 重试；solo 读取 57 字节、usage 4+2、cost=null、costClaimsAllowed=false。该调度明确拒绝免费别名、N、M/C3，且只做首动作、不评分整格。
+- **Flash Desktop 离线接线基础。** `feat/mesh-astra-runtime-next@8eee2b0` 将真实 Desktop `runProfile`（自带 0.4.0-alpha.1/Node24.22.3）接到一次、无工具、零重试客户端，并贯通 digest 固定 manifest/catalog/taskbank 的首动作；第三阶段已把它扩展为上面的完整 cell。仍明确拒绝免费别名、N、M/C3。
 - **rc.5 + Sidebar 0.36 联合矩阵已审计。** `feat/mesh-astra-dsh03-matrix-v2@92ecba0`（主线合并 `12fa80f`）实测 pair 普通安装 667 包、真实 Web Profile Sidebar ACTIVE、零豁免；加入当前 ATN 普通解析 ERESOLVE，legacy/force/临时精确豁免后即使 ACTIVE，rc.5 缺少 `execHosts`/`setHost` 且三参策略写入 0 条，委派测试 rc.5 0/2、0.4 对照 2/2。故当前主干只支持 DSH >=0.4.0-alpha.2；Sidebar0.36 对 DSH0.4 仍是上游声明不支持的矩阵，不能声称联合支持。
-- **保留红灯与下一步。** 主树 alpha.1 宿主集成仍 50/59（T1 3、T2 2、T3 1、T4 3）。Flash 真实 `FREE_QUOTA` 429、真实 usage/费用、多步完整判分、N/M/C3、T6 仍未验证；Desktop 当前只有免费 alias，调度器会拒绝它。若要做 rc.5 独立发布线，先在独立分支为委派策略事件与执行宿主能力写红灯再迁移清单，不放宽 engine 污染主干。
-- **验证总额。** 主树本轮独立：Flash 定向 37/37，Mesh 单元 436 通过、1 环境性跳过、0 失败，`typecheck`/`build`/`git diff --check` 通过；rc.5 复测脚本在 clean main 2 通过、6 因未设隔离矩阵目录明确跳过。详见 `docs/specs/autonomous-mesh/{runtime-next,dsh03-sidebar-matrix,dsh-04-core-compatibility,sidebar-036-compatibility,latest-upstream-compatibility-audit}.md`。
-- **历史保留。** 更早的 Flash 客户端报告、Desktop `FREE_QUOTA` 两次新证据（`7ad9d73`、`6e6b221`）与 `774c629` 当时的 430 单测/无 Profile 状态均保留为历史快照，以上述主线集成为准。
+- **保留红灯与下一步。** 主树 alpha.1 宿主集成仍 50/59（T1 3、T2 2、T3 1、T4 3）。Flash 真实 `FREE_QUOTA` 429、真实 usage/费用、真实模型完整判分、N/M/C3、T6 仍未验证；Desktop 当前只有免费 alias，调度器正确拒绝。接真实模型前先只在隔离 Profile 只读确认精确 `dsh-opencode-go/deepseek-v4.1-flash` 可用及零重试/usage 契约。rc.5 下一代实验应决定是否接受“仅本机委派”的支持范围，并分别维护两版请求错误事件；不得把私有候选发布或混称稳定联合支持。
+- **验证总额。** 第三阶段主树独立：typecheck/build、Flash 定向 31/31、完整串行 Desktop solo-cell 烟测成功、0.4 宿主/边界/custody 43 通过（6 opt-in skip）、Mesh custody 39/39、clean rc.5/backport 探针 3 通过/13 明示跳过；Astra 的 Mesh 全量 449 通过/1 环境跳过/0 失败已记录但主控未重复全量。详见 `docs/specs/autonomous-mesh/{runtime-next,dsh03-sidebar-matrix,dsh03-backport}.md` 与 `experiments/mesh/flash-compare/README.md`。
+- **历史保留。** 更早的 Flash 客户端报告、Desktop `FREE_QUOTA` 两次新证据（`7ad9d73`、`6e6b221`）与 `774c629` 当时的 430 单测/无 Profile 状态均保留为历史快照；`12fa80f` 时 rc.5 仅有审计的结论也由 `dsh03-backport.md` 的私有实验补充，主干引擎门槛未改。
 
 ## 1. 当前总目标与验收标准
 
