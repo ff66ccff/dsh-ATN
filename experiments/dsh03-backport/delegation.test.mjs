@@ -51,6 +51,28 @@ test('local delegation writes the three captured events exactly once', { skip },
 })
 
 if (rc5 || !target) {
+  test('rc.5 keeps custody refusal ahead of an unsupported host', { skip }, async t => {
+    const { ctx, host, networkId, created, dir } = await fixture(t)
+    const { defineCustodyPolicy } = await import('../../src/information-boundary.ts')
+    host.session.append('workspace-root/change', { cwd: dir, host: remote })
+    const foreign = 'artifacts/foreign.json'
+    ctx.atn.installOutboundPolicy(networkId, defineCustodyPolicy({
+      custody: () => [], extractClaims: () => [foreign],
+    }))
+    const before = structuredClone(await ctx.atn.network(networkId))
+    await assert.rejects(ctx.atn.spawn(host, { ...task, task: foreign }), { code: 'evidence-not-owned' })
+    assert.deepEqual(created, [])
+    assert.deepEqual(await ctx.atn.network(networkId), before)
+  })
+
+  test('rc.5 honors a later return to local when the projection is unmounted', { skip }, async t => {
+    const { ctx, host, dir, created } = await fixture(t, false)
+    host.session.append('workspace-root/change', { cwd: dir, host: remote })
+    host.session.append('workspace-root/change', { cwd: dir })
+    const { sessionId } = await ctx.atn.spawn(host, task)
+    assert.deepEqual(created, [sessionId])
+  })
+
   for (const source of ['directory', 'policy', 'unmounted']) {
     test('rc.5 refuses a remote ' + source + ' before child creation or network writes', { skip }, async t => {
       const { ctx, host, networkId, created, dir } = await fixture(t, source !== 'unmounted')
