@@ -40,14 +40,13 @@ export function apply(ctx: Context): void {
   })
   ctx.inject(['betterSidebar', 'sessions'], inner => {
     const sessions = inner.sessions.list
-    const isMesh = (sessionId?: string) => Object.entries(sessions.getSnapshot().byId).some(([id, summary]) =>
-      (sessionId === undefined || id === sessionId) && summary.projectionValues?.agentPreset === 'autonomous-mesh')
+    let generation = 0
+    let active = new Map<string, number>()
 
     // Keep the tab registered across provider changes. A new component also resets
     // the previous provider's requests and revision, even if its epoch is reused.
     type Panel = ReturnType<typeof createMeshTab>['component']
     let panel: Panel | undefined
-    let disposed = false
     const listeners = new Set<() => void>()
     const subscribe = (notify: () => void) => {
       listeners.add(notify)
@@ -72,10 +71,11 @@ export function apply(ctx: Context): void {
     })
 
     function VisibleTab({ sessionId }: { sessionId: string }) {
-      const Panel = useSyncExternalStore(subscribe, () => disposed || !isMesh(sessionId) ? null : panel)
-      if (Panel === null) return null
+      const membership = useSyncExternalStore(subscribe, () => active.get(sessionId))
+      const Panel = useSyncExternalStore(subscribe, () => panel)
+      if (membership === undefined) return null
       return Panel
-        ? <Panel scope={{ sessionId }} visible />
+        ? <Panel key={membership} scope={{ sessionId }} visible />
         : <p role="status">协作记录暂不可用。</p>
     }
 
@@ -83,13 +83,21 @@ export function apply(ctx: Context): void {
       ...meshTab,
       description: '只读协作事实',
       order: 52,
-      available: (_host, scope) => isMesh(scope.sessionId),
+      available: (_host, scope) => active.has(scope.sessionId),
       component: ({ scope, visible }) => visible ? <VisibleTab sessionId={scope.sessionId} /> : null,
     }
     inner.effect(() => {
       let unregister: (() => void) | undefined
       const sync = () => {
-        if (isMesh()) unregister ??= inner.betterSidebar.registerTab(tab)
+        // Record every exit, even if React batches it with a re-entry under the same ID.
+        const next = new Map<string, number>()
+        for (const [id, summary] of Object.entries(sessions.getSnapshot().byId)) {
+          if (summary.projectionValues?.agentPreset === 'autonomous-mesh') {
+            next.set(id, active.get(id) ?? ++generation)
+          }
+        }
+        active = next
+        if (active.size) unregister ??= inner.betterSidebar.registerTab(tab)
         else if (unregister) {
           unregister()
           unregister = undefined
@@ -99,9 +107,9 @@ export function apply(ctx: Context): void {
       sync()
       const unsubscribe = sessions.subscribe?.(sync)
       return () => {
-        disposed = true
-        notifyPanels()
         unsubscribe?.()
+        active.clear()
+        notifyPanels()
         unregister?.()
       }
     }, 'mesh: observer sidebar')
