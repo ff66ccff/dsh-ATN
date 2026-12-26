@@ -1,3 +1,5 @@
+import type { Context } from '@deepseek-ai/cordis'
+import type { createUserMessage, UserMessage } from '@deepseek-ai/dsh-llm'
 import type { ReportedUsage } from './provider-usage.ts'
 import type { FlashCompareClient } from './flash-compare-runner.ts'
 import { FLASH_ROUTE } from './live-runner.ts'
@@ -16,22 +18,22 @@ export type DesktopFlashRuntime = Readonly<{
 }>
 
 type PrepareCallOptions = { provider: string, model: string, maxTokens: number }
-type PreparedConfig = PrepareCallOptions & Record<string, unknown>
+type PreparedConfig = Pick<PrepareCallOptions, 'provider' | 'model'> & { maxTokens?: number }
 type TextPart = { type: 'text', text: string }
 
-export interface DesktopFlashLlm {
+export interface DesktopFlashLlm<Message = unknown> {
   listProviders(): readonly { id: string }[]
   prepareCall(options: PrepareCallOptions, signal: AbortSignal): Promise<{
     config: PreparedConfig
     stream(options: PreparedConfig & {
-      messages: readonly unknown[]
-      tools: readonly unknown[]
+      messages: Message[]
+      tools: never[]
       signal: AbortSignal
     }): AsyncIterable<unknown>
   }>
 }
 
-type CreateUserMessage = (input: { content: readonly TextPart[] }) => unknown
+type CreateUserMessage<Message> = (input: { content: TextPart[] }) => Message
 
 // The Desktop profile currently exposes an explicit free-provider alias. Keep
 // the logical benchmark route separate from the route the runtime actually uses.
@@ -76,9 +78,9 @@ function reply(status: DesktopReply['status'], text: string, usage?: ReportedUsa
   return usage === undefined ? { status, text } : { status, text, usage }
 }
 
-export function createDesktopFlashClient(input: {
-  llm: DesktopFlashLlm
-  createUserMessage: CreateUserMessage
+export function createDesktopFlashClient<Message>(input: {
+  llm: DesktopFlashLlm<Message>
+  createUserMessage: CreateUserMessage<Message>
   maxInputTokens: number
   maxOutputTokens: number
 }) {
@@ -108,6 +110,8 @@ export function createDesktopFlashClient(input: {
       let text = ''
       let usage: ReportedUsage | undefined
       let finish: string | undefined
+      let metered = false
+      let invalid = false
       try {
         // One preparation and one stream. No provider switching, tools or retries.
         const prepared = await llm.prepareCall({
@@ -119,6 +123,7 @@ export function createDesktopFlashClient(input: {
         if (!config || config.provider !== runtime.actualProvider || config.model !== runtime.actualModel ||
             config.maxTokens !== bound.maxOutputTokens) return reply('failed', '')
 
+        request.signal.throwIfAborted()
         const message = createUserMessage({ content: [{ type: 'text', text: request.prompt }] })
         for await (const raw of prepared.stream({
           ...config,
@@ -126,10 +131,17 @@ export function createDesktopFlashClient(input: {
           tools: [],
           signal: request.signal,
         })) {
-          if (!raw || typeof raw !== 'object') continue
-          const chunk = raw as { type?: unknown, text?: unknown, usage?: unknown, reason?: { kind?: unknown } }
+          if (!raw || typeof raw !== 'object') return reply('failed', '', usage)
+          const chunk = raw as { type?: unknown, text?: unknown, usage?: unknown, reason?: { kind?: unknown },
+            blockType?: unknown, block?: { type?: unknown } }
+          if (finish !== undefined || chunk.type === 'tool-call-delta' ||
+              chunk.blockType === 'tool-call' || chunk.block?.type === 'tool-call') invalid = true
           if (chunk.type === 'text-delta' && typeof chunk.text === 'string') text += chunk.text
-          else if (chunk.type === 'usage') usage = chunk.usage as ReportedUsage
+          else if (chunk.type === 'usage') {
+            if (metered) return reply('failed', '')
+            metered = true
+            usage = chunk.usage as ReportedUsage
+          }
           else if (chunk.type === 'finish') finish = typeof chunk.reason?.kind === 'string' ? chunk.reason.kind : 'unknown'
         }
       } catch {
@@ -139,8 +151,39 @@ export function createDesktopFlashClient(input: {
       // A nominally successful stream is still unusable if it did not end cleanly
       // or omitted the usage needed to account for the physical request.
       const complete = finish === 'stop' || finish === 'max-tokens'
-      return reply(complete && usage !== undefined ? 'ok' : 'failed', text, usage)
+      return reply(!invalid && !request.signal.aborted && complete && usage !== undefined ? 'ok' : 'failed', text, usage)
     },
   }
   return Object.freeze(client) satisfies FlashCompareClient
+}
+
+/** Bind an already booted Profile. The caller owns shutdown and the host's message factory. */
+export function bindDesktopFlashProfile(
+  ctx: Pick<Context, 'llm'>, message: typeof createUserMessage,
+  limits: Pick<DesktopRequest, 'maxInputTokens' | 'maxOutputTokens'>,
+) {
+  const llm = ctx.llm
+  const client = createDesktopFlashClient<UserMessage>({
+    ...limits,
+    createUserMessage: ({ content }) => message({ source: { kind: 'user' }, content }),
+    llm: {
+      listProviders: () => llm.listProviders(),
+      async prepareCall(options, signal) {
+        const call = await llm.prepareCall(options, signal)
+        if (call.retryPolicy.mode !== 'normal' || call.retryPolicy.maxRetries !== 0) {
+          throw new Error('desktop-flash-retries-enabled')
+        }
+        return call
+      },
+    },
+  })
+  let dispatched = false
+  return Object.freeze({
+    ...client,
+    async send(request: DesktopRequest) {
+      if (dispatched) throw new Error('desktop-flash-already-dispatched')
+      dispatched = true
+      return client.send(request)
+    },
+  })
 }
