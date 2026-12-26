@@ -54,7 +54,7 @@ function checkBudget(plan: Plan, input: Simulation) {
   return report
 }
 
-function checkInjection(fixture: Fixture, schedule: Plan['manifest']['counterexampleInjection']) {
+export function checkInjection(fixture: Fixture, schedule: Plan['manifest']['counterexampleInjection']) {
   if (fixture.family !== 'counterexample') {
     if (fixture.injection !== null) throw new Error('Unexpected injection')
     return

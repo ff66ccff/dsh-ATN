@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import { parseJson } from '../../src/mesh/protocol/json.ts'
 import { register, start, type Fixture, type Ref } from './corpus/index.ts'
+import { checkInjection } from './driver.ts'
 import { integer, readUsage, type Usage } from './plan.ts'
 import type { Run } from './stats.ts'
 
@@ -38,7 +39,7 @@ export type ModelClient = (request: {
   input: string
   remainingTokens: number
   timeoutMs: number
-}) => Promise<{
+}, signal: AbortSignal) => Promise<{
   text: string
   usage: { inputTokens: number, outputTokens: number }
   costMicroUsd?: number | null
@@ -107,10 +108,9 @@ export async function runAstraArmS({ fixture, registeredSha256, limits: budget, 
     return true
   })
   const { id: questionId } = register(fixture)
+  if (fixture.format !== 'mesh-corpus-v1') throw new Error('Invalid corpus format')
+  checkInjection(fixture, { mode: 'external-time', atMs: 60_000 })
   const event = fixture.injection
-  if (fixture.format !== 'mesh-corpus-v1' || (fixture.family === 'counterexample'
-    ? event?.mode !== 'external-time' || event.atMs !== 60_000 || event.version !== 'r2'
-    : event !== null)) throw new Error('Invalid corpus or injection schedule')
 
   const { task, index } = trial.brief
   const reads: { ref: Ref, body: NonNullable<ReturnType<Trial['read']>> }[] = []
@@ -123,22 +123,27 @@ export async function runAstraArmS({ fixture, registeredSha256, limits: budget, 
   const injection: Timing | null = event && {
     plannedAtMs: event.atMs, openedAtMs: null, rootAtMs: null, visibleAtMs: null,
   }
-  let update: ReturnType<Trial['inject']> = null
+  const controller = new AbortController()
+  let expire!: () => void
+  const deadline = new Promise<null>(resolve => { expire = () => resolve(null) })
   let cancel: (() => void) | undefined
-  const released = new Promise<void>(resolve => {
-    if (!injection) return
-    const due = Math.min(injection.plannedAtMs, limits.elapsedMs)
+  const released = new Promise<ReturnType<Trial['inject']>>(resolve => {
+    let due = Math.min(injection?.plannedAtMs ?? Infinity, limits.elapsedMs)
     function wake() {
       const now = elapsed()
-      if (now < due) {
-        cancel = clock.setTimer(due - now, wake)
+      if (now >= limits.elapsedMs) {
+        controller.abort()
+        expire()
+        resolve(null)
         return
       }
-      if (now < limits.elapsedMs) {
-        update = trial.inject(60_000, 'r2')
-        if (update) injection!.openedAtMs = injection!.rootAtMs = now
+      if (injection && now >= due) {
+        const update = trial.inject(injection.plannedAtMs, 'r2')
+        if (update) injection.openedAtMs = injection.rootAtMs = now
+        resolve(update)
+        due = limits.elapsedMs
       }
-      resolve()
+      cancel = clock.setTimer(Math.min(due - now, 2_147_483_647), wake)
     }
     wake()
   })
@@ -146,18 +151,19 @@ export async function runAstraArmS({ fixture, registeredSha256, limits: budget, 
   async function play(): Promise<Run['outcome'] | undefined> {
     let idle = false
     for (;;) {
-      if (elapsed() >= limits.elapsedMs) return 'timeout'
+      let startedAtMs = elapsed()
+      if (startedAtMs >= limits.elapsedMs) return 'timeout'
       if (!limits.concurrency || usage.requests >= limits.requests || usage.tokens >= limits.tokens) return 'over-budget'
-      if (injection && injection.visibleAtMs === null && (idle || elapsed() >= injection.plannedAtMs)) {
-        await released
-        if (elapsed() >= limits.elapsedMs) return 'timeout'
+      if (injection && injection.visibleAtMs === null && (idle || startedAtMs >= injection.plannedAtMs)) {
+        const update = await released
+        startedAtMs = elapsed()
+        if (startedAtMs >= limits.elapsedMs) return 'timeout'
         if (!update) return 'missing'
         index.push(...update.index)
         last = 'update'
-        injection.visibleAtMs = elapsed()
+        injection.visibleAtMs = startedAtMs
       }
 
-      const startedAtMs = elapsed()
       const request = {
         model, reasoning, system, input: JSON.stringify({ task, index, reads, last }),
         remainingTokens: limits.tokens - usage.tokens, timeoutMs: limits.elapsedMs - startedAtMs,
@@ -171,7 +177,9 @@ export async function runAstraArmS({ fixture, registeredSha256, limits: budget, 
       usage.concurrency = 1
       let response: Awaited<ReturnType<ModelClient>>
       try {
-        response = await client(request)
+        const reply = await Promise.race([client(request, controller.signal), deadline])
+        if (!reply) throw new Error('No model response')
+        response = reply
         step.result = 'invalid-usage'
         const input = integer(response.usage.inputTokens)
         const output = integer(response.usage.outputTokens)
@@ -184,6 +192,7 @@ export async function runAstraArmS({ fixture, registeredSha256, limits: budget, 
         // Never echo transport errors or assume zero cost for an unmetered call.
         usageComplete = false
         costMicroUsd = null
+        if (controller.signal.aborted) return step.result = 'timeout'
         return 'failure'
       } finally {
         step.endedAtMs = elapsed()
@@ -253,6 +262,6 @@ export async function runAstraArmS({ fixture, registeredSha256, limits: budget, 
   const grade = trial.finish()
   return {
     arm: 'S' as const, model, reasoning, questionId, state, trajectory, injection,
-    usage, usageComplete, costMicroUsd, outcome: stopped ?? grade.outcome, grade,
+    usage, usageComplete, costMicroUsd: costMicroUsd as Run['costMicroUsd'], outcome: stopped ?? grade.outcome, grade,
   }
 }
