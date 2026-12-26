@@ -44,7 +44,6 @@ export type { MeshActor, MeshNative, MeshPolicy, MeshReadResult, MeshRef } from 
 export {
   MESH_EVENT_JSON_SCHEMA,
   MESH_EVENT_KINDS,
-  canonicalMeshEventJson,
   createMeshEvent,
   meshEventSchema,
   parseMeshEvent,
