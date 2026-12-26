@@ -18,7 +18,7 @@ function cli(status: number, ...args: string[]) {
 
 test('the exported JSON Schema compiles independently and admits no provider tools', () => {
   const validate = ajv.compile(cli(0, '--schema'))
-  const c = JSON.parse(readFileSync(root + 'pilot.json', 'utf8'))
+  const c: Record<string, unknown> = JSON.parse(readFileSync(root + 'pilot.json', 'utf8'))
   assert.ok(validate(c))
   assert.ok(!validate({ ...c, tools: ['read'] }))
 })
