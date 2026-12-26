@@ -143,7 +143,10 @@
     "@deepseek-ai/dsh-typert-protocol": ">=0.4.0-alpha.2",
     "@deepseek-ai/dsh-typert-registry": ">=0.4.0-alpha.2",
     "@deepseek-ai/dsh-util-values": ">=0.4.0-alpha.2",
-    "dsh-better-sidebar": "0.36.0"
+    "dsh-better-sidebar": "0.36.0",
+    "@deepseek-ai/dsh-session-data": ">=0.4.0-alpha.2",
+    "@deepseek-ai/dsh-session-search": ">=0.4.0-alpha.2",
+    "@deepseek-ai/dsh-workspace": ">=0.4.0-alpha.2"
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "4.2.2-alpha.4",
@@ -210,7 +213,10 @@
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "tsx": "^4.20.0",
-    "typescript": "~5.9.3"
+    "typescript": "~5.9.3",
+    "@deepseek-ai/dsh-session-data": "0.4.0-alpha.2",
+    "@deepseek-ai/dsh-session-search": "0.4.0-alpha.2",
+    "@deepseek-ai/dsh-workspace": "0.4.0-alpha.2"
   },
   "repository": {
     "type": "git",
