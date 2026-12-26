@@ -372,6 +372,38 @@ test('T5 a versioned bridge rejects unmarked, wrong-session, stale and delayed e
   assert.match(h.main.textContent!, /material-1/)
 })
 
+for (const observer of [true, 'transport'] as const) {
+  test(`T5 ${observer === true ? 'direct' : 'RPC'} snapshots clear on refresh and reject corrupt versioned pages atomically`, async t => {
+    const h = await mount(t, offlineRegistry(), {}, observer, () => 'view-1')
+    const page = (revision: number) => ({
+      ...response('visible-' + revision), view: { epoch: 'view-1', sessionId: 'A', revision },
+    })
+    const refresh = () => act(async () => h.main.querySelector('button')!.click())
+    await h.show('A')
+    await h.reply(0, page(5))
+    assert.match(h.main.textContent!, /visible-5/)
+    await refresh()
+    assert.doesNotMatch(h.main.innerHTML, /visible-5|Bravo|Reader/)
+    const corrupt = page(99)
+    corrupt.contacts[0].acceptedAt = -1
+    await h.reply(1, corrupt)
+    assert.doesNotMatch(h.main.innerHTML, /visible-|Bravo|Reader/)
+    await refresh()
+    await h.reply(2, page(4))
+    assert.doesNotMatch(h.main.innerHTML, /visible-|Bravo|Reader/)
+    await refresh()
+    await h.reply(3, page(6))
+    assert.match(h.main.textContent!, /visible-6/)
+  })
+}
+
+test('T5 a blank live epoch cannot authorize a read', async t => {
+  const h = await mount(t, offlineRegistry(), {}, 'transport', () => ' ')
+  await h.show('A')
+  assert.equal(h.calls.length, 0)
+  assert.match(h.main.textContent!, /无权限/)
+})
+
 test('T5 reconnect while hidden resumes only the newly visible session', async t => {
   const h = await mount(t)
   await h.show('A')

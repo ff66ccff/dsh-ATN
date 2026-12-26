@@ -113,14 +113,28 @@ test('T5 server — malformed display fields cannot carry private data across th
   success(await rpc(owner), null)
 })
 
+test('T5 server — invalid authorized times and blank versions deny the whole projection', async t => {
+  const { rpc, owner, selected, bindings } = await observerHost(t)
+  for (const acceptedAt of [-1, 8_640_000_000_000_001]) {
+    selected.contacts[0].acceptedAt = acceptedAt
+    success(await rpc(owner), null)
+  }
+  selected.contacts[0].acceptedAt = 17
+  selected.reads[0].version = ' '
+  bindings.get(owner)!.materials.get('manifest')!.add(' ')
+  success(await rpc(owner), null)
+})
+
 for (const changed of ['loginEpoch', 'grantEpoch'] as const) {
   test(`T5 server — a request dispatched before a ${changed} rotation cannot use the new grant`, async t => {
     const { rpc, owner, state, bindings } = await observerHost(t)
     state.afterRead = () => {
-      if (changed === 'loginEpoch') state.loginEpoch++
       bindings.get(owner)![changed]++
     }
     success(await rpc(owner), null)
+    // A new connection binding alone does not rotate the independent authority.
+    success(await rpc(owner), null)
+    state[changed]++
     success(await rpc(owner), visible)
   })
 }
