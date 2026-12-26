@@ -135,9 +135,9 @@ test('a busy turn cannot read guessing an unseen r2 ref or terminate after its i
   assert.equal(f.family, 'counterexample')
   for (const stale of [read(f.oracle.source), submit({})]) {
     const h = harness(f, [next, stale, next, next, submit(f.oracle)])
-    const result = await runAstraArmS({ ...h.input, client: async request => {
+    const result = await runAstraArmS({ ...h.input, client: async (request, signal) => {
       if (h.calls.length === 1) h.advance(60_000)
-      return h.input.client(request)
+      return h.input.client(request, signal)
     } })
     assert.equal(result.outcome, 'success')
     assert.equal(result.usage.requests, 5)
@@ -222,5 +222,70 @@ test('no request restarts after budget exhaustion or a failed transport, no erro
     assert.equal(result.outcome, 'failure')
     assert.equal(h.pending(), false)
     assert.ok(!JSON.stringify(result).includes('private transport detail'))
+  }
+})
+
+test('a malformed registered counterexample cannot disclose r2 in the brief or bias the update', async () => {
+  for (const early of [true, false]) {
+    const f = generate('counterexample', 'malformed-s')
+    assert.equal(f.family, 'counterexample')
+    if (early) f.brief.index.push(f.oracle.source)
+    else f.injection.index[1] = f.injection.index[0]
+    const h = harness(f, [next])
+    await assert.rejects(runAstraArmS(h.input), /injection/i)
+    assert.equal(h.calls.length, 0)
+    assert.equal(h.pending(), false)
+  }
+})
+
+test('the runner aborts a hung transport at the deadline, including after r2 opens in flight', async () => {
+  for (const family of ['serial', 'counterexample'] as const) {
+    const h = harness(generate(family, 'deadline-s'))
+    let signal: AbortSignal | undefined
+    const client: ModelClient = async (_request, cancellation) => {
+      signal = cancellation
+      return new Promise(() => {})
+    }
+    const running = runAstraArmS({ ...h.input, client })
+    h.advance(60_000)
+    h.advance(29_999)
+    assert.equal(signal?.aborted, false)
+    h.advance(1)
+    assert.equal(signal?.aborted, true)
+    const result = await running
+    assert.equal(result.outcome, 'timeout')
+    assert.equal(result.usage.elapsedMs, 90_000)
+    assert.equal(result.usage.requests, 1)
+    assert.equal(result.usageComplete, false)
+    assert.equal(result.costMicroUsd, null)
+    assert.equal(result.trajectory[0].result, 'timeout')
+    assert.equal(h.pending(), false)
+    if (family === 'counterexample') {
+      assert.deepEqual(result.injection, { plannedAtMs: 60_000, openedAtMs: 60_000, rootAtMs: 60_000, visibleAtMs: null })
+    }
+  }
+})
+
+test('a client can solve the serial task with just the public JSON, unpriced usage remains unpriced', async () => {
+  const { input } = harness(generate('serial', 'public-only-s'))
+  const client: ModelClient = async request => {
+    const { reads } = JSON.parse(request.input)
+    const current = reads.at(-1)?.body.releases?.find((r: { state: string }) => r.state === 'current')
+    const answer = current && {
+      version: current.version, endpoint: current.endpoint,
+      sources: reads.map((m: { ref: unknown }) => m.ref),
+    }
+    const { text, usage } = reply(answer ? submit(answer) : next)
+    return { text, usage }
+  }
+  const result = await runAstraArmS({ ...input, client })
+  assert.equal(result.outcome, 'success')
+  assert.equal(result.usageComplete, true)
+  assert.equal(result.costMicroUsd, null)
+  assert.equal(result.usage.tokens, 40)
+  for (const step of result.trajectory) {
+    assert.match(step.requestSha256, /^[0-9a-f]{64}$/)
+    assert.match(step.responseSha256!, /^[0-9a-f]{64}$/)
+    assert.equal(step.costMicroUsd, null)
   }
 })
