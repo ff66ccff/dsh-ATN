@@ -38,6 +38,23 @@ node --import tsx/esm $cli --verify $out --sha256 $pin --catalog $catalog
 
 冻结目录只包含公开协议登记。它不复制 taskbank 的 private/fixtures.json、seed.txt 或 oracle。评测端必须让模型只看到当前题的 brief、宿主成功交付的正文和统一更新目录。真实 N 接线时使用同一个 questionId、questionSha256、family、clusterId 和 seed 单元，不能重新抽题。
 
+## 离线运行一个 solo-one 格
+
+[`runFlashSoloOne`](solo-one.ts) 默认只执行首动作，不判分。显式传入 `mode: 'cell'` 才运行整格。两种模式都校验 manifest 摘要、目录、题库、单元和实际路由。调用方注入带 Desktop 路由信息的客户端。每轮都要求同一路由、空工具和零重试，Desktop 烟测每轮新建一次性绑定。
+
+每轮请求只携带固定指令和当前的 `task`、`index`、`reads`、`last`、`results`。读取未开放地址返回 `denied` 和 `[null]`。读取成功才解锁 `next`，重读按正文 JSON 的 UTF-8 字节再次计量，正文在上下文中只保留一份。反例的早交答案保存在宿主，根等待更新期间不发请求。更新可在请求执行中进入收件箱，已经发出的请求不能使用新地址。计时结果分别记录计划时刻、根收件时刻和首次携带更新的请求时刻。
+
+- `status` 为 `success` 或 `failure` 时，判分来自宿主 `trial.finish()`。每次提交只使用当时已获得的证据，最后一次提交决定分数。宿主不向模型反馈判分。
+- 根收件晚于 61,000 ms 或注入失败记为 `missing`。请求排队计入超时，达到截止时间记为 `timeout`。取消、超预算和非法动作分别记为 `cancelled`、`over-budget` 和 `invalid-action`。这些停止状态优先于判分。
+- 发送失败或运行中路由、报价失配记为 `provider-failed`。成功回复缺少有效用量记为 `unknown-usage`。Desktop 客户端把重复用量事件作为失败流处理。任一请求无法计量时整格 `usage` 为 `null`。输入上限依赖客户端报价和返回用量核对，未独立验证供应商分词。费用保持未知。
+
+在仓库根目录运行以下命令。烟测使用已安装的 Desktop 和临时空 Profile，内存适配器根据三份串行材料生成答案。反例时序由单元测试的假时钟验证。
+
+~~~powershell
+node --import tsx/esm --test tests/unit/mesh/flash-solo-one.test.ts tests/unit/mesh/flash-solo-cell.test.ts
+node --import tsx/esm tests/smoke/desktop-flash-offline.mjs --solo-cell
+~~~
+
 ## 校验范围和限制
 
 - 校验重复 JSON 键、目录状态、目标路由、目录摘要、题目登记、题族顺序、重复号、C3 绑定、N 预留绑定、反例更新时间点和所有 cell 的同题关系。
