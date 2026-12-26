@@ -21,7 +21,7 @@ export interface Run {
 type Cell = { score: number | null, usage: Usage, cost: number | null }
 type Question = { family: Family, clusterId: string, repeats: Map<Arm, Cell>[] }
 
-function collect(plan: Plan, rows: readonly unknown[]) {
+function collect(plan: Plan, rows: readonly unknown[], unpricedUnlimited: boolean) {
   const { manifest } = plan
   const questions = manifest.questions.map(question => ({
     family: question.family,
@@ -41,10 +41,11 @@ function collect(plan: Plan, rows: readonly unknown[]) {
     const outcome = choice(row.outcome, outcomes)
     const usage = readUsage(row.usage)
     const cost = row.costMicroUsd === null ? null : integer(row.costMicroUsd)
-    const over = (Object.keys(usage) as (keyof Usage)[]).some(k => usage[k] > manifest.limits[k])
+    const over = (Object.keys(usage) as (keyof Usage)[]).some(k =>
+      !(unpricedUnlimited && k === 'tokens') && usage[k] > manifest.limits[k])
     breach ||= over
     const score = over ? 0 : outcome === 'missing' ? null : Number(outcome === 'success')
-    block.set(arm, { score, usage, cost })
+    block.set(arm, { score, usage, cost: unpricedUnlimited ? null : cost })
   }
   return { questions, breach }
 }
@@ -463,11 +464,14 @@ function decideV2(plan: Plan, checks: Checks, breach: boolean, byArm: Record<Arm
   return { decision: 'retain', reason: 'thresholds-met' } as const
 }
 
-export function analyze(input: unknown, expectedSha256: string, rows: readonly unknown[], checks: Checks = {}) {
+export function analyze(input: unknown, expectedSha256: string, rows: readonly unknown[], checks: Checks = {},
+  mode?: 'unpriced-unlimited') {
   if (typeof expectedSha256 !== 'string') throw new Error('Missing registered SHA-256')
   const plan = makePlan(input, expectedSha256)
-  const { questions, breach } = collect(plan, rows)
-  const priced = plan.manifest.maxMicroUsdPerToken !== null
+  // Preserve the registered plan and actual usage. Only v2 can opt out of both token caps and cost inference.
+  const unpricedUnlimited = plan.manifest.version === 2 && mode === 'unpriced-unlimited'
+  const { questions, breach } = collect(plan, rows, unpricedUnlimited)
+  const priced = !unpricedUnlimited && plan.manifest.maxMicroUsdPerToken !== null
   const byArm = summarizeArms(questions, priced)
   const group = (family: Family) => questions.filter(q => q.family === family)
   const byFamily = Object.fromEntries(families.map(f => [f, summarizeArms(group(f), priced)])) as
