@@ -96,6 +96,14 @@ export function freezePilot(input: unknown, privateSeeds: unknown) {
   const seeds = z.array(z.string().regex(/^[a-f0-9]{64}$/)).length(config.families.length).parse(privateSeeds)
   if (new Set(seeds).size !== seeds.length) throw new Error('duplicate-seed')
   const questions = config.families.map((family, i) => register(generate(family, seeds[i])))
+  return freezeQuestions(config, questions)
+}
+
+// The bank loader has already checked the complete private and public package.
+export function freezeQuestions(input: unknown, questions: ReturnType<typeof register>[]) {
+  const config = protocol.parse(input)
+  if (questions.length !== config.families.length || new Set(questions.map(q => q.id)).size !== questions.length ||
+      questions.some((q, i) => q.family !== config.families[i])) throw new Error('invalid-pilot-questions')
   const prompts = {
     'solo-one': instructions(config.arms['solo-one']),
     'solo-batch': instructions(config.arms['solo-batch']),
