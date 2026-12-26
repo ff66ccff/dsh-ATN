@@ -18,12 +18,13 @@ const json = (data: unknown) => JSON.stringify(data) + '\n'
 const save = (file: string, data: unknown) => writeFileSync(file, json(data), { flag: 'wx', mode: 0o600, flush: true })
 const unlimited = 'unpriced-unlimited'
 const transportFile = new URL('../codex-astra-transport.ts', import.meta.url)
+const rawTransportFile = new URL('../raw-responses-transport.ts', import.meta.url)
 const v2ProfileFile = new URL('./v2-profile.ts', import.meta.url)
 type Row = z.infer<typeof resultsSchema>['rows'][number]
 type PilotPlan = Parameters<typeof checkResults>[0]
 type Input = {
   pilot?: string, bank?: string, sha256: string, arm: Row['arm'] | 'both', waiver?: typeof unlimited,
-  profile?: typeof v2Profile.name
+  profile?: typeof v2Profile.name, transport?: 'raw'
 }
 type Request = typeof route & {
   kind: 'main', attempt: 1, idempotencyKey: string, prompt: string, signal: AbortSignal,
@@ -42,7 +43,8 @@ function prepare(input: Input) {
   if (!!input.pilot === !!input.bank || !['solo-one', 'solo-batch', 'both'].includes(input.arm) ||
       (input.waiver !== undefined && input.waiver !== unlimited) ||
       (input.profile !== undefined && input.profile !== v2Profile.name) ||
-      (input.profile === v2Profile.name && input.waiver !== unlimited)) throw new Error('invalid-pilot')
+      (input.profile === v2Profile.name && input.waiver !== unlimited) ||
+      (input.transport !== undefined && input.transport !== 'raw')) throw new Error('invalid-pilot')
   const dir = realpathSync(input.pilot ?? input.bank!)
   const config = protocol.parse(parseJson(readFileSync(new URL('pilot.json', import.meta.url), 'utf8')))
   const limits = input.profile === v2Profile.name ? { ...config.limits, ...v2Profile.limits } : config.limits
@@ -70,6 +72,7 @@ function prepare(input: Input) {
     maxRequests, maxTokens: input.waiver ? null : maxRequests * (limits.maxInputTokens + limits.maxOutputTokens),
     requestMs: limits.requestMs, cellMs: limits.elapsedMs, costMicroUsd: null, retentionEligible: false,
     ...(input.profile ? { profile: input.profile } : {}),
+    ...(input.transport ? { transport: input.transport } : {}),
   }
   const validationPlan: PilotPlan = input.profile === v2Profile.name
     ? ({ ...registration.plan, manifest: { ...registration.plan.manifest,
@@ -182,6 +185,7 @@ async function execute(source: Source, options: Options, mode: 'offline-fake' | 
   const { plan, summary, dir } = source
   const files = [import.meta.url, '../astra-arm-s.ts', '../live-runner.ts', '../corpus/taskbank.ts']
   if (mode === 'live') files.push(transportFile.href)
+  if (options.transport === 'raw') files.push(rawTransportFile.href)
   if (options.profile) files.push(v2ProfileFile.href)
   const binding = {
     ...summary, mode, node: process.version,
@@ -231,17 +235,18 @@ async function main() {
   const { values: v, tokens } = parseArgs({ tokens: true, options: {
     'dry-run': { type: 'boolean' }, live: { type: 'boolean' }, pilot: { type: 'string' },
     bank: { type: 'string' }, sha256: { type: 'string' }, arm: { type: 'string' },
-    waiver: { type: 'string' }, profile: { type: 'string' }, out: { type: 'string' },
+    waiver: { type: 'string' }, profile: { type: 'string' }, transport: { type: 'string' }, out: { type: 'string' },
   } })
   const arm = v.arm ?? 'solo-one'
   if (tokens.length !== Object.keys(v).length || Object.values(v).includes('') ||
       !!v.live === !!v['dry-run'] || !!v.out !== !!v.live || !v.sha256 ||
       arm !== 'solo-one' && arm !== 'solo-batch' || v.waiver && v.waiver !== unlimited ||
       v.live && v.waiver !== unlimited || v.profile && v.profile !== v2Profile.name ||
-      v.profile && v.waiver !== unlimited) throw new Error()
+      v.profile && v.waiver !== unlimited || v.transport && v.transport !== 'raw') throw new Error()
   const input: Input = {
     pilot: v.pilot, bank: v.bank, sha256: v.sha256, arm, waiver: v.waiver ? unlimited : undefined,
     profile: v.profile === v2Profile.name ? v2Profile.name : undefined,
+    transport: v.transport === 'raw' ? 'raw' : undefined,
   }
   const source = prepare(input)
   if (!v.live) {
@@ -249,11 +254,20 @@ async function main() {
     return
   }
   if (source.plan.manifest.config.pricingMode !== 'unlimited-unpriced') throw new Error()
-  const { createCodexAstraTransport } = await import('../codex-astra-transport.ts')
-  const tx = createCodexAstraTransport({ concurrency: 8, timeoutMs: source.summary.requestMs })
-  const runner = tx.runner({ maxInputTokens: Number.MAX_SAFE_INTEGER, maxOutputTokens: Number.MAX_SAFE_INTEGER })
-  if (typeof runner.send !== 'function') throw new Error()
-  const report = await execute(source, { ...input, out: v.out!, send: runner.send }, 'live')
+  const bounds = { maxInputTokens: Number.MAX_SAFE_INTEGER, maxOutputTokens: Number.MAX_SAFE_INTEGER }
+  let send: PilotSend
+  if (v.transport === 'raw') {
+    const runner = (await import('../raw-responses-transport.ts')).createAstraRawResponsesTransport({
+      concurrency: 8, timeoutMs: source.summary.requestMs,
+    }).runner(bounds)
+    send = request => runner.send({ ...request, maxCostMicroUsd: null })
+  } else {
+    const runner = (await import('../codex-astra-transport.ts')).createCodexAstraTransport({
+      concurrency: 8, timeoutMs: source.summary.requestMs,
+    }).runner(bounds)
+    send = request => runner.send(request)
+  }
+  const report = await execute(source, { ...input, out: v.out!, send }, 'live')
   console.log(JSON.stringify(report))
 }
 
