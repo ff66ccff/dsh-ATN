@@ -13,12 +13,13 @@ const route = { model: z.literal('ccs-pirte-copy/gpt-6.3-astra'), reasoning: z.l
 const rate = z.string().regex(/^(0|[1-9]\d{0,14})(\.\d{1,6})?$/).nullable()
 const registration = z.strictObject({
   version: z.literal(1), source: z.enum(['synthetic', 'recorded']), planSha256: sha, ...route,
+  mode: z.literal('unpriced-unlimited').optional(),
   maxConcurrency: z.int().min(1).max(8),
   price: z.strictObject({
     model: route.model, costKnown: z.boolean(), perRequestMicroUsd: count.nullable(),
     usdPerMillion: z.strictObject({ input: rate, output: rate, cacheRead: rate, cacheWrite: rate }).nullable(),
-  }).nullable(),
-})
+  }).nullish(),
+}).refine(s => s.mode === 'unpriced-unlimited' || s.price !== undefined)
 
 const times = { startedAtMs: count, endedAtMs: count }
 const attempt = z.strictObject({
@@ -156,7 +157,8 @@ const key = ({ questionId, seed, arm }: Key) => JSON.stringify([questionId, seed
 export function auditScores(input: AuditInput) {
   const { plan, settings } = verify(input)
   const { manifest, sha256 } = plan
-  const cost = pricing(settings.price)
+  const unpriced = settings.mode === 'unpriced-unlimited'
+  const cost = unpriced ? null : pricing(settings.price)
   const schedule = plan.blocks.flatMap(({ questionId, seed, order }) => order.map(arm => ({ questionId, seed, arm })))
   const pending = new Set(schedule.map(key))
   const ids = new Set<string>()
@@ -199,7 +201,7 @@ export function auditScores(input: AuditInput) {
   }]))
   for (const cell of cells) outcomes[cell.arm][cell.line === null ? 'absent' : cell.outcome]++
   // Public telemetry cannot attest any independent host gate. Never accept checks from a runner.
-  const report = analyze(manifest, sha256, runs)
+  const report = analyze(manifest, sha256, runs, {}, settings.mode)
   if (!('v2' in report)) throw new AuditError('invalid-registration')
   const byFamily = Object.fromEntries(families.map(family => {
     const group = manifest.questions.filter(q => q.family === family)
@@ -211,21 +213,27 @@ export function auditScores(input: AuditInput) {
   if (manifest.phase === 'pilot') blockers.push('pilot')
   if (manifest.tier !== 'strong') blockers.push('weak')
   if (Object.values(byFamily).some(group => group.questions < manifest.minPerFamily)) blockers.push('sample-size')
-  if (pending.size || runs.some(r => r.outcome === 'missing')) blockers.push('missing-data')
+  const missing = pending.size > 0 || runs.some(r => r.outcome === 'missing')
+  if (missing) blockers.push('missing-data')
   if (totals.unknownUsageRequests) blockers.push('missing-usage')
-  if (!cost || totals.unknownCostRequests || manifest.maxMicroUsdPerToken === null) blockers.push('missing-price')
+  if (!unpriced && (!cost || totals.unknownCostRequests || manifest.maxMicroUsdPerToken === null)) {
+    blockers.push('missing-price')
+  }
   // With a zero-cost reference stats v2 can yield Infinity or NaN before serialization.
   for (const interval of Object.values(report.v2.cost)) {
     if (!Number.isFinite(interval.estimateRatio)) interval.estimateRatio = null
   }
-  if (Object.values(report.v2.cost).some(interval => interval.estimateRatio === null)) {
+  if (!unpriced && Object.values(report.v2.cost).some(interval => interval.estimateRatio === null)) {
     blockers.push('undefined-cost-ratio')
   }
   if (report.decision === 'reject') blockers.push(report.reason)
   blockers.push('unverified-gates')
   const costMicroUsd = cost && !pending.size && !totals.unknownCostRequests && !totals.unknownUsageRequests
     ? totals.knownCostMicroUsd : null
+  const auditStatus = report.decision === 'reject' ? 'rejected'
+    : missing || totals.unknownUsageRequests ? 'incomplete' : 'complete'
   return {
+    ...(unpriced && { mode: settings.mode, auditStatus, costClaimsAllowed: false }),
     source: settings.source, model: settings.model, reasoning: settings.reasoning, phase: manifest.phase, tier: manifest.tier,
     planSha256: sha256, manifestSha256: input.manifestSha256, logSha256: hash(input.log),
     sample: { planned: schedule.length, submitted: runs.length, minPerFamily: manifest.minPerFamily, byFamily },
