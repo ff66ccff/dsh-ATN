@@ -75,6 +75,32 @@ test('CLI, JSONL and usage failures never echo private content or return partial
   }
 })
 
+test('abort closes inherited pipes without waiting for a helper after the CLI exits', async () => {
+  const stop = new AbortController()
+  const helper = `
+    const pulse = setInterval(() => process.stdout.write('.'), 25)
+    process.stdout.on('error', () => clearInterval(pulse))
+    setTimeout(() => clearInterval(pulse), 2500).unref()
+  `
+  const launcher = `
+    require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(helper)}], {
+      cwd: require('node:os').tmpdir(), detached: true, windowsHide: true, stdio: ['ignore', 'inherit', 'inherit'],
+    })
+  `
+  let exitedAt = 0
+  const transport = createCodexAstraTransport({
+    spawn(_file, _args, options) {
+      const child = spawn(process.execPath, ['-e', launcher], options)
+      child.stdout.once('data', () => stop.abort())
+      child.once('exit', () => { exitedAt = performance.now() })
+      return child
+    },
+  })
+  await assert.rejects(transport.send({ prompt: 'hang', signal: stop.signal }), { message: 'astra-aborted' })
+  assert.ok(exitedAt > 0, 'the physical slot must be held until the CLI exits')
+  assert.ok(performance.now() - exitedAt < 1000, 'inherited pipes kept the transport open after exit')
+})
+
 test('eight physical slots, queued timeout and abort, running cancellation and permit recovery', async () => {
   const { transport, starts } = fake()
   const active = new AbortController()
