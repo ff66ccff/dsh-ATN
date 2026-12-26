@@ -57,6 +57,19 @@ test('dry run verifies registration without loading a transport or claiming a ce
   assert.equal(report.model, 'ccs-pirte-copy/gpt-6.3-astra')
   assert.equal(report.reasoning, 'max')
   assert.equal(report.arm, 'solo-one')
+  const v2 = invoke('--profile', 'v2', '--waiver', 'unpriced-unlimited')
+  assert.equal(v2.status, 0, v2.stderr)
+  const v2Report = JSON.parse(v2.stdout)
+  assert.equal(v2Report.profile, 'v2')
+  assert.equal(v2Report.concurrency, 8)
+  assert.equal(v2Report.runs, 12)
+  assert.equal(v2Report.maxRequests, 384)
+  assert.equal(v2Report.maxTokens, null)
+  assert.equal(v2Report.requestMs, 300_000)
+  assert.equal(v2Report.cellMs, 900_000)
+  assert.equal(v2Report.costMicroUsd, null)
+  assert.equal(invoke('--profile', 'v2').status, 2)
+  assert.equal(invoke('--profile', 'v3').status, 2)
   const batch = invoke('--arm', 'solo-batch', '--waiver', 'unpriced-unlimited')
   assert.equal(batch.status, 0, batch.stderr)
   assert.deepEqual(JSON.parse(batch.stdout), {
@@ -165,6 +178,37 @@ test('solo-one schedules all registered cells through one global pool of eight',
   const report = await runPilot({ ...opts, send, clock })
   assert.equal(report.runs, 12)
   assert.equal(peak, 8)
+})
+
+test('v2 keeps requests after eight, accepts 300 second calls and stops at 32', async t => {
+  const opts = { ...setup(t), profile: 'v2' as const, waiver: 'unpriced-unlimited' as const }
+  let totalCalls = 0
+  let maxTimeout = 0
+  const send: PilotSend = async request => {
+    maxTimeout = Math.max(maxTimeout, request.timeoutMs)
+    totalCalls++
+    const { index } = JSON.parse(request.prompt.split('\n')[1])
+    return ok({ action: 'read', refs: [index[0]] })
+  }
+
+  const report = await runPilot({ ...opts, send, clock })
+  const data = JSON.parse(readFileSync(join(opts.out, 'rows.json'), 'utf8'))
+  assert.equal(report.profile, 'v2')
+  assert.equal(report.requestMs, 300_000)
+  assert.equal(report.cellMs, 900_000)
+  assert.equal(report.maxRequests, 384)
+  assert.equal(report.attempts, 384)
+  assert.equal(totalCalls, 384)
+  assert.equal(report.tokens, 384 * 16)
+  assert.equal(report.costMicroUsd, null)
+  assert.equal(maxTimeout, 300_000)
+  const activeRows = data.rows.filter((row: any) => row.arm === 'solo-one')
+  assert.equal(activeRows.length, 12)
+  assert.ok(activeRows.every((row: any) => row.calls.length > 8))
+  assert.ok(activeRows.every((row: any) => row.calls.length === 32))
+  assert.equal(data.rows.filter((row: any) => row.outcome === 'over-budget').length, 12)
+  assert.equal(data.rows.filter((row: any) => row.reason === 'not-run').length, 12)
+  assert.equal(data.rows.some((row: any) => row.outcome === 'timeout'), false)
 })
 
 test('solo-one never retries, preserves missing placeholders and rejects over-limit replies before grading', async t => {
