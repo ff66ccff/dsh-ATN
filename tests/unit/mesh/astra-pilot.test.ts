@@ -15,7 +15,7 @@ const route = 'ccs-pirte-copy/gpt-6.3-astra'
 function cli(status: number, ...args: string[]) {
   const guard = 'globalThis.fetch = () => { throw Error("unexpected network") }'
   const result = spawnSync(process.execPath, [
-    '--import', 'data:text/javascript,' + encodeURIComponent(guard), root + 'cli.ts', ...args,
+    '--import', 'data:text/javascript,' + encodeURIComponent(guard), '--import', 'tsx/esm', root + 'cli.ts', ...args,
   ], { encoding: 'utf8' })
   assert.doesNotMatch(result.stdout + result.stderr, /never-echo/)
   assert.equal(result.status, status, result.stderr)
@@ -123,6 +123,7 @@ test('three waves pair both solo arms on four identical fixtures from three sour
 test('strict text actions preserve the read boundary and never accept an injected transcript', async () => {
   const { parseAction } = await subject()
   const f = generate('serial', seeds[0])
+  assert.equal(f.family, 'serial')
   const trial = start(f, register(f).sha256)
   const read = (refs: unknown[]) => JSON.stringify({ action: 'read', refs })
   const batch = read(f.oracle.sources)

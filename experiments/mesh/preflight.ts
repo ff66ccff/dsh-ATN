@@ -2,8 +2,8 @@ import { z } from 'zod'
 import { arms, families, integer, type Plan } from './plan.ts'
 
 const route = z.literal('ccs-pirte-copy/gpt-6.3-astra')
-const warningMicroUsd = 24_000_000
-const hardStopMicroUsd = 30_000_000
+export const warningMicroUsd = 24_000_000
+export const hardStopMicroUsd = 30_000_000
 
 const call = z.strictObject({
   requests: z.int().positive(),
@@ -33,12 +33,14 @@ const config = z.strictObject({
   }),
 })
 
+export const priceSchema = config.shape.price
+
 function scaled(rate: string) {
   const [whole, fraction = ''] = rate.split('.')
   return BigInt(whole + fraction.padEnd(6, '0'))
 }
 
-function readPrice(price: z.infer<typeof config>['price']) {
+export function readPrice(price: z.infer<typeof config>['price']) {
   const rates = price?.usdPerMillion
   if (!price?.model || price.costKnown !== true || price.perRequestMicroUsd == null ||
       !rates?.input || !rates.output || !rates.cacheRead || !rates.cacheWrite) return null
