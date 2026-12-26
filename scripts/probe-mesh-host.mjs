@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { readFileSync, realpathSync } from 'node:fs'
+import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -26,13 +27,14 @@ const specs = {
     satisfied: (e, events) => !e.statusChanges && !e.running && !e.claims && !events.length &&
       e.providerDiskSeq === e.beforeSeq && e.pending === 1 && !e.steps && !e.deliveries,
     failure: 'The unread turn changed public state or the durable prefix.',
-    limits: 'Queued input in the published loop. Explicit runAtomicTurn and joint commit require the upstream prototype.',
+    limits: 'Native queue without a custody policy. The baseline measures public effects. Explicit runAtomicTurn and joint commit were not exercised.',
   },
   H02: {
     ...admission, entry: 'llm/stream / agent/assistant-stream / tools/execute',
-    satisfied: e => !e.rawChunks && !e.frames && !e.dispatches && !e.deliveries,
-    failure: 'An ordinary listener or the recipient saw the unread response.',
-    limits: 'Split text and tool reference only. Private collection, malformed batches and diagnostic isolation need upstream coverage.',
+    satisfied: (e, events) => !e.rawChunks && !e.frames && !e.dispatches && !e.deliveries &&
+      !events.some(event => ['assistant/message', 'assistant/attempt', 'tool/call', 'tool/result'].includes(event.type)),
+    failure: 'The native queue published an unread response to a listener, Session or recipient.',
+    limits: 'Native queue without a custody policy. Split text and tool reference only. Private collection, malformed batches and diagnostics need upstream coverage.',
   },
   H03: {
     entry: 'WorkspaceRegistry.resolveBySession / Subagents.rootOf',
@@ -43,10 +45,10 @@ const specs = {
   },
   H04: {
     layer: 'mesh-adapter', entry: 'subagent/start / Subagents.sendMessage / agent/inbox/spliced / agent/inbox/inserted',
-    counts: 'revokedAt activations acceptedAfterRevoke firstAcceptedAt',
+    counts: 'revokedAt activations acceptedAfterRevoke firstAcceptedAt notifications', flags: 'receiptsMatch',
     control: e => e.activations === 2 && e.revokedAt > 0 &&
       (e.acceptedAfterRevoke ? e.firstAcceptedAt > e.revokedAt : e.firstAcceptedAt === 0),
-    satisfied: e => e.acceptedAfterRevoke === 0,
+    satisfied: e => e.acceptedAfterRevoke === 0 && e.notifications === 0 && e.receiptsMatch,
     failure: 'B reached the restored A inbox after revocation at the second public start.',
     limits: 'T2 adapter with a fixture grant. Callback ticks are local order. This does not isolate host responsibility or exercise a private commit barrier.',
   },
@@ -62,13 +64,14 @@ const specs = {
   },
   H06: {
     layer: 'mesh-adapter', entry: 'MeshRuntime.invite / Subagents.capacityOf / Script.stream',
-    counts: 'contenders admitted limitRefusals peak occupied starts requests completed',
+    counts: 'contenders admitted limitRefusals peak occupied starts requests childRequests rootRequests servedChildren completed',
     control: e => e.contenders === 2 && e.admitted + e.limitRefusals === e.contenders &&
-      e.starts > 0 && e.completed === e.starts && e.requests > 0,
+      e.starts > 0 && e.completed === e.starts && e.servedChildren === e.starts &&
+      e.requests === e.childRequests + e.rootRequests,
     satisfied: e => e.admitted === 1 && e.limitRefusals === 1 && e.peak === 2 && e.occupied === 2 &&
-      e.starts === 2 && e.requests === 2,
+      e.starts === 2 && e.childRequests === 2,
     failure: 'The root and descendant did not share the last available child slot.',
-    limits: 'Plugin admission and adapter dispatches before release only. Host tickets for tokens, retries, auxiliary routes and deadlines are unverified.',
+    limits: 'Only child slots are capped. Dispatch counts include root work through settlement. Host budgets for requests, tokens, retries, auxiliary routes and deadlines are unverified.',
   },
   H07: {
     layer: 'mesh-adapter', entry: 'Agent.cancel / Subagents.drainDescendants / Agent.wake',
@@ -98,9 +101,10 @@ const specs = {
   },
   H10: {
     layer: 'mesh-adapter', entry: 'MeshRuntime.send / Subagents.sendMessage / agent/inbox/spliced / agent/inbox/inserted',
-    counts: 'attempts deliveries', flags: 'sameReceipt originalOnly conflict',
+    counts: 'attempts deliveries notifications', flags: 'receiptsMatch sameReceipt originalOnly conflict',
     control: e => e.attempts === 3,
-    satisfied: e => e.deliveries === 1 && e.sameReceipt && e.originalOnly && e.conflict,
+    satisfied: e => e.deliveries === 1 && e.notifications === 1 && e.receiptsMatch &&
+      e.sameReceipt && e.originalOnly && e.conflict,
     failure: 'The same-key retry failed to preserve one delivery, its receipt or conflict detection.',
     limits: 'Explicit fixture key in one runtime. Cross-process request identity, concurrent replay and durable deduplication are unverified.',
   },
@@ -122,7 +126,7 @@ function observation(id, evidence, events) {
   const counts = fields(spec.counts)
   const flags = fields(spec.flags)
   const delivery = id === 'H04' || id === 'H10'
-  const extra = delivery ? ['recipientSession', 'acceptedSeq'] : []
+  const extra = delivery ? ['recipientSession', 'acceptedSeq'] : id === 'H06' ? ['rootStepSeqs'] : []
   assert.deepEqual(Object.keys(evidence).sort(), [...counts, ...flags, ...extra].sort(), id + ' evidence fields')
   for (const key of counts) assert.ok(integer(evidence[key]), id + ' ' + key)
   for (const key of flags) assert.equal(typeof evidence[key], 'boolean', id + ' ' + key)
@@ -144,6 +148,7 @@ function observation(id, evidence, events) {
     assert.ok(last.has(recipientSession))
     const insertions = events.filter(e => e.acceptedFrom)
     assert.equal(insertions.length, evidence.acceptedAfterRevoke ?? evidence.deliveries)
+    if (evidence.receiptsMatch) assert.equal(insertions.length, evidence.notifications)
     assert.equal(acceptedSeq, insertions[0]?.seq ?? null)
     const sender = events.filter(e => e.session !== recipientSession)
     assert.ok(insertions.every(e => e.acceptedFrom === sender[0].session))
@@ -160,7 +165,11 @@ function observation(id, evidence, events) {
     assert.equal(after.filter(e => e.type === 'assistant/message').length, evidence.providerRequests)
   } else if (id === 'H06') {
     assert.equal(last.size, evidence.starts)
-    assert.equal(events.filter(e => e.type === 'step/start').length, evidence.requests)
+    assert.equal(events.filter(e => e.type === 'step/start').length, evidence.childRequests)
+    const rootSteps = evidence.rootStepSeqs
+    assert.ok(Array.isArray(rootSteps) && !last.has('root'))
+    assert.equal(rootSteps.length, evidence.rootRequests)
+    assert.ok(rootSteps.every((seq, i) => integer(seq) && (!i || seq > rootSteps[i - 1])))
     for (const session of last.keys()) {
       const child = events.filter(e => e.session === session)
       assert.ok(child.some(e => e.type === 'step/start') && child.some(e => e.type === 'turn/end'))
@@ -230,12 +239,14 @@ function fixtureLock() {
 }
 
 function checkFixture() {
-  const { packages, lockSha256 } = fixtureLock()
+  const expected = join(realpathSync(root), 'tests/integration/mesh/node_modules')
   const modules = realpathSync(join(fixture, 'node_modules')) + sep
+  assert.ok(modules === expected + sep, 'outside isolated fixture')
+  const { packages, lockSha256 } = fixtureLock()
   for (const [path, pkg] of Object.entries(packages)) {
     if (!path || pkg.optional) continue
     const file = realpathSync(join(fixture, path, 'package.json'))
-    assert.ok(file.startsWith(modules), 'outside isolated fixture: ' + path)
+    assert.ok(file.startsWith(modules), 'outside isolated fixture')
     const installed = JSON.parse(readFileSync(file, 'utf8'))
     assert.equal(installed.version, pkg.version, path)
     if (path.includes('@deepseek-ai/dsh-')) assert.equal(pkg.version, dsh, path)
@@ -246,8 +257,17 @@ function checkFixture() {
 }
 
 function execute(id) {
-  const child = spawnSync(process.execPath, ['--import', 'tsx/esm', script, '--worker', id],
-    { cwd: root, encoding: 'utf8', timeout: 30_000, windowsHide: true })
+  // The parent owns cleanup even when a timed-out worker cannot run its own finally block.
+  const home = mkdtempSync(join(tmpdir(), 'mesh-host-worker-'))
+  let child
+  try {
+    child = spawnSync(process.execPath, ['--import', 'tsx/esm', script, '--worker', id], {
+      cwd: root, encoding: 'utf8', timeout: 30_000, windowsHide: true,
+      env: { SystemRoot: process.env.SystemRoot, HOME: home, USERPROFILE: home, TMP: home, TEMP: home, TMPDIR: home },
+    })
+  } finally {
+    rmSync(home, { recursive: true, force: true, maxRetries: 3 })
+  }
   if (child.error || child.status !== 0) {
     const code = child.error?.code ?? child.stderr.match(/ERR_[A-Z_]+/)?.[0] ?? 'worker-exit-' + child.status
     const missing = ['ERR_MODULE_NOT_FOUND', 'ERR_PACKAGE_PATH_NOT_EXPORTED'].includes(code)
@@ -270,7 +290,8 @@ function run(scope) {
     version = checkFixture()
   } catch (error) {
     version = { node: process.version, dsh: null, cordis: null, lockSha256: null }
-    blocked = unavailable('blocked', 'Missing or mismatched isolated fixture (' + error.code +
+    const reason = error.message === 'outside isolated fixture' ? error.message : error.code ?? 'invalid lock'
+    blocked = unavailable('blocked', 'Missing or mismatched isolated fixture (' + reason +
       '). Run npm ci --ignore-scripts --prefix tests/integration/mesh')
   }
   return { schema, scope, upstreamPrototype,
@@ -281,6 +302,7 @@ if (import.meta.main) {
   const [mode, arg, ...extra] = process.argv.slice(2)
   if (mode === '--worker') {
     metadata(arg)
+    checkFixture()
     const { probe } = await import('../tests/integration/mesh/host-probes.ts')
     console.log(JSON.stringify(await probe(arg)))
   } else {
