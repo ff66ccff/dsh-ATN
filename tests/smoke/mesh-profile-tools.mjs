@@ -11,6 +11,11 @@ const address = {
 
 export function apply(ctx) {
   const selected = agent => agent && ctx.agentPresets.composedPreset(agent.ctx) === 'autonomous-mesh'
+  // Single-root test sessions. Workspace, run and grant are fixture facts, not DSH attestations.
+  const actor = caller => ({
+    id: caller.id, rootId: caller.id, workspaceId: 'fixture',
+    runId: caller.id, generation: 'smoke', grantEpoch: 1,
+  })
   const opened = new WeakSet()
   const allowed = ref => ref.id === 'fixture' && ref.version === '1'
   ctx.on('llm/stream', async function* (request, next) {
@@ -36,7 +41,8 @@ export function apply(ctx) {
     },
     async execute({ ref }, { agent, signal }) {
       const runtime = new MeshRuntime({}, {
-        actorOf: caller => ({ id: caller.id, workspaceId: 'fixture', grantEpoch: 1 }),
+        actorOf: actor,
+        currentActor: caller => actor(ctx.agents.get(caller.id)),
         isCurrent: () => selected(agent), canRead: (_, ref) => allowed(ref),
         read: ref => allowed(ref) ? 'PROFILE_READ_OK' : undefined,
       })
