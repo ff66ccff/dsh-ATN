@@ -1,0 +1,955 @@
+diff --git a/docs/architecture.i18n.yaml b/docs/architecture.i18n.yaml
+index 56f1a7789cd33fd55f4999f04e53ec6300556026..e05e05cafbb35137e84245c68aff06479cb7d3f3 100644
+--- a/docs/architecture.i18n.yaml
++++ b/docs/architecture.i18n.yaml
+@@ -24,8 +24,8 @@
+   en: 71fd60b8d00a53e1
+   zh: ff581359bb555377
+ /deepseek-harness-architecture/turn-flow:
+-  en: 5a9881e4ebdb6d75
+-  zh: d2759947e3edabe5
++  en: e0c16ad5688374f4
++  zh: 69131a08b566a63a
+ /deepseek-harness-architecture/session-log:
+   en: 0b5bbfbc63b42ae7
+   zh: 90b66dbe831bb905
+diff --git a/docs/architecture.md b/docs/architecture.md
+index c5745761b50adc03b6bf0b3a85f596a910cf041b..89eb361d5d09c5ff3bebdc18c7e201630ecf4945 100644
+--- a/docs/architecture.md
++++ b/docs/architecture.md
+@@ -108,7 +108,7 @@ turn/end
+
+ Creation, import, fork and resume go through [`ctx.agents`](../packages/core/agent-loop/README.md#use-this-package). The registry passes a Session ID or writable `SessionData` to `AgentFactory.start`. The loop owns the data ([lifecycle](../packages/core/agent-loop/README.md#creation-and-teardown)). For a fork, persistence backends first drain any open parent writer. Setup follows SessionStore entry and `session/created`, before `agent/created`. Closing events precede removal.
+
+-Injected context waits for a wake. The `inbox` projection tracks queues and [claims for unopened steps](../packages/core/agent-loop/README.md#returned-input) across Agent lifetimes.
++Injected context waits for a wake. An optional `sessionWorkGuard` lets a host block new turns, subagent admission and final model and tool dispatches for sealed Sessions. The host owns tree membership, durable stop decisions and recovery. The `inbox` projection tracks queues and [claims for unopened steps](../packages/core/agent-loop/README.md#returned-input) across Agent lifetimes.
+
+ Before assembly, the loop captures Session model selection and the Agent's [`ToolStep`](subsystems/tools.md#tool-registries-roots-and-model-steps); retries retain both; omitted reasoning effort uses adapter defaults. System assembly captures live source values and lifecycle with committed Session admissions, fixing whether to append updates or rebuild the full prompt. `agent/pre-step` listeners accept, rewrite, or reject claimed messages; a rejected or empty first claim closes a durable turn without a step. An enter decision may set `startsRequestSeries`: the loop logs a fresh `request/header` (reason `series`, or `change` with `startsSeries: true` when the envelope also changed). Wrapping listeners preserve it with `{ ...decision, messages }`.
+
+diff --git a/docs/architecture.zh.md b/docs/architecture.zh.md
+index c37984a888eb1fab110a3e45526f3512cd56be74..ce88863bfb25045a397938da6772b13396ce1334 100644
+--- a/docs/architecture.zh.md
++++ b/docs/architecture.zh.md
+@@ -108,7 +108,7 @@ turn/end
+
+ 创建、导入、fork 和恢复都通过 [`ctx.agents`](../packages/core/agent-loop/README.zh.md#use-this-package) 进行。注册表向 `AgentFactory.start` 传入 Session ID 或可写的 `SessionData`。循环接管这些数据（[生命周期](../packages/core/agent-loop/README.zh.md#creation-and-teardown)）。fork 时，持久化后端先排空父会话已打开的写句柄中的待写事件。setup 在 Session 进入 SessionStore 并完成 `session/created` 之后、`agent/created` 之前运行。收尾事件先于移除提交。
+
+-注入的上下文等待正常唤醒。`inbox` 投影记录队列和[为尚未开启的步骤领取的消息](../packages/core/agent-loop/README.zh.md#returned-input)，独立于 Agent 的生命周期。
++注入的上下文等待正常唤醒。宿主可通过可选的 `sessionWorkGuard` 阻止已停止的 Session 开启新轮次、启动子代理、派发模型请求或执行工具。宿主负责维护树成员关系、持久化停止决定并在恢复时加载。`inbox` 投影记录队列和[为尚未开启的步骤领取的消息](../packages/core/agent-loop/README.zh.md#returned-input)，独立于 Agent 的生命周期。
+
+ 循环在组装前捕获 Session 模型选择与该 Agent 的 [`ToolStep`](subsystems/tools.zh.md#tool-registries-roots-and-model-steps)；重试保留这两者，省略推理强度时使用适配器默认值。系统组装同时捕获活跃来源值、生命周期与已提交的 Session 准入，由此确定是追加更新还是重建完整提示词。`agent/pre-step` 监听器接纳、改写或拒绝已领取消息；首次领取被拒绝或为空时，关闭不含步骤的持久轮次。enter 决策可设置 `startsRequestSeries`：循环记录新的 `request/header`（原因为 `series`，或在封装同时变化时为携带 `startsSeries: true` 的 `change`）。包装监听器通过 `{ ...decision, messages }` 保留该声明。
+
+diff --git a/packages/core/agent-loop/README.i18n.yaml b/packages/core/agent-loop/README.i18n.yaml
+index 248f42e236efa3113203e0e8ca877cc57ecdd233..c9e8ffbc813ddcc613add1047837f27cc6209d4d 100644
+--- a/packages/core/agent-loop/README.i18n.yaml
++++ b/packages/core/agent-loop/README.i18n.yaml
+@@ -21,8 +21,8 @@
+   en: 7b9ee885e4f9dc8d
+   zh: a9bee1c05f1212fa
+ /deepseek-ai-dsh-agent-loop/use-this-package/what-a-step-does:
+-  en: 4e474a90c26b30a1
+-  zh: 8b3204189d95737e
++  en: 76154baf10182f5f
++  zh: c7fb0d438c70d636
+ /deepseek-ai-dsh-agent-loop/understand-the-implementation:
+   en: ce7e776e9d516bdb
+   zh: 59d2751743db7795
+diff --git a/packages/core/agent-loop/README.md b/packages/core/agent-loop/README.md
+index 405196d199ea33bcd0d3160fab75712daa6b1391..f13a1c2b79e8210d61572414761ea0c27072a0f5 100644
+--- a/packages/core/agent-loop/README.md
++++ b/packages/core/agent-loop/README.md
+@@ -49,6 +49,8 @@ Every inbox mutation commits one normalized `agent/inbox/spliced` event. The pro
+
+ ### What a step does
+
++With `sessionWorkGuard` installed, the driver checks the Session before accepting a wake and before opening each turn. A sealed Session keeps pending input parked. Ordinary `cancel()` still applies only to current work.
++
+ Each step sends derived Session history and its visible tool schemas. System messages contain the initial instructions and subsequent section updates. Tool calls run through the guarded pipeline, and every model-visible fact is logged before the request is derived. The loop passes the complete raw call batch to `ctx.tools.execute()`; built-in root registries preserve model-order results and exclusive barriers. Cancellation aborts current activity and, unless `keepInbox` is set, clears pending work; an interrupted stream finalizes the text already delivered.
+
+ -----
+diff --git a/packages/core/agent-loop/README.zh.md b/packages/core/agent-loop/README.zh.md
+index 34778deba369a35169348f62b4dbb61c0fde87eb..354058e887622dcb038b18e2192fa3d9e5a62631 100644
+--- a/packages/core/agent-loop/README.zh.md
++++ b/packages/core/agent-loop/README.zh.md
+@@ -49,6 +49,8 @@ const handle = await ctx.agents.create({
+
+ ### 一个步骤做什么
+
++安装 `sessionWorkGuard` 后，驱动在接受唤醒前和每轮开始前检查 Session。已停止的 Session 保留待处理输入。普通 `cancel()` 仍只取消当前活动，并按 `keepInbox` 决定是否保留队列。
++
+ 每个步骤发送派生 Session 历史及其可见工具 schema。系统消息包含初始指令及后续段更新。工具调用经过受守卫的流水线，每项模型可见事实都在派生请求前记录。循环把完整的原始调用批次传给 `ctx.tools.execute()`；内置根注册表保留模型顺序的结果和独占屏障。取消会中止当前活动，并在未设置 `keepInbox` 时清空待处理工作；中断的流会结算已送达文本。
+
+ -----
+diff --git a/packages/core/agent-loop/src/agent.ts b/packages/core/agent-loop/src/agent.ts
+index c07836b886c743aa38fff613d7d9e6c8d2535b38..dccff16f623e1018c14e13a754102b79ac73288b 100644
+--- a/packages/core/agent-loop/src/agent.ts
++++ b/packages/core/agent-loop/src/agent.ts
+@@ -235,7 +235,7 @@ export class ReactLoopAgent implements Agent {
+    *   the inbox insertion so a reentrant cancel cannot reclassify it.
+    */
+   private wakeDriver(wakeAfterAbort = false): void {
+-    if (this.lifetimeSignal.aborted) return
++    if (this.lifetimeSignal.aborted || this.loopCtx.get('sessionWorkGuard')?.isSealed(this.id)) return
+     if (this.phase.kind !== 'idle') {
+       // Maintenance and aborted drivers cannot deliver the wake: latch it for
+       // replay at convergence. Live drivers claim queued work themselves;
+@@ -321,6 +321,8 @@ export class ReactLoopAgent implements Agent {
+     if (this.phase.kind !== 'running') {
+       this.throwError(new Error(`agent "${this.id}": turn without driver reservation`))
+     }
++    // A driver can claim another queued turn without going through wakeDriver again.
++    if (this.loopCtx.get('sessionWorkGuard')?.isSealed(this.id)) return false
+     const phase = this.phase
+     const { signal } = phase.abort
+     signal.throwIfAborted()
+diff --git a/packages/core/tools/README.i18n.yaml b/packages/core/tools/README.i18n.yaml
+index a001fa5863de28abd9aeb2e5d25b779fa5a39756..73b459afb3e20412cadef2c5cf1b213d9fae053d 100644
+--- a/packages/core/tools/README.i18n.yaml
++++ b/packages/core/tools/README.i18n.yaml
+@@ -30,8 +30,8 @@
+   en: 90fbb9e40d131f3f
+   zh: ea492758b97874b5
+ /deepseek-ai-dsh-tools/use-this-package/enforce-policy-on-calls:
+-  en: cbfe8317565ac62d
+-  zh: 1e71c66941e50881
++  en: 340e6196aea5de59
++  zh: b69c79f10f9f5e5d
+ /deepseek-ai-dsh-tools/use-this-package/run-tools-on-execution-hosts:
+   en: a5356c2eed2ce2c9
+   zh: e27c87a159616a38
+diff --git a/packages/core/tools/README.md b/packages/core/tools/README.md
+index 549a0c8b305f6de7e7989155d87ad9cf47d816bc..600c5e41acf0ec8ed6c1b8a6b9dd5aa96dbd2811 100644
+--- a/packages/core/tools/README.md
++++ b/packages/core/tools/README.md
+@@ -92,6 +92,8 @@ A provider whose tool depends on Agent state includes an `AgentToolRegistry` (ex
+
+ ### Enforce policy on calls
+
++When a host supplies `sessionWorkGuard`, the pipeline checks the owning Agent’s Session after middleware and before invoking the tool body. A sealed Session receives `ABORTED_BEFORE_DISPATCH`. The optional `trackTool` hook registers each admitted body, including direct calls on an idle Agent. Its signal joins caller cancellation and its handle is disposed when the body settles. Agentless calls bypass both hooks.
++
+ `ctx.tools.guard(guard)` registers a monotonic synchronous guard after the extensible `tools/pre-execute` waterfall: a returned reason denies the call, and no later listener can turn that denial back into permission. The pipeline's events give plugins more control — `tools/pre-execute` decides allow/deny/ask, `tools/execute` wraps dispatch for timeout or retry, `tools/post-execute` inspects or replaces the result, and `tools/result` observes the frozen final outcome.
+
+ A tool’s `projectContent` installs execution-prepared content before post-execute policies. Policies may still replace or block it; `finalizeContent` remains the final content transform after those policies.
+diff --git a/packages/core/tools/README.zh.md b/packages/core/tools/README.zh.md
+index d016fd354d93019698d0ca0e1d402eaa54fc1002..bbddf4a22ce9a61d393f224087b7be855dd84cb9 100644
+--- a/packages/core/tools/README.zh.md
++++ b/packages/core/tools/README.zh.md
+@@ -93,6 +93,8 @@ ctx.tools.register(defineTool({
+
+ ### 对调用实施策略
+
++宿主提供 `sessionWorkGuard` 时，流水线会在中间件委托后、调用工具主体前检查所属 Agent 的 Session。若 Session 已停止，工具返回 `ABORTED_BEFORE_DISPATCH`。可选的 `trackTool` 钩子登记每个获准执行的工具主体，包括对空闲 Agent 的直接调用。钩子的信号与调用方的取消信号合并，工具主体结束时释放登记句柄。无 Agent 的调用跳过这两个钩子。
++
+ `ctx.tools.guard(guard)` 在可扩展的 `tools/pre-execute` waterfall（瀑布式事件）之后注册单调同步守卫：返回的理由会拒绝调用，后续监听器无法把该拒绝重新变为允许。流水线事件给插件更多控制——`tools/pre-execute` 决定允许／拒绝／询问，`tools/execute` 为超时或重试包装分发，`tools/post-execute` 检查或替换结果，`tools/result` 观测冻结的最终结果。
+
+ 工具的 `projectContent` 在执行后策略之前安装执行期间准备的图文内容。策略仍可替换或阻止这些内容；`finalizeContent` 保留为策略之后的最终内容处理。
+diff --git a/packages/core/tools/src/pipeline.ts b/packages/core/tools/src/pipeline.ts
+index 72214674fe7e0bc09112801defd63f50e1bc5e71..3e01e9af49df9a5c72df21183f1392b2a616e523 100644
+--- a/packages/core/tools/src/pipeline.ts
++++ b/packages/core/tools/src/pipeline.ts
+@@ -376,7 +376,8 @@ export class ToolExecutionPipeline {
+     if (state === undefined) throw new Error('tool registry scheduler invariant violated: missing cancellation state')
+     const wrapperSignal = exec.signal
+     const fused = fuseToolSignals(state.callerSignal, wrapperSignal)
+-    const signal = fused.signal
++    let signal = fused.signal
++    let tracked: FusedToolSignal | undefined
+
+     if (isAborted(signal)) {
+       fused.dispose()
+@@ -385,6 +386,17 @@ export class ToolExecutionPipeline {
+     exec.signal = signal
+     try {
+       const tool = this.capturedDefinition(exec)
++      const guard = exec.agent && this.ctx.get('sessionWorkGuard')
++      if (exec.agent && guard?.isSealed(exec.agent.id)) {
++        return toolAbortedBeforeDispatchResult()
++      }
++      using body = exec.agent && guard?.trackTool?.(exec.agent.id)
++      if (body) {
++        tracked = fuseToolSignals(signal, body.signal)
++        signal = tracked.signal
++        if (isAborted(signal)) return toolAbortedBeforeDispatchResult()
++        exec.signal = signal
++      }
+       state.bodyInvoked = true
+       const returned = await tool.execute(exec.arguments, exec)
+       const result = this.createSuccessResult(exec, tool, returned)
+@@ -396,6 +408,7 @@ export class ToolExecutionPipeline {
+         ? cancellationErrorResult(error, true)
+         : toolErrorResult(error)
+     } finally {
++      tracked?.dispose()
+       fused.dispose()
+       exec.signal = wrapperSignal
+     }
+diff --git a/packages/llm/llm/README.i18n.yaml b/packages/llm/llm/README.i18n.yaml
+index 352b8e8dc04c01baccd192ecfc8e40c119bf1e46..fa581e1f6a105639209a2eddaad911e931e5a6d2 100644
+--- a/packages/llm/llm/README.i18n.yaml
++++ b/packages/llm/llm/README.i18n.yaml
+@@ -27,8 +27,8 @@
+   en: 9b0e4e1281139507
+   zh: d0f3d1996ad9a331
+ /deepseek-ai-dsh-llm/use-this-package/failures-and-recovery:
+-  en: 18ed2f07a40ae9c3
+-  zh: 4dc23cbd22f474ce
++  en: 6afc896cbd59b97d
++  zh: 93ae55022d38eaed
+ /deepseek-ai-dsh-llm/understand-the-implementation:
+   en: 9630d7e26193a512
+   zh: 94222c2a487c4b8c
+diff --git a/packages/llm/llm/README.md b/packages/llm/llm/README.md
+index 5707565cb80c81977835d27cf484b4defb9cacf6..b713705c7541ad057dc11f620d32bf93cc89dd84 100644
+--- a/packages/llm/llm/README.md
++++ b/packages/llm/llm/README.md
+@@ -97,6 +97,8 @@ const configure = (maxTokens: number): ConfigureCall =>
+ <a id="failures-and-recovery"></a>
+ ### Failures and recovery
+
++If the host supplies `sessionWorkGuard`, the runtime checks `sessionId` immediately before calling the adapter stream. A sealed Session receives an `aborted` finish. Calls without a Session id are outside this check.
++
+ Every stream ends in exactly one terminal `finish` chunk: `{ kind: 'error', failure }` on failure, `{ kind: 'aborted', failure }` on cancellation. Failures carry stable codes such as `NO_ADAPTER`, `MISSING_CREDENTIAL`, `AUTH`, `RATE_LIMIT`, and `CONTEXT_WINDOW_EXCEEDED`; consumers route on the code, never on message text. `LLM_FAILURE_CODES` defines every code the built-in providers and this runtime raise; `new LlmError` accepts only those codes or `HTTP_<status>`, and `LlmError.fromFailure` re-raises an observed failure whose code another provider chose. Codes marked `retryChoice` are the choices a provider `retryPolicy.retryableCodes` schema publishes to settings forms; being a choice does not add a code to the default retried set. `QUOTA` is provider-neutral exhaustion, while `ACCOUNT_QUOTA` is reserved for a first-party account balance that the current product can replenish. A request naming an unregistered provider fails with `NO_ADAPTER`, and a malformed credential fails with `INVALID_CREDENTIAL` instead of surfacing as an opaque fetch error. This service never re-runs a request: retrying is the job of `dsh-llm-retry` at the agent's failed-step extension point.
+
+ When a request declares `maxTokens` and its resolved model declares `context.contextWindow`, `stream()` fits the output cap sent to the adapter to the room the estimated input leaves in the window, holding back one quarter of the room (at most 32,768 tokens) and never lowering below 1,024 tokens unless the configured cap is lower (`fitOutputCap`). The caller's request and any logged request header keep the configured `maxTokens`. A reply that stops with `max-tokens` at a lowered cap carries that cap as `maxTokens` on its finish reason; a reply cut at the request's own cap carries none.
+diff --git a/packages/llm/llm/README.zh.md b/packages/llm/llm/README.zh.md
+index 2a22db9ef3d658ace7e545bac7b154b0a3c5fdbc..e21514a11165231d576b4c28acdc0c0f474c85e3 100644
+--- a/packages/llm/llm/README.zh.md
++++ b/packages/llm/llm/README.zh.md
+@@ -97,6 +97,8 @@ const configure = (maxTokens: number): ConfigureCall =>
+ <a id="failures-and-recovery"></a>
+ ### 失败与恢复
+
++宿主提供 `sessionWorkGuard` 时，运行时在调用适配器流之前检查 `sessionId`。若 Session 已停止，调用方收到 `aborted` 结束分片。无 Session 标识的调用不在检查范围内。
++
+ 每个流都恰好以一个终止 `finish` 分片结束：失败为 `{ kind: 'error', failure }`，取消为 `{ kind: 'aborted', failure }`。失败携带稳定 code，如 `NO_ADAPTER`、`MISSING_CREDENTIAL`、`AUTH`、`RATE_LIMIT` 与 `CONTEXT_WINDOW_EXCEEDED`；消费方依据 code 路由，绝不解析消息文本。`LLM_FAILURE_CODES` 定义内置提供方与本运行时会抛出的全部 code；`new LlmError` 只接受这些 code 或 `HTTP_<status>`，`LlmError.fromFailure` 用于重新抛出 code 由其他提供方决定的已观察失败。标记了 `retryChoice` 的 code 是提供方 `retryPolicy.retryableCodes` schema 向设置表单发布的选项；成为选项不会把它加入默认重试集合。`QUOTA` 表示提供方中立的额度耗尽，`ACCOUNT_QUOTA` 专用于当前产品能够充值的第一方账号余额不足。点名未注册提供方的请求会以 `NO_ADAPTER` 失败，格式错误的凭据会以 `INVALID_CREDENTIAL` 失败，而不是表现为不透明的 fetch 错误。本服务从不自行重跑请求：重试是 `dsh-llm-retry` 在 agent 失败步骤扩展点上的职责。
+
+ 当请求声明了 `maxTokens` 且解析后的模型声明了 `context.contextWindow` 时，`stream()` 会按估算输入在窗口中留下的空间临时计算发给适配器的输出上限：留出剩余空间的四分之一（最多 32,768 tokens）作为余量，且不低于 1,024 tokens，除非配置的上限更低（`fitOutputCap`）。调用方的请求与已记录的请求 header 始终保留配置的 `maxTokens`。在被调低的上限处以 `max-tokens` 结束的回复，其结束原因以 `maxTokens` 带有该上限；在请求自身上限处被截断的回复不带这个字段。
+diff --git a/packages/llm/llm/src/index.ts b/packages/llm/llm/src/index.ts
+index d214f8d32d557effa104ff76647cc609cf2a0514..8209c199446c39de4b2d3ab0ffaa4d07a3e2d14d 100644
+--- a/packages/llm/llm/src/index.ts
++++ b/packages/llm/llm/src/index.ts
+@@ -61,6 +61,13 @@ export type { ConfigureCall, LlmCallConfig, LlmCallConfigAdapterDefaults, LlmCal
+ declare module '@deepseek-ai/cordis' {
+   interface Context {
+     llm: LlmRuntime
++    /** Optional host policy shared by the loop, subagent admission and final model and tool dispatch. */
++    sessionWorkGuard: {
++      /** Synchronous and side-effect free. Unknown managed sessions must stay sealed. */
++      isSealed(id: NonNullable<GenerateOptions['sessionId']>): boolean
++      /** Register an admitted body synchronously. Disposal reports its exit, including on failure. */
++      trackTool?(id: NonNullable<GenerateOptions['sessionId']>): Disposable & { readonly signal: AbortSignal }
++    }
+   }
+
+   interface Events {
+@@ -1130,7 +1137,11 @@ export class LlmRuntime extends TypertRemoteService {
+         if (Object.isFrozen(resolvedOptions)) Object.freeze(projectedOptions)
+         lowered = maxTokens
+       }
+-      const stream = dispatch(this.forAdapter(projectedOptions, adapter))
++      const request = this.forAdapter(projectedOptions, adapter)
++      if (options.sessionId !== undefined && this.ctx.get('sessionWorkGuard')?.isSealed(options.sessionId)) {
++        throw new LlmError('Session stopped before model dispatch', 'ABORTED')
++      }
++      const stream = dispatch(request)
+       iterator = stream[Symbol.asyncIterator]()
+     } catch (error: unknown) {
+       yield adapterFailureChunk(error, options.signal)
+diff --git a/packages/subagent/subagent/README.i18n.yaml b/packages/subagent/subagent/README.i18n.yaml
+index 32cb5258c6ae8ce05014fa5d21281e7efdcec66f..86a1a65735ce4d86b6244246898c24d77ec00cae 100644
+--- a/packages/subagent/subagent/README.i18n.yaml
++++ b/packages/subagent/subagent/README.i18n.yaml
+@@ -42,8 +42,8 @@
+   en: bf3175c2218a16dd
+   zh: 4be9271efe71ddb7
+ /deepseek-ai-dsh-subagent/use-this-package/failure-and-recovery:
+-  en: 2dff8f1cf84125ff
+-  zh: 61e070b241236a66
++  en: b3bc7e23db9c3e5b
++  zh: be7a426349a1df51
+ /deepseek-ai-dsh-subagent/understand-the-implementation:
+   en: 74d91b364b23f88d
+   zh: 19cc558105efe8df
+diff --git a/packages/subagent/subagent/README.md b/packages/subagent/subagent/README.md
+index 4c67e6fb6be2cc22e7c7a80f0d0bcc809af64ff3..1bb7fd8f9911aa918a7e202268e1146c59ca4f60 100644
+--- a/packages/subagent/subagent/README.md
++++ b/packages/subagent/subagent/README.md
+@@ -92,6 +92,8 @@ Selecting a cold child's model restores the child for maintenance under its live
+
+ ### Failure and recovery
+
++With `sessionWorkGuard` installed, a sealed root rejects new subagent work with `DRAINING` even during recovery. The host still calls `drainDescendants([root])` to cancel and await existing work.
++
+ Every `SubagentError` carries one code from the closed `SubagentErrorCode` union in [`src/error.ts`](src/error.ts), which documents each condition. Starting without the `agents` service rejects with `CONTINUATION_UNAVAILABLE`; an available runtime rejects a missing or replaced parent with `UNAUTHORIZED`. Providers implementing neither execution method are rejected at registration with `UNSUPPORTED_CAPABILITY`; unsupported requested capabilities reject creation with the same code. If a provider is removed or replaced while directory resolution is pending, creation rejects with `PROVIDER_CHANGED` before invoking either provider; retry the delegation against the current registration. Every creation failure below is a `SubagentError`: a child beyond the requested depth rejects with the `SubagentDepthError` subclass and `DEPTH_EXCEEDED`, an invalid runtime `subagentDepth` with `INVALID_DEPTH`, a selected preset without the preset service with `PRESET_UNAVAILABLE` (an unknown or unloadable selected preset keeps the registry's `RemoteError` code), a local child without the working-directory service with `WORKING_DIRECTORY_UNAVAILABLE`, and an out-of-process child whose cwd is relative or not enterable with `INVALID_CWD`. A cold target whose persisted descriptor is corrupt rejects with `NOT_RESUMABLE`. The caller signal cancels only unpublished work; after publication, `dispose()` cancels the exact activation and waits for its resource cleanup. Creation descendants continue independently; hosts must await `drainDescendants([root])` before disposing the root handle to stop all members and await pending startup. `result` settles after teardown and notifications, carrying the final output, stop reason, and optional diagnostic; capture failures reject it after teardown. Cleanup failures reject `dispose()` and mark the lifecycle end as failed; the result promise and parent notification retain the captured execution result.
+
+ -----
+diff --git a/packages/subagent/subagent/README.zh.md b/packages/subagent/subagent/README.zh.md
+index ef8bc086e320bbc45049eb589aebd993a4253b23..de2407e3cb94c32a6606031246eb02a758a98dbc 100644
+--- a/packages/subagent/subagent/README.zh.md
++++ b/packages/subagent/subagent/README.zh.md
+@@ -92,6 +92,8 @@ kind: "package-reference"
+
+ ### 失败与恢复
+
++安装 `sessionWorkGuard` 后，已封锁的根在恢复期间也会以 `DRAINING` 拒绝新的子代理工作。宿主仍需调用 `drainDescendants([root])` 取消并等待已有工作结束。
++
+ 每个 `SubagentError` 都携带 [`src/error.ts`](src/error.ts) 中封闭联合类型 `SubagentErrorCode` 的一个 code，该文件逐条说明各条件。缺少 `agents` 服务时，启动请求以 `CONTINUATION_UNAVAILABLE` 拒绝；运行时可用但父级缺失或被替换时，以 `UNAUTHORIZED` 拒绝。未实现任何执行方法的提供方会在注册时以 `UNSUPPORTED_CAPABILITY` 被拒绝；请求不受支持的能力会以同一码使创建失败。如果等待目录解析期间提供方被移除或替换，创建会在调用任何一方之前以 `PROVIDER_CHANGED` 拒绝；调用方可根据当前注册重试委派。以下创建失败均为 `SubagentError`：超出请求深度的子代以 `SubagentDepthError` 子类和 `DEPTH_EXCEEDED` 拒绝，无效的运行时 `subagentDepth` 以 `INVALID_DEPTH` 拒绝，选择了 preset 但缺少 preset 服务时以 `PRESET_UNAVAILABLE` 拒绝（所选 preset 未知或无法加载时保留 registry 的 `RemoteError` code），缺少工作目录服务的本地子代以 `WORKING_DIRECTORY_UNAVAILABLE` 拒绝，cwd 为相对路径或不可进入的进程外子代以 `INVALID_CWD` 拒绝。持久化 descriptor 损坏的冷目标以 `NOT_RESUMABLE` 拒绝。调用方信号仅取消尚未发布的工作；发布后通过 `dispose()` 取消该次 activation，并等待其资源清理完成。创建后代独立继续运行；宿主必须在释放根句柄前等待 `drainDescendants([root])`，以停止所有成员并等待正在启动的工作。`result` 在清理与通知结束后完成，携带最终输出、停止原因和可选的诊断信息；结果捕获故障在清理后使其拒绝。清理失败使 `dispose()` 拒绝，并将生命周期结束事件标记为失败；结果 promise 与父级通知保留已捕获的执行结果。
+
+ -----
+diff --git a/packages/subagent/subagent/src/manager.ts b/packages/subagent/subagent/src/manager.ts
+index 3c266404a7c840b8040235c0d50fe9598996a36a..158577f1da7cc0bcae8dea6c97be2035b037dd8b 100644
+--- a/packages/subagent/subagent/src/manager.ts
++++ b/packages/subagent/subagent/src/manager.ts
+@@ -960,11 +960,11 @@ export class SubagentManager {
+     }
+   }
+
+-  /** Return the subagent tree teardown that closed admission for this exact Agent. */
++  /** A sealed root closes admission even before recovery listeners can begin teardown. */
+   private closingTeardownFor(agent: Agent): Agent | 'manager' | undefined {
+     if (this.draining) return 'manager'
+     const root = this.rootOf(agent)
+-    return this.closingRoots.has(root) ? root : undefined
++    return this.closingRoots.has(root) || this.ctx.get('sessionWorkGuard')?.isSealed(root.id) ? root : undefined
+   }
+
+   /**
+diff --git a/packages/subagent/subagent/tests/stop-barrier-adapter.ts b/packages/subagent/subagent/tests/stop-barrier-adapter.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..166eb38f75e1a6034d8582140d3918d8c0fdefd7
+--- /dev/null
++++ b/packages/subagent/subagent/tests/stop-barrier-adapter.ts
+@@ -0,0 +1,116 @@
++/** Opt-in integration adapter for one isolated host with durable Session identities. */
++import type { DatabaseSync } from 'node:sqlite'
++import type { Context } from '@deepseek-ai/cordis'
++import type { Agent } from '@deepseek-ai/dsh-agent'
++import type { SessionId } from '@deepseek-ai/dsh-session'
++
++/**
++ * Install before starting any Agent. Each root Session id identifies one run.
++ * Only roots first registered by this installation can run. After restart an
++ * absent stop row cannot distinguish a failed write from an uninterrupted run.
++ * @param ctx - trusted host owning the entire tree and its dispatch services.
++ * @param db - host-owned database reopened before recovery, independent of Session flush.
++ * @returns an idempotent drain for an exact live root. Failed writes close local
++ *   admission and reject after cleanup. Old runs stay parked on recovery.
++ */
++export function installTreeStop(ctx: Context, db: DatabaseSync) {
++  db.exec(`
++    CREATE TABLE IF NOT EXISTS members(id TEXT PRIMARY KEY, root TEXT NOT NULL);
++    CREATE TABLE IF NOT EXISTS stopped(root TEXT PRIMARY KEY);
++  `)
++  const register = db.prepare('INSERT OR IGNORE INTO members VALUES (?, ?)')
++  const lookup = db.prepare('SELECT root FROM members WHERE id = ?')
++  const sealed = db.prepare('SELECT 1 FROM stopped WHERE root = ?')
++  const seal = db.prepare('INSERT OR IGNORE INTO stopped VALUES (?)')
++  const drains = new WeakMap<Agent, Promise<void>>()
++  const admittedRoots = new Map<string, { cancel: AbortController; tools: Set<Promise<void>> }>()
++  const subagents = ctx.get('subagents')!
++
++  const isSealed = (id: SessionId) => {
++    try {
++      const root = lookup.get(id)?.root
++      return typeof root !== 'string' || !admittedRoots.has(root) || sealed.get(root) !== undefined
++    } catch {
++      // An unreadable decision must park a wake even during maintenance teardown.
++      return true
++    }
++  }
++
++  ctx.provide('sessionWorkGuard', {
++    isSealed,
++    trackTool(id) {
++      const root = lookup.get(id)?.root
++      const run = typeof root === 'string' && admittedRoots.get(root)
++      if (!run) throw new Error('Missing tree owner')
++      const exit = Promise.withResolvers<undefined>()
++      run.tools.add(exit.promise)
++      return {
++        signal: run.cancel.signal,
++        [Symbol.dispose]() {
++          run.tools.delete(exit.promise)
++          exit.resolve(undefined)
++        },
++      }
++    },
++  })
++
++  ctx.on('agent/created', async ({ agent, source }) => {
++    const { id, origin, parentSession } = agent.session.header
++    const child = origin === 'subagent'
++    if (source !== 'resume') {
++      const owner = child && parentSession !== undefined ? lookup.get(parentSession)?.root : id
++      if (typeof owner !== 'string') throw new Error('Missing tree owner')
++      const { changes } = register.run(id, owner)
++      if (!child && changes === 1 && !drains.has(agent)) {
++        admittedRoots.set(id, { cancel: new AbortController(), tools: new Set() })
++      }
++    }
++    if (!child && isSealed(id)) await subagents.drainDescendants([agent])
++    return undefined
++  }, { prepend: true })
++
++  ctx.on('agent/status', ({ agent, status }) => {
++    if (status === 'running' && isSealed(agent.id)) agent.cancel({ kind: 'user' }, { keepInbox: true })
++  })
++  ctx.on('agent/pre-step', ({ agent }, next) => isSealed(agent.id)
++    ? Promise.resolve({ kind: 'reject' as const })
++    : next())
++  ctx.on('llm/stream', async function* (request, next) {
++    if (request.sessionId !== undefined && isSealed(request.sessionId)) {
++      yield { type: 'finish', reason: { kind: 'aborted', failure: { code: 'ABORTED', message: 'Tree stopped' } } }
++      return
++    }
++    yield* next()
++  })
++  ctx.on('tools/execute', (exec, next) => {
++    if (exec.agent && isSealed(exec.agent.id)) exec.signal = AbortSignal.abort()
++    return next()
++  })
++
++  return function stop(root: Agent): Promise<void> {
++    if (subagents.rootOf(root) !== root) throw new Error('Expected a live tree root')
++    const active = drains.get(root)
++    if (active) return active
++    const done = Promise.withResolvers<undefined>()
++    drains.set(root, done.promise)
++    const run = admittedRoots.get(root.id)
++    admittedRoots.delete(root.id)
++    const failures: Error[] = []
++    try {
++      seal.run(root.id)
++    } catch (cause) {
++      failures.push(new Error('Stop durability unknown', { cause }))
++    }
++    const descendants = subagents.drainDescendants([root])
++    root.cancel({ kind: 'user' }, { keepInbox: true })
++    run?.cancel.abort()
++    void Promise.allSettled([descendants, root.whenIdle(), ...run?.tools ?? []]).then((results) => {
++      for (const result of results) {
++        if (result.status === 'rejected') failures.push(new Error('Drain failed', { cause: result.reason }))
++      }
++      if (failures.length > 0) done.reject(new AggregateError(failures, failures.map(e => e.message).join(', ')))
++      else done.resolve(undefined)
++    })
++    return done.promise
++  }
++}
+diff --git a/packages/subagent/subagent/tests/stop-barrier.spec.ts b/packages/subagent/subagent/tests/stop-barrier.spec.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..0e2648718cf06c025f9cb7944bbb309c0942004b
+--- /dev/null
++++ b/packages/subagent/subagent/tests/stop-barrier.spec.ts
+@@ -0,0 +1,511 @@
++/** Real Agent loop, local spawn, tool executor and persisted inboxes. */
++import { cpSync, mkdtempSync, rmSync } from 'node:fs'
++import { DatabaseSync } from 'node:sqlite'
++import { tmpdir } from 'node:os'
++import { join } from 'node:path'
++import { Context } from '@deepseek-ai/cordis'
++import type { Agent } from '@deepseek-ai/dsh-agent'
++import AgentLoop from '@deepseek-ai/dsh-agent-loop'
++import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
++import { brandString } from '@deepseek-ai/dsh-brand'
++import { createUserMessage, type GenerateOptions, type StreamChunk, type ToolCallId } from '@deepseek-ai/dsh-llm'
++import type { SessionId } from '@deepseek-ai/dsh-session'
++import * as Jsonl from '@deepseek-ai/dsh-session-persistence-jsonl'
++import * as Spawn from '@deepseek-ai/dsh-subagent-spawn-in-process'
++import { defineTool } from '@deepseek-ai/dsh-tools'
++import { expect, it, onTestFinished } from 'vitest'
++import { MockAdapter, textResponse, toolCallResponse } from '../../../core/agent-loop/tests/mock-adapter.ts'
++import Subagents, { type SubagentRunEndInfo } from '../src/index.ts'
++import type { SubagentPromptRequestId } from '../src/control-types.ts'
++import { installTreeStop } from './stop-barrier-adapter.ts'
++import { TestSessionQuery } from './test-session-query.ts'
++import { mountWorkingDirectoryFixture } from './working-directory-fixture.ts'
++
++const route = { provider: 'mock', model: 'mock' }
++const fresh = () => new AbortController().signal
++const input = () => createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Review' }] })
++
++function fixture() {
++  const dir = mkdtempSync(join(tmpdir(), 'dsh-stop-'))
++  onTestFinished(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }))
++  async function boot(script: ConstructorParameters<typeof MockAdapter>[0], folder = 'sessions') {
++    const db = new DatabaseSync(join(dir, 'stops.sqlite'))
++    const ctx = new Context()
++    async function close() {
++      if (!db.isOpen) return
++      try {
++        await ctx.fiber.dispose()
++      } finally {
++        db.close()
++      }
++    }
++    onTestFinished(close)
++    await mountAgentLoopTestDependencies(ctx)
++    await ctx.plugin(Jsonl, { root: join(dir, folder) })
++    await ctx.plugin(AgentLoop, {})
++    await ctx.plugin(TestSessionQuery)
++    await mountWorkingDirectoryFixture(ctx)
++    await ctx.plugin(Subagents, { maxDepth: 3 })
++    await ctx.plugin(Spawn, { providerName: 'spawn' })
++    const calls: SessionId[] = []
++    const ends: SubagentRunEndInfo[] = []
++    const starts: SessionId[] = []
++    const turns: SessionId[] = []
++    const entered = script.map(() => Promise.withResolvers<undefined>())
++    class Adapter extends MockAdapter {
++      override async * stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
++        entered[this.requests.length]?.resolve(undefined)
++        yield* super.stream(options)
++      }
++    }
++    const adapter = new Adapter(script)
++    ctx.llm.registerAdapter(['mock'], adapter)
++    ctx.tools.register(defineTool({
++      name: 'touch', description: 'record execution', parameters: {},
++      output: {
++        schema: { type: 'object', additionalProperties: false, properties: {} },
++        render: () => [{ type: 'text', text: 'done' }],
++      },
++      async execute(_args, exec) {
++        calls.push(exec.agent!.id)
++        return {}
++      },
++    }))
++    ctx.on('subagent/start', (info) => { starts.push(info.id) })
++    ctx.on('subagent/end', (info) => { ends.push(info) })
++    ctx.on('session/event', (session, event) => { if (event.type === 'turn/start') turns.push(session.id) })
++    const requests = () => adapter.requests.map(r => r.sessionId)
++    const effects = () => ({ requests: requests(), starts: [...starts], turns: [...turns], calls: [...calls] })
++    const create = async (id = 'root') =>
++      (await ctx.agents.create({ sessionId: brandString<SessionId>(id), agentOptions: route })).agent
++    const spawn = (parent: Agent) => ctx.subagents.startActivation({
++      parent, provider: 'spawn', label: 'Review', signal: fresh(), delivery: 'parent',
++      maxDepth: 3, prompt: [{ type: 'text', text: 'Check' }],
++    })
++    const stop = installTreeStop(ctx, db)
++    const tool = (agent: Agent) => ctx.tools.execute({
++      agent, signal: fresh(),
++      calls: [{ type: 'tool-call', id: brandString<ToolCallId>('late'), name: 'touch', arguments: '{}' }],
++    })
++    return { ctx, db, close, create, spawn, stop, tool, entered, ends, effects, requests }
++  }
++  return { dir, boot }
++}
++
++it('T3: a late wake cannot consume the one aborted child settlement', async () => {
++  const k = await fixture().boot(['hang', toolCallResponse('late', 'touch', {}), textResponse('done')])
++  const root = await k.create()
++  const child = await k.spawn(root)
++  await k.entered[0]!.promise
++  expect(k.ctx.subagents.capacityOf(root).running).toBe(1)
++  const drain = k.stop(root)
++  const repeated = k.stop(root)
++  await Promise.all([drain, repeated])
++  expect((await child.result).stopReason).toBe('aborted')
++  expect(k.ends.map(e => [e.id, e.stopReason])).toEqual([[child.childId, 'aborted']])
++  expect(k.ctx.subagents.capacityOf(root).running).toBe(0)
++  expect(k.requests()).toEqual([child.childId])
++  expect(root.inbox.nextStep.map(m => m.source)).toMatchObject([
++    { kind: 'subagent-settled', senderSessionId: child.childId, stopReason: 'aborted' },
++  ])
++  const before = k.effects()
++  const seq = root.session.seq
++  const wakes: SessionId[] = []
++  k.ctx.on('agent/status', ({ agent, status }) => { if (status === 'running') wakes.push(agent.id) })
++  root.wake()
++  root.wake()
++  await root.whenIdle()
++  await k.ctx.sessionPersistence.flush()
++  expect({ ...k.effects(), events: (await root.session.readEvents(seq)).map(e => e.type) })
++    .toEqual({ ...before, events: [] })
++  expect(root.inbox.nextStep).toHaveLength(1)
++  expect(wakes).toEqual([])
++})
++
++it('blocks latched wakes on the root, child and grandchild while their requests settle once', async () => {
++  const k = await fixture().boot(['hang', 'hang', 'hang', ...Array.from({ length: 3 }, () => textResponse('late'))])
++  const root = await k.create()
++  root.followup(input())
++  await k.entered[0]!.promise
++  const child = await k.spawn(root)
++  await k.entered[1]!.promise
++  const peer = k.ctx.agents.get(child.childId)!
++  const leaf = await k.spawn(peer)
++  await k.entered[2]!.promise
++  const grandchild = k.ctx.agents.get(leaf.childId)!
++  expect(() => k.stop(peer)).toThrow()
++  const before = k.effects()
++  expect(before.requests).toEqual([root.id, peer.id, grandchild.id])
++  const drain = k.stop(root)
++  expect(k.stop(root)).toBe(drain)
++  for (const member of [root, peer, grandchild]) {
++    member.inject(input())
++    member.wake()
++  }
++  const attempts = await Promise.allSettled([k.spawn(root), k.spawn(peer), k.spawn(grandchild)])
++  await drain
++  await root.whenIdle()
++  expect(attempts.map(r => r.status)).toEqual(['rejected', 'rejected', 'rejected'])
++  expect((await Promise.all([child.result, leaf.result])).map(r => r.stopReason)).toEqual(['aborted', 'aborted'])
++  expect(k.ends.map(e => e.id).sort()).toEqual([peer.id, grandchild.id].sort())
++  expect(k.ctx.subagents.capacityOf(root).running).toBe(0)
++  expect(k.effects()).toEqual(before)
++})
++
++it('stops a prepared model stream held in middleware before adapter dispatch', async () => {
++  const k = await fixture().boot([textResponse('late')])
++  const root = await k.create()
++  const ready = Promise.withResolvers<undefined>()
++  const release = Promise.withResolvers<undefined>()
++  k.ctx.on('llm/stream', async function* (_options, next) {
++    ready.resolve(undefined)
++    await release.promise
++    yield* next()
++  })
++  root.followup(input())
++  await ready.promise
++  const drain = k.stop(root)
++  release.resolve(undefined)
++  await drain
++  expect(k.requests()).toEqual([])
++  expect(root.session.snapshotEvents().filter(e => e.type === 'turn/end').map(e => e.data.reason.kind)).toEqual(['aborted'])
++})
++
++it('rejects fresh signals and deferred direct model and tool calls on a sealed session', async () => {
++  const k = await fixture().boot([textResponse('late')])
++  const root = await k.create()
++  const stream = k.ctx.llm.stream({ ...route, sessionId: root.id, messages: [], signal: fresh() })
++  const ready = Promise.withResolvers<undefined>()
++  const release = Promise.withResolvers<undefined>()
++  k.ctx.on('tools/execute', async (exec, next) => {
++    ready.resolve(undefined)
++    await release.promise
++    exec.signal = fresh()
++    return next()
++  })
++  const pending = k.tool(root)
++  await ready.promise
++  await k.stop(root)
++  release.resolve(undefined)
++  const results = await Promise.all([pending, k.tool(root)])
++  const chunks: StreamChunk[] = []
++  for await (const chunk of stream) chunks.push(chunk)
++  expect(k.effects()).toEqual({ requests: [], starts: [], turns: [], calls: [] })
++  expect(chunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'aborted' } })
++  for (const result of results) {
++    expect(result.results[0]?.result.error).toMatchObject({
++      info: { name: 'AbortError', code: 'ABORTED_BEFORE_DISPATCH' },
++    })
++  }
++})
++
++it('restores a pre-drain disk image without reviving the root, cold prompt or detached descendants', async () => {
++  const { boot, dir } = fixture()
++  const k = await boot(['hang', 'hang'])
++  const root = await k.create()
++  const child = await k.spawn(root)
++  await k.entered[0]!.promise
++  const peer = k.ctx.agents.get(child.childId)!
++  const leaf = await k.spawn(peer)
++  await k.entered[1]!.promise
++  const ids = [root.id, peer.id, leaf.childId]
++  for (const id of ids) k.ctx.agents.get(id)!.inject(input())
++  await k.ctx.sessionPersistence.flush()
++  cpSync(join(dir, 'sessions'), join(dir, 'crash'), { recursive: true })
++  const drain = k.stop(root)
++  const recovered = await boot(Array.from({ length: 12 }, () => textResponse('late')), 'crash')
++  expect(recovered.db.prepare('SELECT root FROM stopped').all()).toEqual([{ root: root.id }])
++  await drain
++  const { ctx } = recovered
++  const resume = async (resumeSessionId: SessionId) =>
++    (await ctx.agents.resume({ resumeSessionId, agentOptions: route })).agent
++  const restored = await resume(root.id)
++  expect(restored.inbox.nextStep).toHaveLength(1)
++  restored.wake()
++  await restored.whenIdle()
++  const attempts = await Promise.allSettled([
++    recovered.spawn(restored),
++    ctx.subagents.prompt({
++      requestId: brandString<SubagentPromptRequestId>('late'), childSessionId: leaf.childId,
++      delivery: 'queue', content: [{ type: 'text', text: 'late' }],
++    }, fresh()),
++  ])
++  await ctx.subagents.waitForTreeWork(restored)
++  await restored.whenIdle()
++  expect({ outcomes: attempts.map(r => r.status), ...recovered.effects() }).toEqual({
++    outcomes: ['rejected', 'rejected'], requests: [], starts: [], turns: [], calls: [],
++  })
++  for (const id of ids.slice(1)) {
++    const member = await resume(id)
++    expect(member.inbox.nextStep.length).toBeGreaterThan(0)
++    member.wake()
++    await member.whenIdle()
++    await recovered.tool(member)
++  }
++  await recovered.stop(restored)
++  expect(recovered.effects()).toEqual({ requests: [], starts: [], turns: [], calls: [] })
++})
++
++it('preserves ordinary cancel, normal parent delivery and an unrelated root', async () => {
++  const k = await fixture().boot([textResponse('resumed'), textResponse('child'), textResponse('parent'), textResponse('other')])
++  const root = await k.create()
++  root.inject(input())
++  root.cancel({ kind: 'user' }, { keepInbox: true })
++  root.wake()
++  await root.whenIdle()
++  const child = await k.spawn(root)
++  expect((await child.result).stopReason).toBe('completed')
++  await root.whenIdle()
++  await k.stop(root)
++  const other = await k.create('other')
++  other.followup(input())
++  await other.whenIdle()
++  await k.tool(other)
++  expect(k.requests()).toEqual([root.id, child.childId, root.id, other.id])
++  expect(k.effects().calls).toEqual([other.id])
++})
++
++it('does not reopen the same driver when stop and queued input arrive inside turn/end', async () => {
++  const k = await fixture().boot([textResponse('done'), textResponse('late')])
++  const root = await k.create()
++  let drain: Promise<unknown> | undefined
++  k.ctx.on('session/event', (session, event) => {
++    if (session !== root.session || event.type !== 'turn/end' || drain) return
++    drain = k.stop(root)
++  })
++  root.followup(input())
++  root.followup(input())
++  await root.whenIdle()
++  expect(drain).toBeDefined()
++  await drain
++  expect(k.effects()).toEqual({ requests: [root.id], turns: [root.id], starts: [], calls: [] })
++})
++
++it('keeps a failed seal closed locally and reports unknown durability after draining', async () => {
++  const k = await fixture().boot(['hang', textResponse('late')])
++  const root = await k.create()
++  const child = await k.spawn(root)
++  await k.entered[0]!.promise
++  const before = k.effects()
++  k.db.exec('PRAGMA query_only = ON')
++  const drain = k.stop(root)
++  expect(k.stop(root)).toBe(drain)
++  await expect(drain).rejects.toThrow('Stop durability unknown')
++  k.db.exec('PRAGMA query_only = OFF')
++  expect(k.ctx.subagents.capacityOf(root).running).toBe(0)
++  expect((await child.result).stopReason).toBe('aborted')
++  root.wake()
++  await root.whenIdle()
++  await k.tool(root)
++  await expect(k.spawn(root)).rejects.toMatchObject({ code: 'DRAINING' })
++  expect(k.effects()).toEqual(before)
++})
++
++it('does not re-admit a root when a stop write fails before membership registration', async () => {
++  const k = await fixture().boot([textResponse('late')])
++  let receipt: Promise<void> | undefined
++  k.ctx.on('agent/created', async ({ agent }) => {
++    k.db.exec('PRAGMA query_only = ON')
++    try {
++      // Publication is itself part of the activity being drained.
++      receipt = k.stop(agent)
++    } finally {
++      k.db.exec('PRAGMA query_only = OFF')
++    }
++    return undefined
++  }, { prepend: true })
++  const root = await k.create()
++  expect(k.stop(root)).toBe(receipt)
++  await expect(receipt).rejects.toThrow('Stop durability unknown')
++  root.followup(input())
++  await root.whenIdle()
++  await k.tool(root)
++  expect(k.effects()).toEqual({ requests: [], starts: [], turns: [], calls: [] })
++})
++
++it('finishes maintenance with a parked wake if both membership reads and the stop write fail', async () => {
++  const k = await fixture().boot([textResponse('late')])
++  const root = await k.create()
++  const release = Promise.withResolvers<undefined>()
++  const maintenance = root.runMaintenance(() => release.promise)
++  root.followup(input())
++  k.db.exec('DROP TABLE members; PRAGMA query_only = ON')
++  const receipt = k.stop(root)
++  release.resolve(undefined)
++  await Promise.all([maintenance, expect(receipt).rejects.toThrow('Stop durability unknown')])
++  expect(root.inbox.nextTurn).toHaveLength(1)
++  expect(k.effects()).toEqual({ requests: [], starts: [], turns: [], calls: [] })
++})
++
++it('keeps pending input parked after restart when the stop write failed', async () => {
++  const { boot, dir } = fixture()
++  const k = await boot([textResponse('late')])
++  const root = await k.create()
++  root.inject(input())
++  await k.ctx.sessionPersistence.flush()
++  k.db.exec('PRAGMA query_only = ON')
++  await expect(k.stop(root)).rejects.toThrow('Stop durability unknown')
++  root.wake()
++  await root.whenIdle()
++  expect(k.effects()).toEqual({ requests: [], starts: [], turns: [], calls: [] })
++  expect(root.inbox.nextStep).toHaveLength(1)
++  await k.ctx.sessionPersistence.flush()
++  // Capture the interrupted run before orderly disposal clears the inbox.
++  cpSync(join(dir, 'sessions'), join(dir, 'restart'), { recursive: true })
++  await k.close()
++
++  const recovered = await boot([textResponse('late')], 'restart')
++  expect(recovered.db.prepare('SELECT root FROM members WHERE id = ?').get(root.id)).toEqual({ root: root.id })
++  expect(recovered.db.prepare('SELECT root FROM stopped').all()).toEqual([])
++  const { agent } = await recovered.ctx.agents.resume({ resumeSessionId: root.id, agentOptions: route })
++  expect(agent.inbox.nextStep).toHaveLength(1)
++  agent.wake()
++  await agent.whenIdle()
++  const tool = await recovered.tool(agent)
++  expect(tool.results[0]?.result.error?.info).toMatchObject({ code: 'ABORTED_BEFORE_DISPATCH' })
++  expect(recovered.effects()).toEqual({ requests: [], starts: [], turns: [], calls: [] })
++  expect(agent.inbox.nextStep).toHaveLength(1)
++  await expect(recovered.spawn(agent)).rejects.toMatchObject({ code: 'DRAINING' })
++  const other = await recovered.create('other')
++  other.followup(input())
++  await other.whenIdle()
++  expect(recovered.requests()).toEqual([other.id])
++})
++
++it('also parks an old run with no stop request when the host cannot prove it is safe to resume', async () => {
++  const { boot } = fixture()
++  const k = await boot([textResponse('done')])
++  const root = await k.create()
++  root.followup(input())
++  await root.whenIdle()
++  expect(k.requests()).toEqual([root.id])
++  await k.ctx.sessionPersistence.flush()
++  await k.close()
++  const recovered = await boot([textResponse('late')])
++  const { agent } = await recovered.ctx.agents.resume({ resumeSessionId: root.id, agentOptions: route })
++  agent.followup(input())
++  await agent.whenIdle()
++  expect(recovered.effects()).toEqual({ requests: [], starts: [], turns: [], calls: [] })
++  expect(agent.inbox.nextTurn).toHaveLength(1)
++})
++
++it('prevents a recovery listener from starting work before the adapter receives agent/created', async () => {
++  const { boot, dir } = fixture()
++  const k = await boot([])
++  const root = await k.create()
++  root.inject(input())
++  await k.ctx.sessionPersistence.flush()
++  cpSync(join(dir, 'sessions'), join(dir, 'restart'), { recursive: true })
++  await k.stop(root)
++  const resumed = await boot([textResponse('late')], 'restart')
++  const { ctx } = resumed
++  const outcomes: string[] = []
++  ctx.on('agent/created', async ({ agent }) => {
++    if (agent.id === root.id) {
++      const [attempt] = await Promise.allSettled([resumed.spawn(agent)])
++      outcomes.push(attempt.status)
++      agent.wake()
++    }
++    return undefined
++  }, { prepend: true })
++  const { agent } = await ctx.agents.resume({ resumeSessionId: root.id, agentOptions: route })
++  await agent.whenIdle()
++  expect({ outcomes, ...resumed.effects() }).toEqual({
++    outcomes: ['rejected'], requests: [], starts: [], turns: [], calls: [],
++  })
++})
++
++it.each([
++  { direct: false, failedWrite: false },
++  { direct: false, failedWrite: true },
++  { direct: true, failedWrite: false },
++  { direct: true, failedWrite: true },
++])('waits for tool exit before settling stop (direct: $direct, failed write: $failedWrite)', async ({ direct, failedWrite }) => {
++  const k = await fixture().boot([toolCallResponse('active', 'hold', {}), textResponse('late')])
++  const root = await k.create()
++  const entered = Promise.withResolvers<AbortSignal>()
++  const release = Promise.withResolvers<undefined>()
++  const order: string[] = []
++  k.ctx.tools.register(defineTool({
++    name: 'hold', description: 'wait for release', parameters: {},
++    output: {
++      schema: { type: 'object', additionalProperties: false, properties: {} },
++      render: () => [{ type: 'text', text: 'done' }],
++    },
++    async execute(_args, exec) {
++      order.push('entered')
++      entered.resolve(exec.signal)
++      await release.promise
++      order.push('exit')
++      return {}
++    },
++  }))
++  let pending: ReturnType<typeof k.ctx.tools.execute> | undefined
++  if (direct) {
++    pending = k.ctx.tools.execute({
++      agent: root, signal: fresh(),
++      calls: [{ type: 'tool-call', id: brandString<ToolCallId>('direct'), name: 'hold', arguments: '{}' }],
++    })
++  } else {
++    root.followup(input())
++  }
++  const signal = await entered.promise
++  if (failedWrite) k.db.exec('PRAGMA query_only = ON')
++  const drain = k.stop(root)
++  const receipt = drain.then(
++    () => { order.push('resolved') },
++    () => { order.push('rejected') },
++  )
++  try {
++    if (direct) await Promise.all([root.whenIdle(), k.ctx.subagents.waitForTreeWork(root)])
++    await k.ctx.sessionPersistence.flush()
++    expect([...order]).toEqual(['entered'])
++    expect(signal.aborted).toBe(true)
++    expect(root.session.snapshotEvents().filter(e => e.type === 'tool/result' || e.type === 'turn/end')).toEqual([])
++  } finally {
++    release.resolve(undefined)
++    await Promise.all([receipt, pending])
++  }
++  expect(order).toEqual(['entered', 'exit', failedWrite ? 'rejected' : 'resolved'])
++  if (failedWrite) await expect(drain).rejects.toThrow('Stop durability unknown')
++  if (pending) {
++    expect((await pending).results[0]?.result.error?.info).toMatchObject({ code: 'ABORTED' })
++    expect(k.effects()).toEqual({ requests: [], starts: [], turns: [], calls: [] })
++    return
++  }
++  expect(k.requests()).toEqual([root.id])
++  const events = root.session.snapshotEvents()
++  expect(events.filter(e => e.type === 'tool/result').map(e => e.data.error?.code)).toEqual(['ABORTED'])
++  expect(events.filter(e => e.type === 'turn/end').map(e => e.data.reason.kind)).toEqual(['aborted'])
++})
++
++it('checks admission before a recovery listener can reach a provider without a child Agent', async () => {
++  const { boot, dir } = fixture()
++  const k = await boot([])
++  const root = await k.create()
++  await k.ctx.sessionPersistence.flush()
++  cpSync(join(dir, 'sessions'), join(dir, 'restart'), { recursive: true })
++  await k.stop(root)
++  const { ctx, create } = await boot([], 'restart')
++  const calls: SessionId[] = []
++  ctx.subagents.registerProvider({
++    name: 'counter', inheritsParentContext: false,
++    capabilities: { agentOptions: false, agentPreset: false, depthLimit: false },
++    async start({ parent }) {
++      calls.push(parent.id)
++      throw new Error('Reached the counter')
++    },
++  })
++  const start = (parent: Agent) => ctx.subagents.startActivation({
++    parent, provider: 'counter', signal: fresh(), delivery: 'caller',
++    label: 'Count', prompt: [{ type: 'text', text: 'Count' }],
++  })
++  const other = await create('other')
++  await expect(start(other)).rejects.toThrow('Reached the counter')
++  ctx.on('agent/created', async ({ agent }) => {
++    if (agent.id === root.id) await Promise.allSettled([start(agent)])
++    return undefined
++  }, { prepend: true })
++  await ctx.agents.resume({ resumeSessionId: root.id, agentOptions: route })
++  expect(calls).toEqual([other.id])
++})
