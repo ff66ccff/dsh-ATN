@@ -18,7 +18,6 @@ import SubagentRuntime from '@deepseek-ai/dsh-subagent'
 import * as Spawn from '@deepseek-ai/dsh-subagent-spawn-in-process'
 import * as Fork from '@deepseek-ai/dsh-subagent-fork-in-process'
 import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
-import * as SubagentTools from '@deepseek-ai/dsh-tool-subagent'
 import * as SubagentControl from '@deepseek-ai/dsh-tool-subagent-control'
 import TeamService from '@deepseek-ai/dsh-agent-team'
 import * as TeamTools from '@deepseek-ai/dsh-tool-agent-team'
@@ -39,7 +38,7 @@ import { isTaskAccepted, taskResultDigest } from '../src/tasks.ts'
 import { observeRequesterTask, summarizeRequesterFeedback } from '../src/requester-feedback.ts'
 import { createExperimentBudget, installExperimentOutputCap } from './budget.ts'
 import { ExperimentSessionQuery } from './session-query.ts'
-import { installTeamDirectory, installNativeTeamBirthLimit, NATIVE_TEAM_PROTOCOL, NATIVE_TEAM_BASELINE } from './native-team-runtime.ts'
+import { installTeamDirectory, createNativeTeamBirthLimit, installNativeTeamTools, NATIVE_TEAM_PROTOCOL, NATIVE_TEAM_BASELINE } from './native-team-runtime.ts'
 import { extractFinalTextSubmission, installAtnSubmissionBridge } from './submission.ts'
 import { getTopologyTask, isTopologyTask, renderTopologyPrompt, TOPOLOGY_TASK_IDS, TopologyScenario, type TopologyTaskId } from './topology-task.ts'
 import { evaluateTopologyTask } from './topology-evaluation.ts'
@@ -138,7 +137,8 @@ export async function runPilot(options: RunOptions, mount?: { liveProviderMount(
   let maxTokenTruncations = 0
   const agentSessions = new Set<string>()
   const equalSessionAliases = new Map<string, string>()
-  let nativeBirthAdmission: ReturnType<typeof installNativeTeamBirthLimit> | undefined
+  const nativeBirthAdmission = options.mode === 'native-team'
+    ? createNativeTeamBirthLimit(options.maxAgents, () => { agentCapacityRejections++ }) : undefined
   let independentTransferBytes = 0
   let ended = false
   const requestFailures: Array<{ code: string; status?: number }> = []
@@ -194,7 +194,7 @@ export async function runPilot(options: RunOptions, mount?: { liveProviderMount(
     await ctx.plugin(NativeToolRegistry)
     await ctx.plugin(AgentRegistry)
     await ctx.plugin(JsonlSessionPersistence, { root: join(directory, 'sessions'), compression: 'none' })
-    await ctx.plugin(PersistedSessionDataService)
+    await ctx.plugin(nativeBirthAdmission?.sessionData ?? PersistedSessionDataService)
     await ctx.plugin(AgentLoop, { agents: [], maxParallelToolCalls: 1 })
     if (mount) await mount.liveProviderMount(ctx)
     else await ctx.plugin(OpenCodeGo, {
@@ -335,9 +335,7 @@ export async function runPilot(options: RunOptions, mount?: { liveProviderMount(
       await ctx.plugin(SubagentRuntime, { maxActiveSubagents: options.maxAgents - 1, maxDepth: 1 })
       await ctx.plugin(Spawn, { providerName: 'spawn' })
       await ctx.plugin(Fork, { providerName: 'fork' })
-      nativeBirthAdmission = installNativeTeamBirthLimit(ctx, options.maxAgents, () => { agentCapacityRejections++ })
-      await ctx.plugin(SubagentTools, { provider: nativeBirthAdmission.providers.spawn, toolName: 'subagent', maxDepth: 1 })
-      await ctx.plugin(SubagentTools, { provider: nativeBirthAdmission.providers.fork, toolName: 'subagent_fork', maxDepth: 1 })
+      await installNativeTeamTools(ctx)
       await ctx.plugin(SubagentControl)
       await ctx.plugin(TeamService, { maxTasks: nativeMaxTasks, defaultEnabled: true })
       await ctx.plugin(TeamTools)

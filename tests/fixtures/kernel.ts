@@ -149,7 +149,10 @@ export interface Kernel {
  */
 export async function bootKernel(
   scratch: string,
-  deps: { store?: NetworkStore; clock?: () => number; cleanupTimeoutMs?: number; presets?: boolean; config?: Partial<AtnConfig> } = {},
+  deps: {
+    store?: NetworkStore; clock?: () => number; cleanupTimeoutMs?: number; presets?: boolean
+    config?: Partial<AtnConfig>; sessionData?: typeof PersistedSessionDataService
+  } = {},
 ): Promise<Kernel> {
   const ctx = new Context()
   try {
@@ -162,7 +165,7 @@ export async function bootKernel(
     await ctx.plugin(NativeToolRegistry)
     await ctx.plugin(AgentRegistry)
     await ctx.plugin(JsonlSessionPersistence, { root: join(scratch, 'sessions'), compression: 'none' })
-    await ctx.plugin(PersistedSessionDataService)
+    await ctx.plugin(deps.sessionData ?? PersistedSessionDataService)
     const loop = await ctx.plugin(AgentLoop, { agents: [] })
     const model = new ScriptedModel()
     ctx.llm.registerAdapter(['atn-script'], model)
