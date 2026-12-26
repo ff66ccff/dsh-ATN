@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { isDeepStrictEqual } from 'node:util'
-import { PROVIDER_ID } from 'dsh-opencode-go'
+import { FLASH_PROVIDER as PROVIDER_ID } from '../flash-cost-ledger.ts'
 import { z } from 'zod'
 import { loadTaskbank } from '../corpus/taskbank.ts'
 import { register, type Fixture } from '../corpus/index.ts'

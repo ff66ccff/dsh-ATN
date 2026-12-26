@@ -1,7 +1,7 @@
 /** Run the installed Desktop harness in an empty home with an in-memory model. */
 import { spawnSync } from 'node:child_process'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { buildSync } from 'esbuild'
 
@@ -17,6 +17,10 @@ try {
   if (solo) {
     const { frozenSoloFixture } = await import('../fixtures/flash-compare.ts')
     writeFileSync(join(cwd, 'job.json'), JSON.stringify(frozenSoloFixture(cwd)), { flag: 'wx' })
+    // The bundled verifier checks the source files beside import.meta.dirname against the private bank.
+    for (const name of ['generate.ts', 'index.ts', 'taskbank.ts']) {
+      copyFileSync(join(import.meta.dirname, '../../experiments/mesh/corpus', name), join(cwd, name))
+    }
   }
   const probe = join(cwd, 'probe.mjs')
   buildSync({
