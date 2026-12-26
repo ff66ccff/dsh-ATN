@@ -8,20 +8,21 @@ import test, { type TestContext } from 'node:test'
 import { freezePilot } from '../../../experiments/mesh/astra-pilot/protocol.ts'
 import { checkResults } from '../../../experiments/mesh/astra-pilot/results.ts'
 import { runPilot, type PilotSend } from '../../../experiments/mesh/astra-pilot/run.ts'
+import { generate } from '../../../experiments/mesh/corpus/index.ts'
 
 const cli = 'experiments/mesh/astra-pilot/run.ts'
 const config = JSON.parse(readFileSync('experiments/mesh/astra-pilot/pilot.json', 'utf8'))
 const seeds = [1, 2, 3, 4].map(n => String(n).repeat(64))
 const frozen = freezePilot(config, seeds)
 const sha = (value: string) => createHash('sha256').update(value).digest('hex')
-function setup(t: TestContext) {
+function setup(t: TestContext, plan = frozen) {
   const dir = mkdtempSync(join(tmpdir(), 'astra-pilot-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const pilot = join(dir, 'plan')
   mkdirSync(pilot)
   writeFileSync(join(pilot, 'private-seeds.json'), JSON.stringify(seeds))
-  writeFileSync(join(pilot, 'manifest.json'), JSON.stringify(frozen.manifest) + '\n')
-  return { pilot, sha256: frozen.sha256, out: join(dir, 'out'), arm: 'solo-one' as const }
+  writeFileSync(join(pilot, 'manifest.json'), JSON.stringify(plan.manifest) + '\n')
+  return { pilot, sha256: plan.sha256, out: join(dir, 'out'), arm: 'solo-one' as const }
 }
 
 function clock() {
@@ -55,6 +56,14 @@ test('dry run verifies registration without loading a transport or claiming a ce
   assert.equal(report.costMicroUsd, null)
   assert.equal(report.model, 'ccs-pirte-copy/gpt-6.3-astra')
   assert.equal(report.reasoning, 'max')
+  assert.equal(report.arm, 'solo-one')
+  const batch = invoke('--arm', 'solo-batch', '--waiver', 'unpriced-unlimited')
+  assert.equal(batch.status, 0, batch.stderr)
+  assert.deepEqual(JSON.parse(batch.stdout), {
+    ...report, arm: 'solo-batch', waiver: 'unpriced-unlimited', maxTokens: null, runs: 12,
+    maxRequests: 96, cellMs: 600_000, requestMs: 120_000, planSha256: frozen.sha256,
+  })
+  assert.equal(invoke('--arm', 'both').status, 2)
   assert.equal(invoke('--arm', 'N').status, 2)
   assert.equal(invoke('--live').status, 2)
   writeFileSync(join(opts.pilot, 'manifest.json'), 'private-never-echo')
@@ -175,6 +184,70 @@ test('solo-one never retries, preserves missing placeholders and rejects over-li
   assert.equal(data.rows.filter((r: any) => r.outcome === 'over-budget').length, 3)
   assert.equal(data.rows.filter((r: any) => r.reason === 'transport').length, 3)
   assert.equal(i, 12)
+})
+
+test('solo-batch shares the frozen registration once, with eight slots, ordered reads and blind r2', async t => {
+  const plan = freezePilot({ ...config, pricingMode: 'unlimited-unpriced' }, seeds)
+  const opts = { ...setup(t, plan), waiver: 'unpriced-unlimited' as const, clock }
+  const submit = ok({ action: 'submit', answer: {} })
+  const one = await runPilot({ ...opts, send: async () => submit })
+  const batch = { ...opts, arm: 'solo-batch' as const, out: opts.out + '-batch' }
+  const requests: Parameters<PilotSend>[0][] = []
+  let active = 0, peak = 0
+  const send: PilotSend = async req => {
+    requests.push(req)
+    peak = Math.max(peak, ++active)
+    await new Promise(resolve => setImmediate(resolve))
+    active--
+    const { task, index, reads, last } = JSON.parse(req.prompt.split('\n')[1])
+    if (task.includes('current')) return ok({ action: 'read', refs: [index[0]] })
+    if (index.length === 6) {
+      if (reads.length) return { ...submit, status: 'retryable' }
+      const [a, b, c, d, , f] = index
+      return ok({ action: 'read', refs: [f, b, { ...c, version: 'r2' }, b, d, a] })
+    }
+    return last === 'update' ? ok({ action: 'read', refs: index }) : submit
+  }
+  const report = await runPilot({ ...batch, send })
+  assert.equal(report.planSha256, one.planSha256)
+  assert.equal(report.runs, 12)
+  assert.equal(peak, 8)
+  assert.equal(requests.length, 3 * 8 + 3 * 2 + 6 * 3)
+  assert.equal(report.tokens, requests.length * 16)
+  const { materials } = generate('parallel', seeds[1])
+  const [a, b, , d, , f] = materials
+  const charged = [f, b, b, d, a].reduce((n, m) => n + Buffer.byteLength(JSON.stringify(m.body)), 0)
+  for (const req of requests) {
+    const [prompt, input] = req.prompt.split('\n')
+    assert.equal(prompt, plan.manifest.prompts['solo-batch'])
+    assert.equal(req.attempt, 1)
+    assert.equal(req.timeoutMs, 120_000)
+    assert.equal(req.maxInputTokens, Number.MAX_SAFE_INTEGER)
+    const { index, reads, results, last } = JSON.parse(input)
+    if (last === null) assert.ok(index.every((r: any) => r.version === 'r1'))
+    if (index.length === 6 && reads.length) {
+      assert.deepEqual(results, [f.ref, b.ref, null, b.ref, d.ref, a.ref])
+      assert.deepEqual(reads, [f, b, d, a])
+    }
+  }
+  const data = JSON.parse(readFileSync(join(batch.out, 'rows.json'), 'utf8'))
+  assert.deepEqual(checkResults(plan, data, opts.waiver), { missing: 15, overruns: 0 })
+  for (const row of data.rows) {
+    if (row.arm === 'solo-one') assert.equal(row.reason, 'not-run')
+    else if (row.injection) {
+      assert.equal(row.injection.visibleAtMs, 60_000)
+      assert.equal(row.injection.received, true)
+    } else if (row.questionId.startsWith('parallel')) {
+      assert.equal(row.readBytes, charged)
+      assert.equal(row.reason, 'transport')
+      assert.equal(row.calls.length, 2)
+    } else assert.equal(row.calls.length, 8)
+  }
+  assert.equal(sha(readFileSync(join(opts.out, 'rows.json'), 'utf8')), one.resultSha256)
+  for (const arm of ['solo-one', 'solo-batch', 'both'] as const) {
+    await assert.rejects(runPilot({ ...opts, arm, out: opts.out + '-again-' + arm, send }))
+  }
+  assert.equal(requests.length, report.attempts)
 })
 
 test('verified taskbank binds the first serial, parallel and two distinct counterexamples, with no repeat after failure', async t => {
