@@ -12,7 +12,16 @@ node --import tsx/esm $cli --result-schema
 node --import tsx/esm $cli --dry-run
 ```
 
-Schema 导出退出 0。有效离线检查退出 1，输出 `issuedRequests=0`、`executable=false` 及阻塞原因。参数、摘要或数据无效退出 2，错误不回显输入。即使费率已知也没有上线许可。
+Schema 导出退出 0。默认计费模式的离线检查退出 1。参数、摘要或数据无效退出 2，错误不回显输入。
+
+## 本批次已授权免价格检查
+
+```powershell
+$dir = Join-Path $env:TEMP ('astra-' + [guid]::NewGuid())
+node --import tsx/esm experiments/mesh/astra-pilot/cli.ts --dry-run --pricing-mode unlimited-unpriced --out $dir
+```
+
+也可在配置副本显式设置 `"pricingMode": "unlimited-unpriced"`。模式写入冻结摘要，复核和结果检查沿用同一开关，冲突或拼写错误拒绝。此模式下退出 0 表明协议检查成功，适配器读取 `pricingAllowed=true` 可跳过本批次美元报价、账本、预警和硬停。即使夹带旧报价，费用仍未知，逐请求 costMicroUsd 必须填 null，禁止推算费用、成本排名和保留结论。总 token 不另设计费额度，两个组仍共用下述每格请求、token、读出和超时限制。此 CLI 不发送请求，`executable=false` 和 `live-adapter-unverified` 记录真实适配器仍须独立核验。
 
 ## 可比较的范围
 
@@ -35,7 +44,7 @@ Schema 导出退出 0。有效离线检查退出 1，输出 `issuedRequests=0`�
 
 ## 费用与冻结
 
-沿用[预检](../preflight.ts)的每百万 token 美元十进制费率。每次按普通输入、缓存读写最高价乘输入上限，加含推理输出价乘输出上限，向上取整到微美元再加固定费。已花、未结预留及全计划上界合计达到 $24 预警，达到 $30 硬停。实跑每次派发前全局原子预留，未知结算不释放，取消和失败照计。价格、附加费、已有支出或预留未知即阻断实跑和费用主张。真实 inputTokens 已含互斥的缓存读写，outputTokens 已含 reasoningTokens，子项不重复加。每次按已核账单记 costMicroUsd，未知填 null。仅在完整计价且无缺测时用含失败的总费用除成功数，零成功不可达。
+默认模式（省略 pricingMode 或指定 metered）沿用[预检](../preflight.ts)的每百万 token 美元十进制费率。每次按普通输入、缓存读写最高价乘输入上限，加含推理输出价乘输出上限，向上取整到微美元再加固定费。已花、未结预留及全计划上界合计达到 $24 预警，达到 $30 硬停。实跑每次派发前全局原子预留，未知结算不释放，取消和失败照计。价格、附加费、已有支出或预留未知即阻断实跑和费用主张。真实 inputTokens 已含互斥的缓存读写，outputTokens 已含 reasoningTokens，子项不重复加。每次按已核账单记 costMicroUsd，未知填 null。仅在完整计价且无缺测时用含失败的总费用除成功数，零成功不可达。
 
 核实报价和共享账本后，用 `--config` 指向填好 price 与 budget 的本地副本，各命令保持相同配置。先在模型不可访问、已限制权限的目录登记。下例用默认未知价演示离线路径，目录须全新，严禁提交私有文件。
 
@@ -47,6 +56,6 @@ node --import tsx/esm $cli --dry-run --verify $dir --sha256 $registeredSha256 --
 node --import tsx/esm $cli --dry-run --verify $dir --sha256 $registeredSha256 --results $resultsFile --result-sha256 $registeredResultSha256
 ```
 
-首条创建 private-seeds.json 和 manifest.json。运行前独立登记输出的 sha256，复核时从登记处取回 `$registeredSha256`。另登记 bindingSha256 对应的环境清单，含协议文档、实际提交、适配器、宿主、运行环境、提示与路由证据、费率依据和预算许可。缺少受信适配器、隔离、强制限额或单独付费授权时保持关闭。
+首条创建 private-seeds.json 和 manifest.json。运行前独立登记输出的 sha256，复核时从登记处取回 `$registeredSha256`。另登记 bindingSha256 对应的环境清单，含协议文档、实际提交、适配器、宿主、运行环境、提示与路由证据及本批次授权，计费模式另登记费率依据和预算许可。缺少受信适配器、隔离或强制限额时保持关闭。
 
 每批新建只写一次的受限结果目录。按结果 Schema 将 planSha256、bindingSha256 和按 waves 展平顺序的全部 24 行写入 `$resultsFile`。逐格 traceSha256 绑定脱敏起止、实际请求、动作回执、注入、用量和原始判分记录，物理请求 idSha256 全批唯一。缺测保留占位和原因。独立封存结果原始字节摘要 resultSha256，复核时取回 `$registeredResultSha256`。失败与超限原件一并保留，禁止覆盖、筛选或事后重算登记值。[结果校验](results.ts)只核对结构和内部一致性，无法证明日志真实、账单完整或宿主强制执行。

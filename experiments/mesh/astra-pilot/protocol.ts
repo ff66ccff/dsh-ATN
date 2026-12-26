@@ -31,6 +31,7 @@ export const protocol = z.strictObject({
     requestMs: z.literal(120_000), elapsedMs: z.literal(600_000), readBytes: z.literal(262_144),
     actionBytes: z.literal(actionBytes),
   }),
+  pricingMode: z.enum(['metered', 'unlimited-unpriced']).optional(),
   price: priceSchema,
   budget: z.strictObject({
     warningMicroUsd: z.literal(warningMicroUsd), hardStopMicroUsd: z.literal(hardStopMicroUsd),
@@ -60,22 +61,28 @@ export function preview(input: unknown) {
   const runs = c.families.length * c.seeds.length * Object.keys(c.arms).length
   const maxRequests = runs * c.limits.requests
   const maxTokens = maxRequests * (c.limits.maxInputTokens + c.limits.maxOutputTokens)
-  const price = readPrice(c.price)
+  const pricingMode = c.pricingMode ?? 'metered'
+  const unpriced = pricingMode === 'unlimited-unpriced'
+  const price = unpriced ? null : readPrice(c.price)
   const maxCostMicroUsd = price ? integer(maxRequests * price.cost(c.limits)) : null
   const { spentMicroUsd, reservedMicroUsd } = c.budget
-  const known = integer((spentMicroUsd ?? 0) + (reservedMicroUsd ?? 0) + (maxCostMicroUsd ?? 0))
+  const known = unpriced ? null : integer((spentMicroUsd ?? 0) + (reservedMicroUsd ?? 0) + (maxCostMicroUsd ?? 0))
   const blockers: string[] = []
-  if (!price) blockers.push('unknown-price')
-  if (spentMicroUsd === null || reservedMicroUsd === null) blockers.push('unknown-ledger')
+  if (!unpriced && !price) blockers.push('unknown-price')
+  if (!unpriced && (spentMicroUsd === null || reservedMicroUsd === null)) blockers.push('unknown-ledger')
   const exposureMicroUsd = blockers.length ? null : known
-  const budgetStatus = known >= hardStopMicroUsd ? 'hard-stop' : exposureMicroUsd === null ? 'unknown'
-    : known >= warningMicroUsd ? 'warning' : 'ok'
+  const budgetStatus = known === null ? 'unpriced' : known >= hardStopMicroUsd ? 'hard-stop'
+    : exposureMicroUsd === null ? 'unknown' : known >= warningMicroUsd ? 'warning' : 'ok'
   if (budgetStatus === 'hard-stop') blockers.push('hard-stop')
-  blockers.push('live-adapter-unverified', 'paid-approval-required')
+  const pricingAllowed = blockers.length === 0
+  blockers.push('live-adapter-unverified')
+  if (!unpriced) blockers.push('paid-approval-required')
   return {
     mode: 'offline-protocol', model: c.provider + '/' + c.model, reasoning: c.reasoning, concurrency: c.concurrency,
     runs, maxRequests, maxTokens, priceStatus: price?.status ?? 'unknown', maxCostMicroUsd, exposureMicroUsd,
-    warningMicroUsd, hardStopMicroUsd, budgetStatus, blockers, issuedRequests: 0, executable: false, retentionEligible: false,
+    pricingMode, pricingAllowed, costClaimsAllowed: false,
+    warningMicroUsd: unpriced ? null : warningMicroUsd, hardStopMicroUsd: unpriced ? null : hardStopMicroUsd,
+    budgetStatus, blockers, issuedRequests: 0, executable: false, retentionEligible: false,
   }
 }
 

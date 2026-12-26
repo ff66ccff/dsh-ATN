@@ -40,7 +40,7 @@ export function checkResults(pilot: ReturnType<typeof freezePilot>, input: unkno
   const { config, waves, questions } = pilot.manifest
   const slots = waves.flat()
   const { limits } = config
-  const priced = readPrice(config.price) !== null
+  const priced = config.pricingMode !== 'unlimited-unpriced' && readPrice(config.price) !== null
   const seen = new Set<string>()
   let missing = 0, overruns = 0
   requireValid(pilot.sha256 === data.planSha256 && slots.length === data.rows.length)
