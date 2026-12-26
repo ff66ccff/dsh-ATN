@@ -75,13 +75,25 @@ test('T5 RPC → Mesh sidebar keeps receipts and reads separate and clears revok
   const first = await reply({ contacts, reads })
   assert.equal(first.raw, baseline, 'unauthorized members and materials must not change response bytes')
 
+  // Revoke while both kinds of row are still visible, before a refresh could clear them.
+  const grant = bindings.get(owner)!
+  assert.match(main.textContent!, /manifest/)
+  grant.materials.delete('manifest')
+  ctx.remoteAccess.invalidate()
+  await notify('revoked')
+  assert.doesNotMatch(main.innerHTML, /manifest|已查阅|宿主已接收/)
+  assert.equal(requests.length, 0)
+  grant.materials.set('manifest', new Set(['1']))
+  ctx.remoteAccess.invalidate()
+  await notify('reconnected')
+  assert.equal((await reply({ contacts, reads })).raw, baseline)
+
   // Hold a real successful RPC response in transit across invalidation.
   await act(async () => main.querySelector('button')!.click())
   const pending = requests.shift()!
   assert.deepEqual(pending.request, target)
   const late = await rpc(owner, { target: pending.request })
   assert.equal(late, baseline)
-  const grant = bindings.get(owner)!
   grant.materials.delete('manifest')
   ctx.remoteAccess.invalidate()
   await notify('revoked')
