@@ -1,67 +1,77 @@
 import { z } from 'zod'
 
-/**
- * Mesh events are observations of custody-controlled state transitions. They
- * never carry source text, credentials, model reasoning, exception objects, or
- * arbitrary diagnostic strings.
- */
-
-const opaqueId = z.string().min(1).max(128).regex(/^[A-Za-z0-9][A-Za-z0-9._~-]*$/)
+// The host issues these aliases. Their shape alone proves neither ownership nor access.
+const opaqueId = (namespace: string) => z.string().regex(new RegExp(`^${namespace}_[0-9a-f]{2,64}$`))
+const actorId = opaqueId('actor')
+const eventId = opaqueId('event')
+const operationId = opaqueId('operation')
+const messageId = opaqueId('message')
+const recordId = opaqueId('record')
 const count = z.number().int().nonnegative().safe()
 const positiveCount = z.number().int().positive().safe()
-const timestamp = z.iso.datetime({ offset: true })
 const visibility = z.enum(['model', 'host', 'user'])
-const capability = z.enum(['granted', 'denied', 'unknown'])
+const granted = z.literal('granted')
+const outcome = z.enum(['accepted', 'rejected', 'unknown'])
+const denied = { capability: z.literal('denied'), state: z.literal('rejected') }
+const unknown = { capability: z.literal('unknown'), state: z.literal('unknown') }
 
 const networkData = z.strictObject({
   state: z.enum(['open', 'degraded', 'closed']),
   memberCount: count,
   activeCount: count,
-})
+}).refine(data => data.activeCount <= data.memberCount)
 
 const actorData = z.strictObject({
   state: z.enum(['created', 'active', 'idle', 'stopped', 'unknown']),
-  subjectActorId: opaqueId,
-  parentActorId: opaqueId.optional(),
+  subjectActorId: actorId,
+  parentActorId: actorId.optional(),
 })
 
-const queryData = z.strictObject({
-  operationId: opaqueId,
-  capability,
-  target: z.enum(['peers', 'materials', 'receipt', 'projection']),
-  resultCount: count.optional(),
-  cursorId: opaqueId.optional(),
-  materialId: opaqueId.optional(),
-  versionId: opaqueId.optional(),
-})
+// Separate, closed branches also keep result fields out of the JSON Schema's
+// denied and unknown cases. Redaction must happen before producing the event.
+const target = z.enum(['peers', 'materials', 'receipt', 'projection'])
+const queryData = z.discriminatedUnion('capability', [
+  z.strictObject({
+    operationId, target, capability: granted,
+    resultCount: count.optional(),
+    cursorId: opaqueId('cursor').optional(),
+    materialId: opaqueId('material').optional(),
+    versionId: opaqueId('version').optional(),
+  }),
+  z.strictObject({ operationId, target, capability: z.enum(['denied', 'unknown']) }),
+])
 
-const contactData = z.strictObject({
-  operationId: opaqueId,
-  action: z.enum(['invite', 'send']),
-  capability,
-  state: z.enum(['accepted', 'rejected', 'unknown']),
-  recipientActorId: opaqueId,
-  messageId: opaqueId.optional(),
-  childActorId: opaqueId.optional(),
-})
+const contactAction = z.enum(['invite', 'send'])
+const contactData = z.discriminatedUnion('capability', [
+  z.strictObject({
+    operationId, action: contactAction, capability: granted, state: outcome,
+    recipientActorId: actorId,
+    messageId: messageId.optional(),
+    childActorId: actorId.optional(),
+  }),
+  z.strictObject({ operationId, action: contactAction, ...denied }),
+  z.strictObject({ operationId, action: contactAction, ...unknown }),
+])
 
-const recordData = z.strictObject({
-  operationId: opaqueId,
-  action: z.enum(['create', 'update', 'claim', 'release', 'complete', 'reopen', 'reassign']),
-  capability,
-  state: z.enum(['accepted', 'rejected', 'unknown']),
-  recordId: opaqueId,
-  revision: positiveCount.optional(),
-  ownerActorId: opaqueId.optional(),
-})
+const recordAction = z.enum(['create', 'update', 'claim', 'release', 'complete', 'reopen', 'reassign'])
+const recordData = z.discriminatedUnion('capability', [
+  z.strictObject({
+    operationId, action: recordAction, capability: granted, state: outcome,
+    recordId,
+    revision: positiveCount.optional(),
+    ownerActorId: actorId.optional(),
+  }),
+  z.strictObject({ operationId, action: recordAction, ...denied }),
+  z.strictObject({ operationId, action: recordAction, ...unknown }),
+])
 
 const receiptData = z.strictObject({
-  operationId: opaqueId,
-  receiptId: opaqueId,
+  operationId,
+  receiptId: opaqueId('receipt'),
   state: z.enum(['pending', 'accepted', 'unknown', 'failed']),
-  messageId: opaqueId.optional(),
-  childActorId: opaqueId.optional(),
-  recordId: opaqueId.optional(),
+  messageId: messageId.optional(),
+  childActorId: actorId.optional(),
+  recordId: recordId.optional(),
 })
 
 const budgetData = z.strictObject({
@@ -70,7 +80,7 @@ const budgetData = z.strictObject({
   spent: count,
   reserved: count,
   remaining: count,
-})
+}).refine(data => data.spent + data.reserved + data.remaining === data.limit)
 
 const stopData = z.strictObject({
   state: z.enum(['open', 'requested', 'draining', 'settled', 'unknown']),
@@ -102,48 +112,53 @@ const errorData = z.strictObject({
   phase: z.enum(['admission', 'delivery', 'persistence', 'replay', 'projection', 'stop']),
   retryable: z.boolean(),
   diagnostic: z.enum(['redacted', 'opaque']),
-  operationId: opaqueId.optional(),
+  operationId: operationId.optional(),
   retryCount: count.optional(),
 })
 
-const projectionData = z.strictObject({
-  projectionId: opaqueId,
-  revision: positiveCount,
-  capability,
-  result: z.enum(['ready', 'stale', 'unknown', 'denied']),
-  rowCount: count,
-  changedCount: count,
-})
+const projectionData = z.discriminatedUnion('capability', [
+  z.strictObject({
+    projectionId: opaqueId('projection'),
+    revision: positiveCount,
+    capability: granted,
+    result: z.enum(['ready', 'stale', 'unknown']),
+    rowCount: count,
+    changedCount: count,
+  }).refine(data => data.changedCount <= data.rowCount),
+  z.strictObject({ capability: z.literal('denied'), result: z.literal('denied') }),
+  z.strictObject({ capability: z.literal('unknown'), result: z.literal('unknown') }),
+])
 
 const envelope = {
   schemaVersion: z.literal(1),
-  streamId: opaqueId,
-  eventId: opaqueId,
-  previousEventId: opaqueId.nullable(),
+  streamId: opaqueId('stream'),
+  eventId,
+  previousEventId: eventId.nullable(),
   seq: positiveCount,
-  at: timestamp,
-  workspaceId: opaqueId,
-  runId: opaqueId,
-  actorId: opaqueId,
+  at: z.iso.datetime({ offset: true }),
+  workspaceId: opaqueId('workspace'),
+  runId: opaqueId('run'),
+  actorId,
   actorEpoch: positiveCount,
+  visibility,
 }
 
 export const meshEventSchema = z.discriminatedUnion('kind', [
-  z.strictObject({ ...envelope, kind: z.literal('network'), visibility, data: networkData }),
-  z.strictObject({ ...envelope, kind: z.literal('actor'), visibility, data: actorData }),
-  z.strictObject({ ...envelope, kind: z.literal('query'), visibility, data: queryData }),
-  z.strictObject({ ...envelope, kind: z.literal('contact'), visibility, data: contactData }),
-  z.strictObject({ ...envelope, kind: z.literal('record'), visibility, data: recordData }),
-  z.strictObject({ ...envelope, kind: z.literal('receipt'), visibility, data: receiptData }),
-  z.strictObject({ ...envelope, kind: z.literal('budget'), visibility, data: budgetData }),
-  z.strictObject({ ...envelope, kind: z.literal('stop'), visibility, data: stopData }),
-  z.strictObject({ ...envelope, kind: z.literal('error'), visibility, data: errorData }),
-  z.strictObject({ ...envelope, kind: z.literal('projection'), visibility, data: projectionData }),
-])
+  z.strictObject({ ...envelope, kind: z.literal('network'), data: networkData }),
+  z.strictObject({ ...envelope, kind: z.literal('actor'), data: actorData }),
+  z.strictObject({ ...envelope, kind: z.literal('query'), data: queryData }),
+  z.strictObject({ ...envelope, kind: z.literal('contact'), data: contactData }),
+  z.strictObject({ ...envelope, kind: z.literal('record'), data: recordData }),
+  z.strictObject({ ...envelope, kind: z.literal('receipt'), data: receiptData }),
+  z.strictObject({ ...envelope, kind: z.literal('budget'), data: budgetData }),
+  z.strictObject({ ...envelope, kind: z.literal('stop'), data: stopData }),
+  z.strictObject({ ...envelope, kind: z.literal('error'), data: errorData }),
+  z.strictObject({ ...envelope, kind: z.literal('projection'), data: projectionData }),
+]).refine(event => (event.seq === 1) === (event.previousEventId === null) && event.eventId !== event.previousEventId)
 
 export type MeshEvent = z.infer<typeof meshEventSchema>
 export type MeshEventKind = MeshEvent['kind']
-export type MeshEventData = MeshEvent['data']
+export type MeshEventData<K extends MeshEventKind = MeshEventKind> = Extract<MeshEvent, { kind: K }>['data']
 export type MeshEventVisibility = z.infer<typeof visibility>
 
 export const MESH_EVENT_KINDS = [
@@ -151,92 +166,61 @@ export const MESH_EVENT_KINDS = [
   'receipt', 'budget', 'stop', 'error', 'projection',
 ] as const satisfies readonly MeshEventKind[]
 
-export const MESH_EVENT_JSON_SCHEMA = z.toJSONSchema(meshEventSchema, { target: 'draft-2020-12' })
+export const MESH_EVENT_JSON_SCHEMA = z.toJSONSchema(meshEventSchema, { target: 'draft-2020-12', reused: 'ref' })
 
 export interface MeshEventValidationContext {
   readonly workspaceId: string
   readonly actorEpoch: number
   readonly streamId?: string
   readonly runId?: string
+  readonly actorId?: string
+  readonly visibility?: MeshEventVisibility
 }
 
-export interface MeshEventCreateInput {
-  readonly streamId: string
-  readonly eventId: string
-  readonly previousEventId?: string | null
-  readonly seq?: number
-  readonly at: string
-  readonly workspaceId: string
-  readonly runId: string
-  readonly actorId: string
-  readonly actorEpoch: number
-  readonly visibility: MeshEventVisibility
-  readonly kind: MeshEventKind
-  readonly data: MeshEventData
+export type MeshEventCreateInput = {
+  [E in MeshEvent as E['kind']]: Omit<E, 'schemaVersion' | 'previousEventId' | 'seq'>
+    & { previousEventId?: string | null, seq?: number }
+}[MeshEventKind]
+
+function checkedEvent(value: unknown): MeshEvent {
+  const result = meshEventSchema.safeParse(value)
+  // Raw validation issues can contain untrusted field names.
+  if (!result.success) throw new Error('invalid-event')
+  return result.data
 }
 
-function semanticCheck(event: MeshEvent): MeshEvent {
-  if (event.kind === 'network' && event.data.activeCount > event.data.memberCount) {
-    throw new Error('invalid network counts')
+/** Supply a trusted host context, never one derived from the incoming payload. */
+export function parseMeshEvent(value: unknown, context: MeshEventValidationContext): MeshEvent {
+  const event = checkedEvent(value)
+  if (!context || event.workspaceId !== context.workspaceId || event.actorEpoch !== context.actorEpoch) {
+    throw new Error('invalid-event')
   }
-  if (event.kind === 'budget'
-    && event.data.spent + event.data.reserved + event.data.remaining !== event.data.limit) {
-    throw new Error('invalid budget counts')
-  }
-  if (event.kind === 'projection' && event.data.changedCount > event.data.rowCount) {
-    throw new Error('invalid projection counts')
+  for (const key of ['streamId', 'runId', 'actorId', 'visibility'] as const) {
+    if (context[key] !== undefined && event[key] !== context[key]) throw new Error('invalid-event')
   }
   return event
-}
-
-function validateContext(event: MeshEvent, context?: MeshEventValidationContext): MeshEvent {
-  if (!context) return event
-  if (event.workspaceId !== context.workspaceId) throw new Error('cross-workspace event')
-  if (event.actorEpoch !== context.actorEpoch) throw new Error('stale actor epoch')
-  if (context.streamId !== undefined && event.streamId !== context.streamId) throw new Error('wrong event stream')
-  if (context.runId !== undefined && event.runId !== context.runId) throw new Error('wrong event run')
-  return event
-}
-
-export function parseMeshEvent(value: unknown, context?: MeshEventValidationContext): MeshEvent {
-  return validateContext(semanticCheck(meshEventSchema.parse(value)), context)
 }
 
 export function createMeshEvent(input: MeshEventCreateInput): MeshEvent {
-  return parseMeshEvent({
-    ...input,
-    schemaVersion: 1,
-    previousEventId: input.previousEventId ?? null,
-    seq: input.seq ?? 1,
-  })
+  const { seq = 1, previousEventId = null, ...rest } = input
+  return checkedEvent({ schemaVersion: 1, ...rest, previousEventId, seq })
 }
 
 export function parseMeshEventStream(
-  values: readonly unknown[],
-  context?: MeshEventValidationContext,
+  values: unknown,
+  context: MeshEventValidationContext,
 ): MeshEvent[] {
+  if (!Array.isArray(values) || !context) throw new Error('invalid-event')
   const events: MeshEvent[] = []
   const seen = new Set<string>()
-  let streamId: string | undefined
-  let workspaceId: string | undefined
-  let runId: string | undefined
-  let actorEpoch: number | undefined
   let previousEventId: string | null = null
 
-  for (let index = 0; index < values.length; index++) {
-    const event = parseMeshEvent(values[index], context)
-    if (event.seq !== index + 1 || event.previousEventId !== previousEventId) {
-      throw new Error('invalid replay sequence')
+  for (const value of values) {
+    // The validated first event pins every remaining scope field for the entire stream.
+    const event = parseMeshEvent(value, events[0] ?? context)
+    if (event.seq !== events.length + 1 || event.previousEventId !== previousEventId || seen.has(event.eventId)) {
+      throw new Error('replay-sequence')
     }
-    if (seen.has(event.eventId)) throw new Error('duplicate event id')
-    if (streamId !== undefined && event.streamId !== streamId) throw new Error('mixed event streams')
-    if (workspaceId !== undefined && event.workspaceId !== workspaceId) throw new Error('cross-workspace event stream')
-    if (runId !== undefined && event.runId !== runId) throw new Error('mixed event runs')
-    if (actorEpoch !== undefined && event.actorEpoch !== actorEpoch) throw new Error('mixed actor epochs')
-    streamId = event.streamId
-    workspaceId = event.workspaceId
-    runId = event.runId
-    actorEpoch = event.actorEpoch
     seen.add(event.eventId)
     events.push(event)
     previousEventId = event.eventId
@@ -260,5 +244,5 @@ export function canonicalMeshEventJson(value: unknown): string {
 }
 
 export function serializeMeshEvent(value: unknown): string {
-  return canonicalMeshEventJson(parseMeshEvent(value))
+  return canonicalMeshEventJson(checkedEvent(value))
 }
