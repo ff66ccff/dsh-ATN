@@ -137,7 +137,7 @@ async function persistedClone(kernel: Kernel, session: Session): Promise<StoredS
     stored.events,
     persisted.inheritedEventCount,
     stored.eventState,
-  ))
+  ), kernel.ctx.sessionData)
   return StoredSession.fromData(restoredData, { mode: 'restore' })
 }
 
@@ -396,17 +396,7 @@ test('maps a live subagent to its Principal and journals accepted events on the 
   assert.equal(adapter.events(root.session, 0).length, eventCount)
   assert.deepEqual(adapter.snapshot(root.session), runtime.snapshot())
 
-  await kernel.ctx.sessions.flush(root.session)
-  await using persisted = await kernel.ctx.sessionPersistence.open(root.id, 'read')
-  const stored = await persisted.read()
-  const restoredData = new ArraySessionData(checkSessionLog(
-    root.id,
-    persisted.header,
-    stored.events,
-    persisted.inheritedEventCount,
-    stored.eventState,
-  ))
-  const restored = StoredSession.fromData(restoredData, { mode: 'restore' })
+  const restored = await persistedClone(kernel, root.session)
   const restoredAdapter = new CceDshAdapter(kernel.ctx, runtime)
   try {
     await restoredAdapter.attachSession(restored)

@@ -153,10 +153,15 @@ test('keeps VAF snapshot folds host-only across Session projection and summary o
   assert.ok(mirrored.length > 0, 'host-only folds must preserve the Session mirror')
   assert.deepEqual(mirrored, f.runtime.events().map(event => event.hash))
   const mirrorRecords = f.root.session.snapshotEvents().filter(event => mirroredHash(event) !== undefined)
-  const cached = f.kernel.ctx.sessionProjections.viewCheckpoint({
-    vaf: { ver: 2, seq: SessionSeq(mirrorRecords.at(-1)!.seq), val: mirrored },
-    cce: { ver: 2, seq: SessionSeq(mirrorRecords.at(-1)!.seq), val: mirrored },
+  const row = { ver: 2, seq: SessionSeq(mirrorRecords.at(-1)!.seq), val: mirrored }
+  const release = f.kernel.ctx.provide('sessionProjectionCache', {
+    checkpointRowsForHeader: () => ({ vaf: row, cce: row }),
   })
+  t.after(release)
+  const checkpoint = f.kernel.ctx.sessionProjections.getProjectionsFromCache(f.root.session.header)
+  assert.ok(checkpoint, 'the persisted checkpoint must be decoded')
+  assert.equal(checkpoint.meta.vaf?.seq, row.seq, 'the host must have folded the cached VAF row')
+  const cached = checkpoint.values
   assert.equal(Object.hasOwn(cached, 'vaf'), false, 'persisted VAF checkpoint rows must not become wire values')
   assert.equal(Object.hasOwn(cached, 'cce'), false, 'persisted VAF alias checkpoint rows must not become wire values')
 })

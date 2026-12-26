@@ -274,8 +274,9 @@ test('a clean adapter failure reaches the host error handler and a retry is chec
   const failures: string[] = []
   k.atn.installMeshCustody('mesh-net', { ...policy, current: () => valid })
   k.model.stream = async function* () { throw new Error('provider unavailable') }
-  k.ctx.on('agent/request-error', async ({ failure }, next) => {
-    failures.push(failure.message)
+  k.ctx.on('agent/request-finish', async ({ reason }, next) => {
+    if (reason.kind !== 'error') return next()
+    failures.push(reason.failure.message)
     if (!valid) return next()
     valid = false
     return { kind: 'retry' }
@@ -293,7 +294,10 @@ test('a terminal failure containing an unowned claim cannot reach the retry hand
   k.atn.installMeshCustody('mesh-net', { ...policy, owns: (_, channel) => channel === 'stream' })
   k.model.stream = async function* () { throw new Error(secret) }
   let failures = 0
-  k.ctx.on('agent/request-error', (_, next) => { failures++; return next() })
+  k.ctx.on('agent/request-finish', ({ reason }, next) => {
+    if (reason.kind === 'error' || reason.kind === 'aborted') failures++
+    return next()
+  })
   await drive(k.agent, 'public')
   assertRefused(k)
   assert.equal(failures, 0)
