@@ -85,6 +85,11 @@ test('locked offline matrix keeps native counterexamples, partial controls and r
   assert.ok(rows.H05.evidence.middlewareBodies > 0)
   assert.equal(rows.H05.evidence.providerBodies, 0)
   assert.equal(rows.H06.evidence.peak, 2)
+  const capacity = rows.H06.evidence
+  assert.equal(capacity.childRequests, 2)
+  assert.ok(capacity.rootRequests > 0)
+  assert.equal(capacity.rootStepSeqs.length, capacity.rootRequests)
+  assert.equal(capacity.requests, capacity.rootRequests + capacity.childRequests)
   assert.equal(rows.H06.evidence.limitRefusals, 1)
   assert.equal(new Set(rows.H06.events.map(e => e.session)).size, 2)
   assert.ok(rows.H07.evidence.lateRequests > 0)
@@ -111,6 +116,8 @@ test('locked offline matrix keeps native counterexamples, partial controls and r
     r => { r.results[9].evidence.notifications = 0 },
     r => { r.results[9].evidence.receiptsMatch = false },
     r => { r.results[5].evidence.servedChildren = 1 },
+    r => { r.results[5].evidence.requests = r.results[5].evidence.childRequests },
+    r => { r.results[5].evidence.rootStepSeqs = [] },
     ...[3, 9].map(i => r => {
       const { events, evidence } = r.results[i]
       evidence.acceptedSeq = events.find(e => e.session === evidence.recipientSession &&
