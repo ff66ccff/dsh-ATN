@@ -340,3 +340,35 @@ test('missing final confirmation and lost tool receipts are never successful or 
   assert.equal(result.trace.find(row => row.kind === 'tool')?.result, 'unknown')
   assert.doesNotMatch(JSON.stringify(result), /private/)
 })
+
+test('the runner gets a separate stable call id, never as model content, with detailed usage if measured', async () => {
+  const ids: string[] = []
+  const meter = { ...usage, cacheReadTokens: 2, cacheWriteTokens: 1, reasoningTokens: 1 }
+  for (let trial = 0; trial < 2; trial++) {
+    let sent = 0
+    const f = fixture(async (request, _, id) => {
+      ids.push(id)
+      assert.match(id, /^[a-f0-9]{64}$/)
+      assert.doesNotMatch(JSON.stringify(request), new RegExp(id + '|req1'))
+      return { ...(++sent === 1 ? tool('query', { view: 'peers' }) : finish()), usage: meter }
+    })
+    const result = await runMeshArm(f.input)
+    assert.equal(result.status, 'submitted')
+    assert.equal(result.usage.tokens, 16)
+    assert.deepEqual(result.trace.find(row => row.kind === 'model')?.usage, meter)
+    assert.ok(!JSON.stringify(result).includes(ids[0]))
+  }
+  assert.deepEqual(ids.slice(0, 2), ids.slice(2))
+  assert.notEqual(ids[0], ids[1])
+})
+
+test('invalid usage subdivisions cannot authorize publication or return the reservation', async () => {
+  for (const detail of [{ cacheReadTokens: 4, cacheWriteTokens: 2 }, { reasoningTokens: 4 }]) {
+    const f = fixture(async () => ({ ...finish(), usage: { ...usage, ...detail } }))
+    const result = await runMeshArm(f.input)
+    assert.equal(result.status, 'unknown')
+    assert.equal(result.costMicroUsd, null)
+    assert.equal(f.ledger.snapshot().spent.tokens, 100)
+    assert.deepEqual(f.answers, [])
+  }
+})
