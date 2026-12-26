@@ -28,3 +28,7 @@ The earlier missing peers and SessionAgent.create diagnostic did not recur.
 This run targets core APIs only. Sidebar 0.36.0 declares
 `>=0.3.0-rc.1 <0.4.0` and remains outside the supported joint matrix.
 No change to production Mesh activation or historical results is intended.
+
+## Offline integration imports
+
+`node --import tsx/esm --test tests/integration/fixed-context.test.ts tests/integration/information-boundary.test.ts tests/integration/cce/dsh-adapter.test.ts tests/integration/vaf/dsh-adapter.test.ts tests/integration/mesh/custody-plugin.test.ts tests/integration/experiment-telemetry.test.ts` failed to load all six files before any test ran. The published dsh-app-boot imports @deepseek-ai/cordis-plugin-group and dsh-session-query imports @deepseek-ai/dsh-session-title. Both raised ERR_MODULE_NOT_FOUND with the legacy peer install. A separate import of dsh-api-session-controller covers the controller-side dependencies.
