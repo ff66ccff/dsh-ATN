@@ -19,7 +19,8 @@ import { Context, Service } from '@deepseek-ai/cordis'
 import type { Agent, AgentHandle } from '@deepseek-ai/dsh-agent'
 import type { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
-import { captureDelegatedPolicyOverrides, appendDelegatedPolicyOverrides } from '@deepseek-ai/dsh-subagent'
+import { captureDelegatedPolicyOverrides, appendDelegatedPolicyOverrides as appendPolicy, type DelegatedPolicyOverrides } from '@deepseek-ai/dsh-subagent'
+import type { WorkingDirectoryService } from '@deepseek-ai/dsh-working-directory'
 import { createScope, type Scope } from '@deepseek-ai/dsh-scope'
 import type {} from '@deepseek-ai/dsh-storage-domain'
 import type {} from '@deepseek-ai/dsh-agent-preset-registry'
@@ -68,6 +69,34 @@ import { weightAt } from './substrate-ranking.ts'
 import { substrateReadView, type SubstrateReadPolicy } from './substrate-read-policy.ts'
 import { installMeshCustodyMiddleware } from './mesh/custody/plugin.ts'
 import type { CustodyPolicy } from './mesh/custody/guard.ts'
+
+type SelectedHost = NonNullable<ReturnType<WorkingDirectoryService['host']>> | null
+type LocalDelegation = {
+  inherited: DelegatedPolicyOverrides
+  append: (session: Agent['session'], policy: DelegatedPolicyOverrides) => void
+}
+type HostDelegation = {
+  inherited: DelegatedPolicyOverrides & { readonly execHosts: { readonly host: SelectedHost } | undefined }
+  append: (ctx: Context, session: Agent['session'], policy: DelegatedPolicyOverrides) => void
+}
+
+// The 0.4 SDK always captures its own execHosts field, even without a mounted policy.
+// Keep the writer paired with the capture from the same SDK.
+function hasHostPolicy(seed: LocalDelegation | HostDelegation): seed is HostDelegation {
+  return Object.hasOwn(seed.inherited, 'execHosts')
+}
+
+function captureDelegation(agent: Agent): LocalDelegation | HostDelegation {
+  return { inherited: captureDelegatedPolicyOverrides(agent), append: appendPolicy }
+}
+
+function requiresHostDelegation(agent: Agent): boolean {
+  const directory = agent.ctx.get('workingDirectory')
+  // An unmounted projection must not hide a selection committed before a restart.
+  const selected = directory ? directory.host(agent.session)
+    : agent.session.snapshotEvents().findLast(event => event.type === 'workspace-root/change')?.data.host
+  return selected !== undefined || agent.ctx.get('execHostPolicy') !== undefined
+}
 
 function currentModelRoute(agent: Agent): NodeRecord['modelRoute'] {
   const selection = agent.model.current()
@@ -1086,7 +1115,8 @@ export class AtnRuntime extends Service<Config> {
 
     // Capture the inherited policy BEFORE the first await, so a later permission
     // change on the creator cannot widen the child.
-    const inherited = captureDelegatedPolicyOverrides(agent)
+    const delegation = captureDelegation(agent)
+    const unsupportedHost = !hasHostPolicy(delegation) && requiresHostDelegation(agent)
     const presets = agent.ctx.get('agentPresets')
     const presetId = presets?.composedPreset(agent.ctx) ?? null
     const route = currentModelRoute(agent)
@@ -1109,6 +1139,9 @@ export class AtnRuntime extends Service<Config> {
       }
       assertNodeCapacity(current, current.limits)
       this.admitOutbound(current, currentCreator, { channel: 'spawn', input })
+      if (unsupportedHost) {
+        throw new AtnRefusal('exec-host-unavailable', 'execution host delegation requires working-directory.setHost and host policy inheritance')
+      }
       assertTaskReferences(current, { ...input, requesterId: creator.id })
       // The initial task is part of the same spawn: refuse before creating an
       // Agent when the task quota cannot hold it.
@@ -1134,7 +1167,7 @@ export class AtnRuntime extends Service<Config> {
               leaseDeadlineAt: now + leaseMs,
               modelRoute: route,
               presetId,
-              permissionSeed: inherited as unknown,
+              permissionSeed: delegation.inherited,
               isEntry: false,
               stepsUsed: 0,
               creationState: 'pending',
@@ -1168,12 +1201,19 @@ export class AtnRuntime extends Service<Config> {
           // has since changed. Ownership remains with ATN, not the creator.
           const joined = presets?.composeFrom(agentCtx, agent.ctx) ?? null
           if (joined !== presetId) throw new AtnRefusal('preset-changed', 'creator preset changed during node creation')
+          if (!hasHostPolicy(delegation)) {
+            delegation.append(child.session, delegation.inherited)
+            return
+          }
           // The policy seeds the allowed hosts. The working directory owns the selection.
+          const { inherited, append: appendDelegatedPolicyOverrides } = delegation
           const selected = inherited.execHosts?.host
-          const directory = agentCtx.get('workingDirectory')
-          if (selected && !directory) throw new Error('delegating an execution host requires the working-directory service')
+          const directory: WorkingDirectoryService & {
+            setHost?(child: Agent, host: SelectedHost, signal: AbortSignal): Promise<void>
+          } | undefined = agentCtx.get('workingDirectory')
+          if (selected && !directory?.setHost) throw new Error('delegating an execution host requires the working-directory service')
           appendDelegatedPolicyOverrides(agentCtx, child.session, inherited)
-          if (directory && selected !== undefined) await directory.setHost(child, selected, signal)
+          if (directory?.setHost && selected !== undefined) await directory.setHost(child, selected, signal)
         },
       })
     } catch (error) {
