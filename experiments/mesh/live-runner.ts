@@ -92,6 +92,22 @@ class Semaphore {
 }
 const physical = new Semaphore(8)
 
+// Pilot v1 has its own two-arm schedule and allows unpriced calls. Share the
+// physical pool with v2, keeping the permit until even a cancelled send settles.
+export async function runPilotAttempt<T>(signal: AbortSignal, send: () => Promise<T>) {
+  const release = await physical.acquire(signal)
+  if (signal.aborted) {
+    release()
+    throw stopped
+  }
+  const work = Promise.resolve().then(() => {
+    if (signal.aborted) throw stopped
+    return send()
+  })
+  work.then(release, release)
+  return interruptible(work, signal)
+}
+
 function interruptible<T>(work: Promise<T>, signal: AbortSignal) {
   // Allow an abort-aware client to supply its final usage before giving up.
   return new Promise<T>((resolve, reject) => {

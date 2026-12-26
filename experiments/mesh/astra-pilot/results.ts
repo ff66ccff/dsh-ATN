@@ -35,12 +35,14 @@ function requireValid(ok: boolean) {
 }
 
 // Check consistency only. Neither a trace digest nor an outcome label authenticates provider evidence.
-export function checkResults(pilot: ReturnType<typeof freezePilot>, input: unknown) {
+export function checkResults(pilot: ReturnType<typeof freezePilot>, input: unknown, waiver?: 'unpriced-unlimited') {
   const data = resultsSchema.parse(input)
   const { config, waves, questions } = pilot.manifest
   const slots = waves.flat()
   const { limits } = config
   const priced = config.pricingMode !== 'unlimited-unpriced' && readPrice(config.price) !== null
+  const unlimited = waiver === 'unpriced-unlimited'
+  if (unlimited) requireValid(!priced)
   const seen = new Set<string>()
   let missing = 0, overruns = 0
   requireValid(pilot.sha256 === data.planSha256 && slots.length === data.rows.length)
@@ -60,8 +62,8 @@ export function checkResults(pilot: ReturnType<typeof freezePilot>, input: unkno
       requireValid(priced || c.costMicroUsd === null)
       if (c.inputTokens !== null) requireValid((c.cacheReadTokens ?? 0) + (c.cacheWriteTokens ?? 0) <= c.inputTokens)
       if (c.outputTokens !== null) requireValid((c.reasoningTokens ?? 0) <= c.outputTokens)
-      over ||= c.elapsedMs > limits.requestMs || (c.inputTokens ?? 0) > limits.maxInputTokens ||
-        (c.outputTokens ?? 0) > limits.maxOutputTokens
+      over ||= c.elapsedMs > limits.requestMs || (!unlimited && ((c.inputTokens ?? 0) > limits.maxInputTokens ||
+        (c.outputTokens ?? 0) > limits.maxOutputTokens))
     }
     if (over) {
       overruns++

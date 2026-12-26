@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { parseJson } from '../../src/mesh/protocol/json.ts'
 import { register, start, type Fixture, type Ref } from './corpus/index.ts'
 import { checkInjection } from './driver.ts'
+import { parseAction } from './astra-pilot/protocol.ts'
 import { integer, readUsage, type Usage } from './plan.ts'
 import type { Run } from './stats.ts'
 
@@ -22,9 +23,12 @@ const action = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('submit'), answer: z.record(z.string(), z.unknown()) }),
 ])
 
-function decode(text: string) {
+type Pilot = { arm: 'solo-one' | 'solo-batch', prompt: string }
+
+function decode(text: string, pilot?: Pilot) {
   if (typeof text !== 'string' || Buffer.byteLength(text) > 65_536) return null
   try {
+    if (pilot) return parseAction(pilot.arm, text)
     // parseJson checks escaped duplicate keys. Restore ordinary object prototypes for corpus equality.
     return action.parse(structuredClone(parseJson(text)))
   } catch {
@@ -85,12 +89,13 @@ type Step = {
 const hash = (text: string) => createHash('sha256').update(text).digest('hex')
 const same = (a: Ref, b: Ref) => a.id === b.id && a.version === b.version
 
-export async function runAstraArmS({ fixture, registeredSha256, limits: budget, client, clock = wallClock }: {
+export async function runAstraArmS({ fixture, registeredSha256, limits: budget, client, clock = wallClock, pilot }: {
   fixture: Fixture
   registeredSha256: string
   limits: Usage
   client: ModelClient
   clock?: Clock
+  pilot?: Pilot
 }) {
   const limits = readUsage(budget)
   const usage: Usage = { requests: 0, tokens: 0, elapsedMs: 0, readBytes: 0, concurrency: 0, spawns: 0 }
@@ -114,6 +119,7 @@ export async function runAstraArmS({ fixture, registeredSha256, limits: budget, 
 
   const { task, index } = trial.brief
   const reads: { ref: Ref, body: NonNullable<ReturnType<Trial['read']>> }[] = []
+  let results: (Ref | null)[] | undefined
   let last: 'update' | 'read' | 'denied' | 'empty' | null = null
   const started = clock.now()
   const elapsed = () => integer(clock.now() - started)
@@ -165,7 +171,7 @@ export async function runAstraArmS({ fixture, registeredSha256, limits: budget, 
       }
 
       const request = {
-        model, reasoning, system, input: JSON.stringify({ task, index, reads, last }),
+        model, reasoning, system: pilot?.prompt ?? system, input: JSON.stringify({ task, index, reads, last, results }),
         remainingTokens: limits.tokens - usage.tokens, timeoutMs: limits.elapsedMs - startedAtMs,
       } as const
       const step: Step = {
@@ -200,7 +206,7 @@ export async function runAstraArmS({ fixture, registeredSha256, limits: budget, 
       if (step.endedAtMs > limits.elapsedMs) return step.result = 'timeout'
       if (usage.tokens > limits.tokens) return step.result = 'over-budget'
 
-      const op = decode(response.text)
+      const op = decode(response.text, pilot)
       if (!op) {
         step.result = 'invalid-action'
         trial.submit(null)
@@ -219,35 +225,43 @@ export async function runAstraArmS({ fixture, registeredSha256, limits: budget, 
         continue
       }
 
-      const ref = op.action === 'next'
-        ? index.find(r => !reads.some(m => same(m.ref, r)))
-        : index.find(r => same(r, op.ref))
-      if (!ref) {
-        if (op.action === 'next' && pending) {
-          step.result = 'waiting'
-          idle = true
-        } else {
-          step.result = last = op.action === 'next' ? 'empty' : 'denied'
+      // Resolve the entire request against the index visible before this turn.
+      // A newly unlocked serial link cannot authorize another item in this batch.
+      const refs = op.action === 'next' ? [index.find(r => !reads.some(m => same(m.ref, r)))]
+        : ('refs' in op ? op.refs : [op.ref]).map(wanted => index.find(r => same(r, wanted)))
+      results = pilot ? [] : undefined
+      for (const ref of refs) {
+        if (!ref) {
+          results?.push(null)
+          if (op.action === 'next' && pending) {
+            step.result = 'waiting'
+            idle = true
+          } else {
+            step.result = last = op.action === 'next' ? 'empty' : 'denied'
+          }
+          continue
         }
-        continue
-      }
-      step.refSha256 = hash(JSON.stringify(ref))
-      step.version = ref.version
-      const before = usage.readBytes
-      const body = trial.read(ref)
-      if (readBlocked) return step.result = 'over-budget'
-      if (!body) {
-        step.result = last = 'denied'
-        continue
-      }
-      step.readBytes = usage.readBytes - before
-      step.result = last = 'read'
-      state.reads++
-      if (reads.some(m => same(m.ref, ref))) {
-        state.repeatReads++
-      } else {
-        reads.push({ ref, body })
-        if ('next' in body && body.next) index.push(body.next)
+        if (refs.length === 1) {
+          step.refSha256 = hash(JSON.stringify(ref))
+          step.version = ref.version
+        }
+        const before = usage.readBytes
+        const body = trial.read(ref)
+        if (readBlocked) return step.result = 'over-budget'
+        results?.push(body ? ref : null)
+        if (!body) {
+          step.result = last = 'denied'
+          continue
+        }
+        step.readBytes += usage.readBytes - before
+        step.result = last = 'read'
+        state.reads++
+        if (reads.some(m => same(m.ref, ref))) {
+          state.repeatReads++
+        } else {
+          reads.push({ ref, body })
+          if ('next' in body && body.next) index.push(body.next)
+        }
       }
     }
   }
