@@ -21,3 +21,21 @@ export type {
   TraceRoute,
 } from './context-meter.ts'
 export * from './ledger/index.ts'
+export {
+  MESH_EVENT_JSON_SCHEMA,
+  MESH_EVENT_KINDS,
+  canonicalMeshEventJson,
+  createMeshEvent,
+  meshEventSchema,
+  parseMeshEvent,
+  parseMeshEventStream,
+  serializeMeshEvent,
+} from './events.ts'
+export type {
+  MeshEvent,
+  MeshEventCreateInput,
+  MeshEventData,
+  MeshEventKind,
+  MeshEventValidationContext,
+  MeshEventVisibility,
+} from './events.ts'

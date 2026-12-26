@@ -60,6 +60,24 @@ export type {
 } from './mesh/index.ts'
 export type { MeshObserverSource, MeshObserverBinding, MeshObserverHistory } from './mesh/observer.ts'
 export type { MeshSnapshot } from './mesh/observer-schema.ts'
+export {
+  MESH_EVENT_JSON_SCHEMA,
+  MESH_EVENT_KINDS,
+  canonicalMeshEventJson,
+  createMeshEvent,
+  meshEventSchema,
+  parseMeshEvent,
+  parseMeshEventStream,
+  serializeMeshEvent,
+} from './mesh/index.ts'
+export type {
+  MeshEvent,
+  MeshEventCreateInput,
+  MeshEventData,
+  MeshEventKind,
+  MeshEventValidationContext,
+  MeshEventVisibility,
+} from './mesh/index.ts'
 
 /**
  * Cordis service plugin for the ATN runtime.
