@@ -307,6 +307,22 @@ export function createCustodyGuard(policy: CustodyPolicy) {
           check(!signal?.aborted)
           chunks.push(snapshot(chunk, budget))
         }
+        // DSH normalizes adapter throws to a standalone finish. Keep the
+        // host's retry path only for checked failures without a partial reply.
+        const only = chunks.length === 1 ? chunks[0] : undefined
+        if (record(only) && only.type === 'finish' && record(only.reason)
+          && (only.reason.kind === 'error' || only.reason.kind === 'aborted')) {
+          const failure = only.reason.failure
+          check(Object.keys(only).length === 2 && Object.keys(only.reason).length === 2)
+          check(record(failure) && typeof failure.code === 'string' && typeof failure.message === 'string')
+          check(Object.keys(failure).every(key =>
+            ['code', 'message', 'status', 'providerRetryAfterMs', 'requestId', 'offloadImages'].includes(key)))
+          for (const channel of ['diagnostic', 'error'] as const) {
+            inspectClaims(only, channel, policy)
+            check(current(channel))
+          }
+          return await publish('stream', chunks, sink, signal)
+        }
         const blocks = finalBlocks(chunks)
         const visibleText = blocks.flatMap(block =>
           record(block) && block.type === 'text' && typeof block.text === 'string' ? [block.text] : [])
