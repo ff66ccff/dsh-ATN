@@ -50,7 +50,7 @@ export async function team(t: TestContext, native = false, authorize: (caller: A
   const agentOptions = { provider: 'fixture', model: 'script' }
   const id = SessionId('t4-root')
   let handle = await ctx.agents.create({ sessionId: id, meta: { cwd }, agentOptions })
-  const resources = peerResources(ctx, handle.agent, 't4')
+  const resources = peerResources(ctx, () => handle.agent, 't4')
   const mesh = new MeshRuntime<Agent>({
     resolveName: (a, name, signal) => ctx.subagents.resolveName(a, name, signal),
     sendMessage: (a, id, content, signal) =>
@@ -76,7 +76,6 @@ export async function team(t: TestContext, native = false, authorize: (caller: A
   async function resume() {
     await handle.dispose()
     handle = await ctx.agents.resume({ resumeSessionId: id, agentOptions })
-    resources.root = handle.agent
   }
   async function remount() {
     await remove()
