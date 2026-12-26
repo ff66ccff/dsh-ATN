@@ -1,6 +1,6 @@
 # Astra 单人实跑
 
-在合并 transport 和 runner 的同一检出根目录执行。先离线冻结并独立保存计划路径与摘要。每批单独创建，保持三波顺序，每波四格。预演无请求。
+在合并 transport 和 runner 的同一检出根目录执行。先离线冻结并独立保存计划路径与摘要。每批单独创建，登记格按三波展开后的顺序进入全局 8 槽位池，预演无请求并报告 `concurrency=8`。
 
 ```powershell
 $base = Join-Path $env:TEMP ('astra-solo-' + [guid]::NewGuid())
