@@ -79,7 +79,7 @@ export interface LedgerTotals {
 export type LedgerScopeSelector = Partial<LedgerScope> & Pick<LedgerScope, 'treeId'>
 
 export interface LedgerSnapshot {
-  readonly version: 1
+  readonly version: 1 | 2
   readonly limits: LedgerLimits
   readonly priceBook: PriceBook
   readonly spent: ResourceUsage
@@ -157,7 +157,39 @@ function cloneUsage(value: ResourceUsage): ResourceUsage {
   return { ...value }
 }
 
-function addUsage(left: ResourceUsage, right: ResourceUsage): ResourceUsage {
+// Use each input's round-trip decimal spelling. Even Number.MIN_VALUE (5e-324)
+// fits this scale. Round only at the public boundary, never between operations.
+const COST_SCALE = 324
+type Balance = Omit<ResourceUsage, 'externalCost'> & { readonly externalCost: bigint }
+
+function costUnits(cost: number): bigint {
+  if (cost === 0) return 0n
+  const [mantissa, exponent = '0'] = cost.toString().split('e')
+  const [whole, fraction = ''] = mantissa.split('.')
+  const shift = COST_SCALE + Number(exponent) - fraction.length
+  return BigInt(whole + fraction) * 10n ** BigInt(shift)
+}
+
+function toBalance(value: ResourceUsage): Balance {
+  return { ...value, externalCost: costUnits(value.externalCost) }
+}
+
+function toUsage(value: Balance): ResourceUsage {
+  return { ...value, externalCost: Number(`${value.externalCost}e-${COST_SCALE}`) }
+}
+
+// A caller must be able to reserve the advertised remainder. If conversion
+// rounded up, use the preceding non-negative binary64 value.
+function availableUsage(value: Balance): ResourceUsage {
+  const usage = toUsage(value)
+  if (costUnits(usage.externalCost) <= value.externalCost) return usage
+  const amount = new Float64Array([usage.externalCost])
+  const bits = new BigUint64Array(amount.buffer)
+  bits[0] -= 1n
+  return { ...usage, externalCost: amount[0] }
+}
+
+function addUsage(left: Balance, right: Balance): Balance {
   return {
     tokens: left.tokens + right.tokens,
     requests: left.requests + right.requests,
@@ -167,7 +199,7 @@ function addUsage(left: ResourceUsage, right: ResourceUsage): ResourceUsage {
   }
 }
 
-function subtractUsage(left: ResourceUsage, right: ResourceUsage): ResourceUsage {
+function subtractUsage(left: Balance, right: Balance): Balance {
   return {
     tokens: left.tokens - right.tokens,
     requests: left.requests - right.requests,
@@ -181,7 +213,7 @@ function isZero(value: ResourceUsage): boolean {
   return DIMENSIONS.every((dimension) => value[dimension] === 0)
 }
 
-function fits(value: ResourceUsage, limit: ResourceUsage): boolean {
+function fits(value: Balance, limit: Balance): boolean {
   return DIMENSIONS.every((dimension) => value[dimension] <= limit[dimension])
 }
 
@@ -203,8 +235,9 @@ function assertUsage(value: ResourceUsage, name: string): void {
   }
   for (const dimension of DIMENSIONS) {
     const amount = value[dimension]
-    if (!Number.isFinite(amount) || amount < 0 || (INTEGER_DIMENSIONS.has(dimension) && !Number.isInteger(amount))) {
-      throw new LedgerError('invalid-input', `${name}.${dimension} must be a finite non-negative ${INTEGER_DIMENSIONS.has(dimension) ? 'integer' : 'number'}`)
+    const integer = INTEGER_DIMENSIONS.has(dimension)
+    if (!Number.isFinite(amount) || amount < 0 || (integer && !Number.isSafeInteger(amount))) {
+      throw new LedgerError('invalid-input', `${name}.${dimension} must be a non-negative ${integer ? 'safe integer' : 'finite number'}`)
     }
   }
 }
@@ -289,9 +322,9 @@ function validatePriceBook(priceBook: PriceBook): PriceBook {
   return copy
 }
 
-function validateOptions(options: ResourceLedgerOptions): { limits: LedgerLimits; priceBook: PriceBook } {
+function validateOptions(options: ResourceLedgerOptions): { limits: Balance; priceBook: PriceBook } {
   assertUsage(options.limits, 'limits')
-  return { limits: cloneUsage(options.limits), priceBook: validatePriceBook(options.priceBook ?? {}) }
+  return { limits: toBalance(options.limits), priceBook: validatePriceBook(options.priceBook ?? {}) }
 }
 
 function keyFrom(value: LedgerReservationRequest | string): string {
@@ -326,11 +359,11 @@ export function operationKey(request: Pick<LedgerReservationRequest, 'scope' | '
 }
 
 export class ResourceLedger {
-  private readonly limits: LedgerLimits
+  private readonly limits: Balance
   private readonly priceBook: PriceBook
   private readonly reservations = new Map<string, LedgerReservationRecord>()
-  private spent: ResourceUsage = zeroUsage()
-  private held: ResourceUsage = zeroUsage()
+  private spent = toBalance(zeroUsage())
+  private held = toBalance(zeroUsage())
 
   constructor(options: ResourceLedgerOptions) {
     const validated = validateOptions(options)
@@ -339,7 +372,7 @@ export class ResourceLedger {
   }
 
   static fromSnapshot(snapshot: LedgerSnapshot): ResourceLedger {
-    if (snapshot.version !== 1 || !Array.isArray(snapshot.reservations)) {
+    if ((snapshot.version !== 1 && snapshot.version !== 2) || !Array.isArray(snapshot.reservations)) {
       throw new LedgerError('invalid-snapshot', 'unsupported ledger snapshot')
     }
     const ledger = new ResourceLedger({ limits: snapshot.limits, priceBook: snapshot.priceBook })
@@ -347,7 +380,8 @@ export class ResourceLedger {
     if (!fits(addUsage(ledger.spent, ledger.held), ledger.limits)) {
       throw new LedgerError('invalid-snapshot', 'snapshot exceeds the hard limits')
     }
-    if (stableEncode(snapshot.spent) !== stableEncode(ledger.spent) || stableEncode(snapshot.held) !== stableEncode(ledger.held)) {
+    const { spent, held, available } = snapshot
+    if (stableEncode({ spent, held, available }) !== stableEncode(ledger.snapshotTotals(snapshot.version))) {
       throw new LedgerError('invalid-snapshot', 'snapshot totals do not match reservations')
     }
     return ledger
@@ -363,8 +397,8 @@ export class ResourceLedger {
       return { accepted: true, idempotent: true, key, record: cloneRecord(existing) }
     }
 
-    const candidate = addUsage(this.spent, addUsage(this.held, request.upperBound))
-    if (!fits(candidate, this.limits)) {
+    const nextHeld = addUsage(this.held, toBalance(request.upperBound))
+    if (!fits(addUsage(this.spent, nextHeld), this.limits)) {
       return { accepted: false, idempotent: false, key, reason: 'limit-exceeded', available: this.available() }
     }
 
@@ -382,7 +416,7 @@ export class ResourceLedger {
       terminalFingerprint: null,
     }
     this.reservations.set(key, record)
-    this.held = addUsage(this.held, request.upperBound)
+    this.held = nextHeld
     return { accepted: true, idempotent: false, key, record: cloneRecord(record) }
   }
 
@@ -397,7 +431,9 @@ export class ResourceLedger {
     }
 
     const measured = settlement.outcome === 'unknown' ? record.upperBound : settlement.usage ?? zeroUsage()
-    if (!fits(measured, record.upperBound)) {
+    const charge = toBalance(measured)
+    const upperBound = toBalance(record.upperBound)
+    if (!fits(charge, upperBound)) {
       throw new LedgerError('usage-exceeds-reservation', `usage for ${record.key} exceeds its reservation upper bound`)
     }
     if (settlement.outcome === 'success' && isZero(measured)) {
@@ -414,8 +450,8 @@ export class ResourceLedger {
       terminalFingerprint: fingerprint,
     }
     this.reservations.set(record.key, next)
-    this.held = subtractUsage(this.held, record.upperBound)
-    this.spent = addUsage(this.spent, measured)
+    this.held = subtractUsage(this.held, upperBound)
+    this.spent = addUsage(this.spent, charge)
     return { idempotent: false, record: cloneRecord(next) }
   }
 
@@ -435,18 +471,16 @@ export class ResourceLedger {
       terminalFingerprint: fingerprint,
     }
     this.reservations.set(record.key, next)
-    this.held = subtractUsage(this.held, record.upperBound)
+    this.held = subtractUsage(this.held, toBalance(record.upperBound))
     return { idempotent: false, record: cloneRecord(next) }
   }
 
   snapshot(): LedgerSnapshot {
     return {
-      version: 1,
-      limits: cloneUsage(this.limits),
+      version: 2,
+      limits: toUsage(this.limits),
       priceBook: validatePriceBook(this.priceBook),
-      spent: cloneUsage(this.spent),
-      held: cloneUsage(this.held),
-      available: this.available(),
+      ...this.snapshotTotals(2),
       reservations: [...this.reservations.values()].map(cloneRecord),
     }
   }
@@ -460,18 +494,41 @@ export class ResourceLedger {
     if (selector.actorId !== undefined && selector.runId === undefined) {
       throw new LedgerError('invalid-input', 'selector.actorId requires selector.runId')
     }
-    let spent = zeroUsage()
-    let held = zeroUsage()
+    let spent = toBalance(zeroUsage())
+    let held = toBalance(zeroUsage())
     for (const record of this.reservations.values()) {
       if (!matches(record.scope, selector)) continue
-      if (record.state === 'reserved') held = addUsage(held, record.upperBound)
-      else spent = addUsage(spent, record.usage)
+      if (record.state === 'reserved') held = addUsage(held, toBalance(record.upperBound))
+      else spent = addUsage(spent, toBalance(record.usage))
     }
-    return { spent, held, total: addUsage(spent, held) }
+    return { spent: toUsage(spent), held: toUsage(held), total: toUsage(addUsage(spent, held)) }
   }
 
   private available(): ResourceUsage {
-    return subtractUsage(this.limits, addUsage(this.spent, this.held))
+    return availableUsage(subtractUsage(this.limits, addUsage(this.spent, this.held)))
+  }
+
+  private snapshotTotals(version: LedgerSnapshot['version']) {
+    const spent = toUsage(this.spent)
+    const held = toUsage(this.held)
+    const available = this.available()
+    if (version === 2) return { spent, held, available }
+
+    // Validate v1 in its original reservation order, without a tolerance.
+    // Only the exact balances reconstructed by restore() are used for admission.
+    let spentCost = 0
+    let heldCost = 0
+    for (const record of this.reservations.values()) {
+      if (record.state === 'reserved') heldCost += record.upperBound.externalCost
+      else spentCost += record.usage.externalCost
+    }
+    const remaining = toUsage(this.limits).externalCost - (spentCost + heldCost)
+    if (remaining < 0) throw new LedgerError('invalid-snapshot', 'snapshot exceeds the hard limits')
+    return {
+      spent: { ...spent, externalCost: spentCost },
+      held: { ...held, externalCost: heldCost },
+      available: { ...available, externalCost: remaining },
+    }
   }
 
   private requireRecord(value: LedgerReservationRequest | string): LedgerReservationRecord {
@@ -511,7 +568,9 @@ export class ResourceLedger {
     if (record.key !== expectedKey || record.identity !== expectedIdentity) {
       throw new LedgerError('invalid-snapshot', `reservation ${record.key} identity does not match its content`)
     }
-    if (!fits(record.usage, record.upperBound)) {
+    const usage = toBalance(record.usage)
+    const upperBound = toBalance(record.upperBound)
+    if (!fits(usage, upperBound)) {
       throw new LedgerError('invalid-snapshot', `reservation ${record.key} usage exceeds its upper bound`)
     }
     if (!['reserved', 'settled', 'failed', 'cancelled', 'unknown', 'released'].includes(record.state)) {
@@ -523,8 +582,8 @@ export class ResourceLedger {
     if (record.state === 'reserved' && !isZero(record.usage)) {
       throw new LedgerError('invalid-snapshot', `reserved operation ${record.key} has settled usage`)
     }
-    if (record.state === 'reserved') this.held = addUsage(this.held, record.upperBound)
-    else this.spent = addUsage(this.spent, record.usage)
+    if (record.state === 'reserved') this.held = addUsage(this.held, upperBound)
+    else this.spent = addUsage(this.spent, usage)
     this.reservations.set(record.key, cloneRecord(record))
   }
 }
