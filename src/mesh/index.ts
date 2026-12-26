@@ -20,3 +20,4 @@ export type {
   TraceKind,
   TraceRoute,
 } from './context-meter.ts'
+export * from './ledger/index.ts'

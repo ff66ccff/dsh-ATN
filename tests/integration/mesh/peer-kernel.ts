@@ -6,7 +6,7 @@ import { SessionId } from '@deepseek-ai/dsh-session'
 import SessionQuery from '@deepseek-ai/dsh-session-query'
 import * as Spawn from '@deepseek-ai/dsh-subagent-spawn-in-process'
 import { ResourceLedger } from '../../../src/mesh/ledger/index.ts'
-import { MESH_EVIDENCE_NOT_OWNED, MeshRuntime, type MeshActor, type MeshPolicy, type MeshRef } from '../../../src/mesh/runtime.ts'
+import { MESH_EVIDENCE_NOT_OWNED, MeshRuntime, type MeshActor, type MeshPolicy, type MeshRef, type MeshResources } from '../../../src/mesh/runtime.ts'
 import { host, Script, type Reply } from './kernel.ts'
 
 // The native query engine implements point reads and restoration. No search index is configured.
@@ -139,7 +139,7 @@ export async function play(t: TestContext, { native = false, cold = false, scena
   names.set(root.id, R)
   workspaceIds.set(root.id, 'w1')
   audience.add(root.id)
-  const resources = peerResources(ctx, root, 't2')
+  const resources = peerResources(ctx, () => root, 't2')
   const policy = {
     resources,
     actorOf: (caller: Agent) => makeActor(caller.id),
@@ -333,12 +333,15 @@ export async function play(t: TestContext, { native = false, cold = false, scena
   return { starts, inbox, direct, results, requests, historyAttempts, events, emitted, usage, revoked: source.signal.aborted }
 }
 
-export function peerResources(ctx: Awaited<ReturnType<typeof host>>['ctx'], root: Agent, runId: string) {
+export function peerResources(
+  ctx: Awaited<ReturnType<typeof host>>['ctx'], root: () => Agent, runId: string,
+): MeshResources<Agent> & { ledger: ResourceLedger } {
   const ledger = new ResourceLedger({
     limits: { tokens: 0, requests: 24, derivations: 3, childSlots: 3, externalCost: 0 },
   })
   return {
-    root, runId, ledger, maxActiveChildren: 3, maxStarts: 3, stopSignal: new AbortController().signal,
+    get root() { return root() },
+    runId, ledger, stopSignal: new AbortController().signal,
     rootOf: (agent: Agent) => ctx.subagents.rootOf(agent),
     capacityOf: (agent: Agent) => ctx.subagents.capacityOf(agent),
     drain: (owner: Agent) => ctx.subagents.drainDescendants([owner]),
