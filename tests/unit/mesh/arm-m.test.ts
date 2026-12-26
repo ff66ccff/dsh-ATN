@@ -287,3 +287,56 @@ test('cancellation drains in-flight calls without publishing late tools or answe
   assert.equal(timed.status, 'timeout')
   assert.deepEqual(late.answers, [])
 })
+
+test('a mismatched grant or unusable stable key blocks even a tool-free dispatch', async () => {
+  for (const damage of ['actor', 'grantEpoch', 'request', 'bound']) {
+    const f = fixture(async () => finish())
+    const next = f.host.next
+    f.host.next = id => {
+      const { call, messages } = next(id)
+      const grant = { ...call.grant }
+      const operation = { ...call.operation }
+      if (damage === 'actor') grant.actorId = 'other'
+      if (damage === 'grantEpoch') grant.grantEpoch++
+      if (damage === 'request') operation.requestId = 'invalid id'
+      if (damage === 'bound') operation.upperBound = Infinity
+      return { messages, call: { ...call, grant, operation } }
+    }
+    const result = await runMeshArm(f.input)
+    assert.equal(result.status, 'refused')
+    assert.equal(result.usage.requests, 0)
+    assert.deepEqual(f.answers, [])
+  }
+})
+
+test('submission cannot mask a late sibling overrun or unconfirmed metering', async () => {
+  for (const unknown of [false, true]) {
+    let first = true
+    const f = fixture(async ({ messages }) => {
+      if (first) { first = false; return invite() }
+      if (messages[1].content === 'root') return finish()
+      await delay(5)
+      if (unknown) throw new Error('unconfirmed')
+      return { ...finish(), usage: { ...usage, outputTokens: 45 } }
+    })
+    const result = await runMeshArm(f.input)
+    assert.equal(result.status, unknown ? 'unknown' : 'over-budget')
+    assert.equal(result.usage.requests, 3)
+    assert.equal(result.usage.tokens, unknown ? 116 : 66)
+    assert.equal(result.costMicroUsd, unknown ? null : 6)
+    assert.equal(f.ledger.snapshot().held.tokens, 0)
+  }
+})
+
+test('missing final confirmation and lost tool receipts are never successful or retried', async () => {
+  const missing = fixture(async () => finish())
+  missing.host.commit = () => ({ ok: true } as ReturnType<MeshHost['commit']>)
+  assert.equal((await runMeshArm(missing.input)).status, 'unknown')
+  const lost = fixture(async () => invite())
+  lost.host.commit = () => { throw Error('private') }
+  const result = await runMeshArm(lost.input)
+  assert.equal(result.status, 'unknown')
+  assert.equal(result.usage.requests, 1)
+  assert.equal(result.trace.find(row => row.kind === 'tool')?.result, 'unknown')
+  assert.doesNotMatch(JSON.stringify(result), /private/)
+})
