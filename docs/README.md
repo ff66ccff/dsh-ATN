@@ -19,6 +19,7 @@
 - [Research](specs/autonomous-mesh/research.md) · [Design](specs/autonomous-mesh/design.md) · [Spec](specs/autonomous-mesh/spec.md)
 - [Tasks](specs/autonomous-mesh/tasks.md) · [Review](specs/autonomous-mesh/review.md) · [Theory](specs/autonomous-mesh/theory.md)
 - [T1 admission](specs/autonomous-mesh/t1-admission.md) · [T2 native peer routing](specs/autonomous-mesh/t2-report.md)
+- [宿主历史读取授权原型与离线验证](specs/autonomous-mesh/dsh-history-authorization-poc.md)
 - [架构入口](architecture/README.md)
 
 ### 计数和版本的历史口径
