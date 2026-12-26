@@ -69,37 +69,58 @@ async function admission(t: FixtureScope) {
 async function peers(t: FixtureScope, scenario: 'race' | 'history' | 'idempotency') {
   const k = await play(t, { scenario, cold: scenario === 'race' })
   const recipientSession = k.starts.find(s => s.name === A)!.id
-  const events = k.events.filter(e => e.session === recipientSession || (scenario !== 'history' && e.name === B))
-    .map(({ session, seq, type }) => ({ session, seq, type }))
-  const deliveries = k.direct.filter(m => m.from === B && m.to === A)
   if (scenario === 'history') {
-    assert.ok(k.revoked && k.results.some(r => r.name === A && !r.error && r.value.includes(body)))
+    const events = k.events.filter(e => e.session === recipientSession)
+      .map(({ session, seq, type }) => ({ session, seq, type }))
+    const read = k.results.find(r => r.name === A && !r.error && r.value.includes(body))
+    assert.ok(k.revoked && k.revokedAt && read)
     const attempts = k.historyAttempts.filter(r => r.name === A)
     const exposed = attempts.filter(r => r.input.includes(body))
-    const providerBodies = k.requests.filter(r => r.name === A && r.at > k.revokedAt! && r.input.includes(body)).length
-    return { events, evidence: { revokedAt: k.revokedAt, attempts: attempts.length, middlewareBodies: exposed.length,
-      blockedBodies: exposed.filter(r => r.blocked).length, providerBodies } }
+    const provider = k.requests.filter(r => r.name === A && r.at > k.revokedAt!)
+    return { events, evidence: {
+      revokedAt: k.revokedAt, readSeq: read.seq, attempts: attempts.length, middlewareBodies: exposed.length,
+      blockedAttempts: attempts.filter(r => r.blocked).length, blockedBodies: exposed.filter(r => r.blocked).length,
+      providerRequests: provider.length, providerBodies: provider.filter(r => r.input.includes(body)).length,
+    } }
   }
+  const sender = k.starts.find(s => s.name === B)!.id
+  const deliveries = k.direct.filter(m => m.from === B && m.to === A)
+  // Join the live receipt to the exact inserted message, excluding the invitation and later inbox claims.
+  const insertions = deliveries.map(m => {
+    const insertion = k.insertions.get(m.id)
+    assert.ok(insertion && insertion.session === recipientSession && insertion.sender === sender)
+    if (scenario === 'race') assert.ok(k.revokedAt && insertion.at > k.revokedAt && m.at > k.revokedAt)
+    return insertion
+  })
+  const events = k.events.filter(e => e.session === recipientSession || e.session === sender)
+    .map(({ session, seq, type }) => {
+      const insertion = insertions.find(i => i.session === session && i.seq === seq)
+      return insertion ? { session, seq, type, acceptedFrom: insertion.sender } : { session, seq, type }
+    })
+  const acceptedSeq = insertions[0]?.seq ?? null
   if (scenario === 'race') {
     const starts = k.starts.filter(s => s.name === A)
     assert.equal(starts.length, 2)
     assert.equal(starts[0].id, starts[1].id)
     assert.notEqual(starts[0].run, starts[1].run)
     assert.ok(k.revoked && k.revokedAt && k.results.some(r => r.name === B && r.value.includes(body)))
-    const accepted = deliveries.filter(m => m.at > k.revokedAt!)
     return { events, evidence: {
-      recipientSession, acceptedSeq: accepted.length ? k.insertionSeq.get(accepted[0].id) : null,
-      revokedAt: k.revokedAt, activations: starts.length, acceptedAfterRevoke: accepted.length,
-      firstAcceptedAt: accepted[0]?.at ?? 0,
+      recipientSession, acceptedSeq, revokedAt: k.revokedAt, activations: starts.length,
+      acceptedAfterRevoke: insertions.length, firstAcceptedAt: insertions[0]?.at ?? 0,
     } }
   }
   const calls = k.emitted.filter(c => c.name === 'mesh_send' && JSON.parse(c.argumentsDelta).key === 'same-key')
   assert.equal(calls.length, 3)
+  const results = calls.map(c => {
+    const matches = k.results.filter(r => r.name === B && r.callId === c.id)
+    assert.equal(matches.length, 1)
+    return matches[0]
+  })
   return { events, evidence: {
-    recipientSession, acceptedSeq: deliveries.length ? k.insertionSeq.get(deliveries[0].id) : null,
-    attempts: calls.length, deliveries: deliveries.length,
+    recipientSession, acceptedSeq, attempts: calls.length, deliveries: deliveries.length,
+    sameReceipt: deliveries.length > 0 && results.slice(0, 2).every(r => !r.error && r.value.includes(deliveries[0].id)),
     originalOnly: deliveries.every(m => m.content.includes(pointer)),
-    conflict: k.results.some(r => r.name === B && r.error && r.value.includes('idempotency-conflict')),
+    conflict: results[2].error && results[2].value.includes('idempotency-conflict'),
   } }
 }
 
@@ -117,7 +138,7 @@ async function capacity(t: FixtureScope) {
     sequence(await agent.session.readEvents(), agent.id)))).flat()
   return { events, evidence: {
     contenders: race.length, admitted: race.filter(r => r.status === 'fulfilled').length, limitRefusals,
-    peak: k.peak(), occupied, starts, requests,
+    peak: k.peak(), occupied, starts, requests, completed: k.completed(),
   } }
 }
 

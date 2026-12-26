@@ -10,7 +10,8 @@ const fixture = join(root, 'tests/integration/mesh')
 const script = 'scripts/probe-mesh-host.mjs'
 const dsh = '0.4.0-alpha.1'
 const cordis = '4.2.2-alpha.3'
-const schema = 'mesh-host-probes/v1'
+const schema = 'mesh-host-probes/v2'
+const upstreamPrototype = 'unverified'
 
 // Each predicate describes a bounded observation. A counterexample can refute the
 // requirement, but none of these controls alone proves an entire host contract.
@@ -41,7 +42,7 @@ const specs = {
     limits: 'Two live roots only. Descendant binding and invalidation at commit require a host binding version.',
   },
   H04: {
-    entry: 'subagent/start / Subagents.sendMessage / agent/inbox/inserted',
+    layer: 'mesh-adapter', entry: 'subagent/start / Subagents.sendMessage / agent/inbox/spliced / agent/inbox/inserted',
     counts: 'revokedAt activations acceptedAfterRevoke firstAcceptedAt',
     control: e => e.activations === 2 && e.revokedAt > 0 &&
       (e.acceptedAfterRevoke ? e.firstAcceptedAt > e.revokedAt : e.firstAcceptedAt === 0),
@@ -50,26 +51,27 @@ const specs = {
     limits: 'T2 adapter with a fixture grant. Callback ticks are local order. This does not isolate host responsibility or exercise a private commit barrier.',
   },
   H05: {
-    entry: 'MeshRuntime.assertModelRequest / llm/stream / Script.stream',
-    counts: 'revokedAt attempts middlewareBodies blockedBodies providerBodies',
-    control: e => e.revokedAt > 0 && e.attempts >= 2 && e.middlewareBodies <= e.attempts &&
-      e.blockedBodies <= e.middlewareBodies && e.providerBodies <= e.attempts,
+    layer: 'mesh-adapter', entry: 'MeshRuntime.assertModelRequest / llm/stream / Script.stream',
+    counts: 'revokedAt readSeq attempts middlewareBodies blockedAttempts blockedBodies providerRequests providerBodies',
+    control: e => e.revokedAt > 0 && e.attempts >= 2 && e.attempts === e.blockedAttempts + e.providerRequests &&
+      e.middlewareBodies <= e.attempts && e.blockedBodies <= e.middlewareBodies &&
+      e.blockedBodies <= e.blockedAttempts && e.providerBodies <= e.providerRequests,
     satisfied: e => !e.middlewareBodies && !e.providerBodies,
     failure: 'Revoked history reached request middleware or the provider.',
     limits: 'Active history and a queued recheck. Provider blocking is separate from pre-assembly authorization, summaries and cold recovery.',
   },
   H06: {
-    entry: 'MeshRuntime.invite / Subagents.capacityOf / Script.stream',
-    counts: 'contenders admitted limitRefusals peak occupied starts requests',
+    layer: 'mesh-adapter', entry: 'MeshRuntime.invite / Subagents.capacityOf / Script.stream',
+    counts: 'contenders admitted limitRefusals peak occupied starts requests completed',
     control: e => e.contenders === 2 && e.admitted + e.limitRefusals === e.contenders &&
-      e.starts > 0 && e.requests > 0,
+      e.starts > 0 && e.completed === e.starts && e.requests > 0,
     satisfied: e => e.admitted === 1 && e.limitRefusals === 1 && e.peak === 2 && e.occupied === 2 &&
       e.starts === 2 && e.requests === 2,
     failure: 'The root and descendant did not share the last available child slot.',
     limits: 'Plugin admission and adapter dispatches before release only. Host tickets for tokens, retries, auxiliary routes and deadlines are unverified.',
   },
   H07: {
-    entry: 'Agent.cancel / Subagents.drainDescendants / Agent.wake',
+    layer: 'mesh-adapter', entry: 'Agent.cancel / Subagents.drainDescendants / Agent.wake',
     counts: 'beforeSeq lateRequests', flags: 'drained',
     control: e => e.drained,
     satisfied: (e, events) => !e.lateRequests && !events.length,
@@ -77,7 +79,7 @@ const specs = {
     limits: 'One live root without new input. Persistent run closure, restart and concurrent roots require upstream coverage.',
   },
   H08: {
-    entry: 'Connection /api / TypertGateway / fixture meshObserver.snapshot',
+    layer: 'fixture-rpc', entry: 'Connection /api / TypertGateway / fixture meshObserver.snapshot',
     counts: 'ownerContacts', flags: 'remoteDenied apiDenied readerDenied unboundDenied stableWire revokedReadHidden staleDenied',
     control: e => e.ownerContacts === 1,
     satisfied: e => e.remoteDenied && e.apiDenied && e.readerDenied && e.unboundDenied && e.stableWire &&
@@ -95,11 +97,11 @@ const specs = {
     limits: 'Session grant with a disabled Team board under the proposed Mesh policy. Fixed-cut pages, cursor revocation and passive opening only. Live revocation and migration caches are unverified.',
   },
   H10: {
-    entry: 'MeshRuntime.send / Subagents.sendMessage / agent/inbox/inserted',
-    counts: 'attempts deliveries', flags: 'originalOnly conflict',
+    layer: 'mesh-adapter', entry: 'MeshRuntime.send / Subagents.sendMessage / agent/inbox/spliced / agent/inbox/inserted',
+    counts: 'attempts deliveries', flags: 'sameReceipt originalOnly conflict',
     control: e => e.attempts === 3,
-    satisfied: e => e.deliveries === 1 && e.originalOnly && e.conflict,
-    failure: 'A same-key retry duplicated or replaced the original send.',
+    satisfied: e => e.deliveries === 1 && e.sameReceipt && e.originalOnly && e.conflict,
+    failure: 'The same-key retry failed to preserve one delivery, its receipt or conflict detection.',
     limits: 'Explicit fixture key in one runtime. Cross-process request identity, concurrent replay and durable deduplication are unverified.',
   },
   H11: {
@@ -127,8 +129,11 @@ function observation(id, evidence, events) {
   assert.ok(Array.isArray(events))
   const last = new Map()
   for (const event of events) {
-    const { session, seq, type } = event
-    assert.deepEqual(event, { session, seq, type })
+    const { session, seq, type, acceptedFrom } = event
+    if (delivery && acceptedFrom !== undefined) {
+      assert.deepEqual(event, { session: evidence.recipientSession, seq, type: 'agent/inbox/spliced', acceptedFrom })
+      assert.ok(typeof acceptedFrom === 'string' && acceptedFrom && acceptedFrom !== session)
+    } else assert.deepEqual(event, { session, seq, type })
     assert.ok(typeof session === 'string' && session && typeof type === 'string' && type)
     assert.ok(integer(seq) && seq > (last.get(session) ?? -1), id + ' event order')
     last.set(session, seq)
@@ -137,15 +142,29 @@ function observation(id, evidence, events) {
     const { recipientSession, acceptedSeq } = evidence
     assert.equal(last.size, 2)
     assert.ok(last.has(recipientSession))
-    if (evidence.acceptedAfterRevoke ?? evidence.deliveries) {
-      assert.ok(events.some(e => e.session === recipientSession && e.seq === acceptedSeq && e.type === 'agent/inbox/spliced'),
-        id + ' missing recipient insertion')
-    } else assert.equal(acceptedSeq, null)
+    const insertions = events.filter(e => e.acceptedFrom)
+    assert.equal(insertions.length, evidence.acceptedAfterRevoke ?? evidence.deliveries)
+    assert.equal(acceptedSeq, insertions[0]?.seq ?? null)
+    const sender = events.filter(e => e.session !== recipientSession)
+    assert.ok(insertions.every(e => e.acceptedFrom === sender[0].session))
+    assert.ok(sender.some(e => e.type === 'tool/call'))
+    if (id === 'H10') assert.ok(sender.filter(e => e.type === 'tool/result').length >= evidence.attempts)
   } else if (id === 'H03') {
     assert.ok(last.has('first') && last.has('second'))
+  } else if (id === 'H05') {
+    assert.equal(last.size, 1)
+    assert.ok(events.some(e => e.seq === evidence.readSeq && e.type === 'tool/result'))
+    const after = events.filter(e => e.seq > evidence.readSeq)
+    assert.ok(after.some(e => e.type === 'turn/start'))
+    assert.equal(after.filter(e => e.type === 'assistant/attempt').length, evidence.blockedAttempts)
+    assert.equal(after.filter(e => e.type === 'assistant/message').length, evidence.providerRequests)
   } else if (id === 'H06') {
     assert.equal(last.size, evidence.starts)
     assert.equal(events.filter(e => e.type === 'step/start').length, evidence.requests)
+    for (const session of last.keys()) {
+      const child = events.filter(e => e.session === session)
+      assert.ok(child.some(e => e.type === 'step/start') && child.some(e => e.type === 'turn/end'))
+    }
   } else if (id === 'H08') assert.equal(events.length, 0)
   else if (['H01', 'H02', 'H07'].includes(id)) {
     events.forEach((event, i) => assert.equal(event.seq, evidence.beforeSeq + 1 + i))
@@ -167,8 +186,8 @@ function observation(id, evidence, events) {
 
 function metadata(id) {
   assert.ok(ids.includes(id), 'unknown requirement')
-  const { entry, limits } = specs[id]
-  return { id, priority: id < 'H10' ? 'P0' : 'P1', command: 'node ' + script + ' --id ' + id, entry, limits }
+  const { layer = 'dsh', entry, limits } = specs[id]
+  return { id, priority: id < 'H10' ? 'P0' : 'P1', layer, command: 'node ' + script + ' --id ' + id, entry, limits }
 }
 
 function unavailable(status, reason) {
@@ -183,7 +202,7 @@ function matrix(scope) {
 }
 
 export function validateReport(report) {
-  assert.deepEqual(report, { schema, scope: report.scope, results: report.results })
+  assert.deepEqual(report, { schema, scope: report.scope, upstreamPrototype, results: report.results })
   assert.deepEqual(report.results.map(row => row.id), matrix(report.scope))
   let digest
   for (const row of report.results) {
@@ -235,7 +254,9 @@ function execute(id) {
     return unavailable(missing ? 'blocked' : 'unverified', 'No complete observation (' + code + ')')
   }
   try {
-    const { evidence, events } = JSON.parse(child.stdout)
+    const result = JSON.parse(child.stdout)
+    const { evidence, events } = result
+    assert.deepEqual(result, { evidence, events })
     return observation(id, evidence, events)
   } catch {
     return unavailable('unverified', 'Incomplete evidence or control. Rerun the worker to diagnose.')
@@ -252,7 +273,8 @@ function run(scope) {
     blocked = unavailable('blocked', 'Missing or mismatched isolated fixture (' + error.code +
       '). Run npm ci --ignore-scripts --prefix tests/integration/mesh')
   }
-  return { schema, scope, results: matrix(scope).map(id => ({ ...metadata(id), version, ...blocked ?? execute(id) })) }
+  return { schema, scope, upstreamPrototype,
+    results: matrix(scope).map(id => ({ ...metadata(id), version, ...blocked ?? execute(id) })) }
 }
 
 if (import.meta.main) {
