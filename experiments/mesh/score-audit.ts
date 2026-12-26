@@ -34,12 +34,8 @@ const reasons = {
 const record = z.strictObject({
   planSha256: sha, manifestSha256: sha, questionId: z.string(), seed: count, arm: z.enum(arms),
   ...times, readBytes: count, spawns: count, attempts: z.array(attempt),
-  outcome: z.enum(reasonsKeys()), reason: z.string().nullable(),
+  outcome: z.enum(Object.keys(reasons) as Run['outcome'][]), reason: z.string().nullable(),
 })
-
-function reasonsKeys() {
-  return Object.keys(reasons) as Run['outcome'][]
-}
 
 type Attempt = z.infer<typeof attempt>
 type RecordLine = z.infer<typeof record>
@@ -54,10 +50,19 @@ interface AuditInput {
 
 class AuditError extends Error {}
 
+// Accept JSON.stringify tokens with arbitrary JSON whitespace. Comparing the spelling also rejects
+// duplicate keys and rounded numeric literals that JSON.parse alone would silently replace.
+function parseJson(text: string): unknown {
+  const value: unknown = JSON.parse(text)
+  const compact = text.replace(/"(?:[^"\\]|\\.)*"|\s+/g, token => token.startsWith('"') ? token : '')
+  if (JSON.stringify(value) !== compact) throw new Error()
+  return value
+}
+
 function verify(input: AuditInput) {
   try {
     const plan = makePlan(input.plan, input.planSha256)
-    const settings = registration.parse(JSON.parse(input.manifest))
+    const settings = registration.parse(parseJson(input.manifest))
     if (plan.manifest.version === 2 && input.planSha256 === plan.sha256 && settings.planSha256 === plan.sha256 &&
         hash(input.manifest) === input.manifestSha256) return { plan, settings }
   } catch {
@@ -154,7 +159,6 @@ export function auditScores(input: AuditInput) {
   const cost = pricing(settings.price)
   const schedule = plan.blocks.flatMap(({ questionId, seed, order }) => order.map(arm => ({ questionId, seed, arm })))
   const pending = new Set(schedule.map(key))
-  const seen = new Set<string>()
   const ids = new Set<string>()
   const edges: Edge[] = []
   const totals = counters()
@@ -168,15 +172,11 @@ export function auditScores(input: AuditInput) {
   for (const [i, text] of lines.entries()) {
     const line = i + 1
     try {
-      // Require compact JSON.stringify records so duplicate keys cannot mask earlier failures or hidden fields.
-      const parsed = JSON.parse(text)
-      if (JSON.stringify(parsed) !== text) throw new Error()
-      const row = record.parse(parsed)
+      const row = record.parse(parseJson(text))
       const id = key(row)
       if (row.planSha256 !== sha256 || row.manifestSha256 !== input.manifestSha256) throw new Error()
-      if (seen.has(id)) throw new AuditError('duplicate-cell')
+      if (traces.has(id)) throw new AuditError('duplicate-cell')
       if (!pending.delete(id)) throw new Error()
-      seen.add(id)
       const measured = measure(row, plan, cost, ids, edges)
       const { questionId, seed, arm, outcome, reason } = row
       const { usage, costMicroUsd, sums } = measured
@@ -192,8 +192,12 @@ export function auditScores(input: AuditInput) {
   const peakConcurrency = peak(edges)
   if (peakConcurrency > settings.maxConcurrency) throw new AuditError('concurrency-limit')
   const cells = schedule.map(slot => ({
-    ...slot, ...traces.get(key(slot)) ?? { line: null, outcome: 'missing', reason: 'no-record' },
+    ...slot, ...(traces.get(key(slot)) ?? { line: null, outcome: 'missing' as const, reason: 'no-record' }),
   }))
+  const outcomes = Object.fromEntries(arms.map(arm => [arm, {
+    success: 0, failure: 0, timeout: 0, 'over-budget': 0, missing: 0, absent: 0,
+  }]))
+  for (const cell of cells) outcomes[cell.arm][cell.line === null ? 'absent' : cell.outcome]++
   // Public telemetry cannot attest any independent host gate. Never accept checks from a runner.
   const report = analyze(manifest, sha256, runs)
   if (!('v2' in report)) throw new AuditError('invalid-registration')
@@ -210,6 +214,13 @@ export function auditScores(input: AuditInput) {
   if (pending.size || runs.some(r => r.outcome === 'missing')) blockers.push('missing-data')
   if (totals.unknownUsageRequests) blockers.push('missing-usage')
   if (!cost || totals.unknownCostRequests || manifest.maxMicroUsdPerToken === null) blockers.push('missing-price')
+  // With a zero-cost reference stats v2 can yield Infinity or NaN before serialization.
+  for (const interval of Object.values(report.v2.cost)) {
+    if (!Number.isFinite(interval.estimateRatio)) interval.estimateRatio = null
+  }
+  if (Object.values(report.v2.cost).some(interval => interval.estimateRatio === null)) {
+    blockers.push('undefined-cost-ratio')
+  }
   if (report.decision === 'reject') blockers.push(report.reason)
   blockers.push('unverified-gates')
   const costMicroUsd = cost && !pending.size && !totals.unknownCostRequests && !totals.unknownUsageRequests
@@ -217,22 +228,23 @@ export function auditScores(input: AuditInput) {
   return {
     source: settings.source, model: settings.model, reasoning: settings.reasoning, phase: manifest.phase, tier: manifest.tier,
     planSha256: sha256, manifestSha256: input.manifestSha256, logSha256: hash(input.log),
-    sample: { planned: schedule.length, submitted: runs.length, byFamily }, peakConcurrency,
-    totals: { ...totals, costMicroUsd }, blockers, report, cells,
+    sample: { planned: schedule.length, submitted: runs.length, minPerFamily: manifest.minPerFamily, byFamily },
+    peakConcurrency, totals: { ...totals, costMicroUsd }, blockers, outcomes, report, cells,
   }
 }
 
 if (import.meta.main) {
   try {
-    const { values } = parseArgs({ options: {
+    const { values, tokens } = parseArgs({ tokens: true, options: {
       plan: { type: 'string' }, 'plan-sha256': { type: 'string' }, manifest: { type: 'string' },
       'manifest-sha256': { type: 'string' }, log: { type: 'string' },
     } })
-    if (!values.plan || !values.manifest || !values.log || !values['plan-sha256'] || !values['manifest-sha256']) {
+    if (tokens.length !== 5 || !values.plan || !values.manifest || !values.log ||
+        !values['plan-sha256'] || !values['manifest-sha256']) {
       throw new AuditError('invalid-arguments')
     }
     const board = auditScores({
-      plan: JSON.parse(readFileSync(values.plan, 'utf8')), planSha256: values['plan-sha256'],
+      plan: parseJson(readFileSync(values.plan, 'utf8')), planSha256: values['plan-sha256'],
       manifest: readFileSync(values.manifest, 'utf8'), manifestSha256: values['manifest-sha256'],
       log: readFileSync(values.log, 'utf8'),
     })
