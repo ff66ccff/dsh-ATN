@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
+import { isDeepStrictEqual } from 'node:util'
 import { SessionId, type SessionEvent } from '@deepseek-ai/dsh-session'
 import { boot, loader, manifest, type FixtureScope } from './kernel.ts'
 import { A, B, body, play, pointer } from './peer-kernel.ts'
@@ -84,28 +85,25 @@ async function peers(t: FixtureScope, scenario: 'race' | 'history' | 'idempotenc
     } }
   }
   const sender = k.starts.find(s => s.name === B)!.id
-  const deliveries = k.direct.filter(m => m.from === B && m.to === A)
-  // Join the live receipt to the exact inserted message, excluding the invitation and later inbox claims.
-  const insertions = deliveries.map(m => {
-    const insertion = k.insertions.get(m.id)
-    assert.ok(insertion && insertion.session === recipientSession && insertion.sender === sender)
-    if (scenario === 'race') assert.ok(k.revokedAt && insertion.at > k.revokedAt && m.at > k.revokedAt)
-    return insertion
-  })
+  // Count Session writes independently of live notifications. A missing notification cannot hide a write.
+  const insertions = k.insertions.filter(i => i.session === recipientSession && i.sender === sender)
+  const notices = k.direct.filter(m => m.from === B && m.to === A)
+  const receiptsMatch = isDeepStrictEqual(insertions.map(i => i.id), notices.map(m => m.id))
   const events = k.events.filter(e => e.session === recipientSession || e.session === sender)
     .map(({ session, seq, type }) => {
       const insertion = insertions.find(i => i.session === session && i.seq === seq)
       return insertion ? { session, seq, type, acceptedFrom: insertion.sender } : { session, seq, type }
     })
-  const acceptedSeq = insertions[0]?.seq ?? null
+  const delivery = { recipientSession, acceptedSeq: insertions[0]?.seq ?? null, notifications: notices.length, receiptsMatch }
   if (scenario === 'race') {
     const starts = k.starts.filter(s => s.name === A)
     assert.equal(starts.length, 2)
     assert.equal(starts[0].id, starts[1].id)
     assert.notEqual(starts[0].run, starts[1].run)
     assert.ok(k.revoked && k.revokedAt && k.results.some(r => r.name === B && r.value.includes(body)))
+    assert.ok([...insertions, ...notices].every(m => m.at > k.revokedAt!))
     return { events, evidence: {
-      recipientSession, acceptedSeq, revokedAt: k.revokedAt, activations: starts.length,
+      ...delivery, revokedAt: k.revokedAt, activations: starts.length,
       acceptedAfterRevoke: insertions.length, firstAcceptedAt: insertions[0]?.at ?? 0,
     } }
   }
@@ -117,9 +115,10 @@ async function peers(t: FixtureScope, scenario: 'race' | 'history' | 'idempotenc
     return matches[0]
   })
   return { events, evidence: {
-    recipientSession, acceptedSeq, attempts: calls.length, deliveries: deliveries.length,
-    sameReceipt: deliveries.length > 0 && results.slice(0, 2).every(r => !r.error && r.value.includes(deliveries[0].id)),
-    originalOnly: deliveries.every(m => m.content.includes(pointer)),
+    ...delivery, attempts: calls.length, deliveries: insertions.length,
+    sameReceipt: insertions.length > 0 && results.slice(0, 2).every(r =>
+      !r.error && isDeepStrictEqual(r.meta, { kind: 'accepted', messageId: insertions[0].id })),
+    originalOnly: notices.length > 0 && notices.every(m => m.content.includes(pointer)),
     conflict: results[2].error && results[2].value.includes('idempotency-conflict'),
   } }
 }
@@ -129,16 +128,22 @@ async function capacity(t: FixtureScope) {
   const race = await Promise.allSettled([k.root, k.peer].map((agent, i) =>
     k.invite(agent, 'request-2/' + i, 'Inspect the loader.')))
   const occupied = k.running()
-  const { starts, requests } = k.effects()
   const children = k.ctx.agents.list().filter(agent => agent.id !== k.root.id)
   const limitRefusals = race.filter(r => r.status === 'rejected' && r.reason instanceof Error &&
     r.reason.message === 'limit reached').length
   await k.settle()
+  const { starts, requests } = k.effects()
+  const childrenIds = new Set(children.map(child => child.id))
+  const dispatched = k.model.requests.map(r => r.sessionId)
+  const childRequests = dispatched.filter(id => id && childrenIds.has(id))
+  const rootRequests = dispatched.filter(id => id === k.root.id).length
+  const rootStepSeqs = (await k.root.session.readEvents()).filter(e => e.type === 'step/start').map(e => e.seq)
   const events = (await Promise.all(children.map(async agent =>
     sequence(await agent.session.readEvents(), agent.id)))).flat()
   return { events, evidence: {
     contenders: race.length, admitted: race.filter(r => r.status === 'fulfilled').length, limitRefusals,
     peak: k.peak(), occupied, starts, requests, completed: k.completed(),
+    servedChildren: new Set(childRequests).size, childRequests: childRequests.length, rootRequests, rootStepSeqs,
   } }
 }
 

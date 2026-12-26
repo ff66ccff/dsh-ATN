@@ -72,7 +72,7 @@ export async function play(t: FixtureScope, { native = false, cold = false, scen
   const requests: { name: string, input: string, at: number }[] = []
   const results: { name: string, value: string, error: boolean, meta: unknown, at: number, seq: number, callId: string }[] = []
   const events: { name: string, type: string, at: number, seq: number, session: string }[] = []
-  const insertions = new Map<string, { session: string, sender: string, seq: number, at: number }>()
+  const insertions: { id: string, session: string, sender: string, seq: number, at: number }[] = []
   let tick = 0
   let revokedAt: number | undefined
   grant.signal.addEventListener('abort', () => { revokedAt = ++tick })
@@ -108,7 +108,7 @@ export async function play(t: FixtureScope, { native = false, cold = false, scen
     if (event.type === 'agent/inbox/spliced') {
       for (const { id, source } of event.data.inserted) {
         if (source.kind === 'agent-message') {
-          insertions.set(id, { session: session.id, sender: source.senderSessionId, seq: event.seq, at: tick })
+          insertions.push({ id, session: session.id, sender: source.senderSessionId, seq: event.seq, at: tick })
         }
       }
     }
