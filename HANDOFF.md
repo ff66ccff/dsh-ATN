@@ -2,7 +2,7 @@
 
 ## 1. 接手基线与验收目标
 
-**生产 Mesh 保持关闭。** 本单截至 2026-12-26，按 `origin/feat/autonomous-mesh@add716e0866f9d490380139e0df67467c0e080ed` 核实。主集成树 `E:\dsh-ATN` 由集成人维护。本文在 `E:\dsh-ATN-docs-reconcile` 的 `docs/mesh-handoff-add716e` 单独交付。先核对第 4 节的宿主探针和停止屏障，再按第 3 节复跑宿主红灯。
+**生产 Mesh 保持关闭。** 本单截至 2026-12-26，按 `origin/feat/autonomous-mesh@cd529433bdd3d796f86a625b0f32de985ed72be7` 核实。主集成树 `E:\dsh-ATN` 由集成人维护。本文在 `E:\dsh-ATN-docs-reconcile` 的 `docs/mesh-handoff-cd52943` 单独交付。先核对第 4 节的宿主探针，再按第 3 节复跑宿主红灯。
 
 目标是在 DSH 与 Better Sidebar 上支持单宿主、同根、本地派生的只读调查。模型可独立完成，也可自行邀请、直联、开板和收敛。复用原生 Agent、Session、收件箱及 Team。[设计 AC1–AC8](docs/specs/autonomous-mesh/design.md)、[规格](docs/specs/autonomous-mesh/spec.md)和 [T1–T6 计划](docs/specs/autonomous-mesh/tasks.md)首行均为 `Status: draft (2026-12-25)`。
 
@@ -21,6 +21,7 @@
 | 历史读取授权证据 | `5710ca3` | `feat/dsh-history-doc-rebalance@b21b8d6` 的[原型报告](docs/specs/autonomous-mesh/dsh-history-authorization-poc.md)和[上游补丁](upstream-patches/dsh-history-authorization.patch)已摘入。离线验证覆盖分页、被动 `follow` 和排队交付复核，H09 仅部分验证。补丁未启用，原生恢复和模型历史再授权仍待验收。 |
 | T2 直联与修复 | `3918dfe`、`f989dd8` → `2caeadb`、`325bcba` | [修复报告](docs/specs/autonomous-mesh/t2-remediation-report.md)覆盖正文和邀请受众、当前身份与代次、精确字节范围、取消、幂等和请求前历史过滤。与 T4 共用夹具的修复已合入。 |
 | T3、生命周期与共享账本 | `003ed93`、`66c21c5`、`6186eef`、`a9666fc`、`b6a5127` | [生命周期](src/mesh/lifecycle/index.ts)串行管理启动与子树停止。`runtime-ledger-final` 已在[运行时](src/mesh/runtime.ts)为邀请、读取、发送接入共享预留和结算，重查重放回执。宿主迟到唤醒仍可启动请求。 |
+| H07 停止屏障证据 | `009883c` | `feat/dsh-stop-barrier-poc@32829f6` 的[离线报告](docs/specs/autonomous-mesh/dsh-stop-barrier-poc.md)和[上游补丁](upstream-patches/dsh-stop-barrier.patch)已摘入。原宿主加测试适配器通过 10/18，上游本地 `ae66a92` 修复后定向通过 18/18。四包回归含定向用例，1,780 通过、2 项 Windows 条件跳过。上游类型检查 5/5、构建 10/10。停止记录写入失败时，适配器重启后保守隔离所有旧运行，无法据此确认停止已持久化。仅模拟同进程重启，未验证真实进程强杀或断电。插件未加载补丁，原生 T3 停止用例仍失败。 |
 | T4 Team | `65490be`、`7faa4a4`、`2caa732` | [任务桥](src/mesh/dsh/team.ts)按调用者过滤，CAS 绑定已授权版本。[完整切片](docs/specs/autonomous-mesh/t4-report.md)保留 3 个宿主红灯。 |
 | 协议、命令与一致性 | `1c8a242`、`ec66478`、`a2d1fcb`、`8c9ad00`、`7f01d49` | [wire v1](docs/specs/autonomous-mesh/protocol-wire.md)定义签名请求和授权范围。[command-core](src/mesh/command-core.ts)是 `query / contact / record` 纯参考实现。[conformance](conformance/mesh/README.md)提供独立探针与参考适配器。 |
 | 回执与 WAL | `ea66958`、`ef9f60c`、`75b1ce3`、`28b146c` | [回执](src/mesh/receipts.ts)与[单写者 WAL](docs/specs/autonomous-mesh/receipt-wal-report.md)在派发许可前刷盘。尚未证明真实投递恰好一次。 |
@@ -30,7 +31,9 @@
 | 计量与插件审查 | `2d96da6`、`d19408d`、`acbc77a` → `5a1e140`、`0faf0a6`、`6186eef` | [原审查](docs/specs/autonomous-mesh/mesh-plugin-review.md)的 5 项失败已修复，涵盖共享异常引用、重复读键、等待累计溢出、小数费用恢复和不安全整数限额。[计量器](src/mesh/context-meter.ts)统计 UTF-8 字节。 |
 | T6 离线实验与验证 | `a960c92`、`2f1e580`、`7b701a6`、`cde719a`、`704eef3`、`8cd4b1e`、`2a13450`、`0af5589` | [计划、题库、driver 与 preflight](experiments/mesh/README.md)、[提示实验](docs/specs/autonomous-mesh/prompt-lab.md)、[拓扑模拟](experiments/mesh/topology/README.md)及[验证脚本](scripts/verify-mesh.mjs)已合入。尚未运行真实模型 benchmark。 |
 
-## 3. add716e 实测与复现
+## 3. 实测与复现
+
+`add716e` 至 `cd52943` 仅新增停止屏障报告、补丁并更新交接单。以下沿用 `add716e` 实测结果，本次未复跑。
 
 Windows，Node `24.19.0`，npm `11.17.0`。根 DSH `0.2.3-alpha.4`，独立集成夹具 `0.4.0-alpha.1`。下表各组有重叠。**Mesh 集成含 conformance 串行跑了两轮，首轮 169/178，次轮 168/178，分别失败 9 项和 10 项，均为 0 跳过、退出 1。** 唯一变化是 T2 父级结算，首轮通过、次轮失败。
 
@@ -69,12 +72,11 @@ npm run test:client
 
 ## 4. 活跃工作树与下一步
 
-按 `git worktree list` 和分支差异记录本次核对时的本地 HEAD。**以下两项均未计入 `add716e` 的代码与测试结果。** 分支可能仍在收尾，接手时重新核对。
+**仅宿主探针分支仍待合入，未计入 `cd52943` 快照。** 下表沿用上次核对的本地 HEAD，接手时重新确认。
 
 | 状态 | 工作树与分支 | 下一步 |
 |---|---|---|
 | pending · host probes rebalance | `E:\dsh-ATN-host-probes` · `feat/mesh-host-probes-rebalance@51d58ee` | 对照 Session 写入、子级结算与根请求计数，审查与 T2/T3 共用的夹具和锁文件。 |
-| pending · stop barrier | `E:\dsh-ATN-stop-doc` · `feat/dsh-stop-barrier-poc@32829f6` | 复核离线报告与补丁，重点检查迟到唤醒、停止后禁止新启动及在途结算。 |
 
 共享账本 `feat/mesh-runtime-ledger-final`、Profile `feat/mesh-dsh-profile-smoke`、UI `feat/mesh-ui-remote-rebalance`、事件 `feat/mesh-events-rebalance` 的相应改动已摘入。保留的旧工作树勿重复合并。
 
