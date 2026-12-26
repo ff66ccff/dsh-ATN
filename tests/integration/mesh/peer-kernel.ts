@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict'
-import type { TestContext } from 'node:test'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { createUserMessage, isAgentLoopRequest } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
@@ -7,7 +6,7 @@ import SessionQuery from '@deepseek-ai/dsh-session-query'
 import * as Spawn from '@deepseek-ai/dsh-subagent-spawn-in-process'
 import { ResourceLedger } from '../../../src/mesh/ledger/index.ts'
 import { MESH_EVIDENCE_NOT_OWNED, MeshRuntime, type MeshActor, type MeshPolicy, type MeshRef, type MeshResources } from '../../../src/mesh/runtime.ts'
-import { host, Script, type Reply } from './kernel.ts'
+import { host, Script, type FixtureScope, type Reply } from './kernel.ts'
 
 // The native query engine implements point reads and restoration. No search index is configured.
 export class PointReads extends SessionQuery {
@@ -48,7 +47,7 @@ function rootIdForId(id: string, names: ReadonlyMap<string, string>): string {
   return names.get(id) === R || names.get(id) === 'other' ? id : 'root'
 }
 
-export async function play(t: TestContext, { native = false, cold = false, scenario = 'normal' }: Options = {}) {
+export async function play(t: FixtureScope, { native = false, cold = false, scenario = 'normal' }: Options = {}) {
   const { ctx, cwd, logs } = await host(t, 2)
   await ctx.plugin(PointReads)
   await ctx.plugin(Spawn)
@@ -72,8 +71,10 @@ export async function play(t: TestContext, { native = false, cold = false, scena
   const claimed: string[] = []
   const requests: { name: string, input: string, at: number }[] = []
   const results: { name: string, value: string, error: boolean, meta: unknown, at: number }[] = []
-  const events: { name: string, type: string, at: number }[] = []
+  const events: { name: string, type: string, at: number, seq: number, session: string }[] = []
   let tick = 0
+  let revokedAt: number | undefined
+  grant.signal.addEventListener('abort', () => { revokedAt = ++tick })
   ctx.on('subagent/start', info => {
     const agent = ctx.agents.get(info.id)!
     const name = ctx.subagents.namesOf(agent).self
@@ -102,7 +103,7 @@ export async function play(t: TestContext, { native = false, cold = false, scena
   ctx.on('agent/inbox/claimed', ({ message }) => { claimed.push(message.id) })
   ctx.on('session/event', (session, event) => {
     const name = names.get(session.id)!
-    events.push({ name, type: event.type, at: ++tick })
+    events.push({ name, type: event.type, at: ++tick, seq: event.seq, session: session.id })
     if (event.type === 'tool/result') {
       const { message, meta } = event.data
       if (scenario === 'history' && name === A && JSON.stringify(message.content).includes(body)) grant.abort()
@@ -334,7 +335,7 @@ export async function play(t: TestContext, { native = false, cold = false, scena
     assert.equal(Buffer.byteLength(JSON.stringify(request.tools)), 1183)
   }
   const usage = resources.ledger.totalsAt({ treeId: caller.id, runId: resources.runId })
-  return { starts, inbox, direct, results, requests, historyAttempts, events, emitted, usage, readWorkspaces, revoked: source.signal.aborted }
+  return { starts, inbox, direct, results, requests, historyAttempts, events, emitted, usage, readWorkspaces, revokedAt, revoked: source.signal.aborted }
 }
 
 export function peerResources(

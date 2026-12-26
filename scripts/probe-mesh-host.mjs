@@ -1,0 +1,254 @@
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { readFileSync, realpathSync } from 'node:fs'
+import { join, sep } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const root = fileURLToPath(new URL('../', import.meta.url))
+const fixture = join(root, 'tests/integration/mesh')
+const script = 'scripts/probe-mesh-host.mjs'
+const dsh = '0.4.0-alpha.1'
+const cordis = '4.2.2-alpha.3'
+const schema = 'mesh-host-probes/v1'
+
+// Each predicate describes a bounded observation. A counterexample can refute the
+// requirement, but none of these controls alone proves an entire host contract.
+const admission = {
+  counts: 'beforeSeq providerDiskSeq statusChanges claims steps pending rawChunks frames deliveries dispatches ownedDeliveries',
+  flags: 'running explicitAtomicApi',
+  control: e => e.ownedDeliveries === 1,
+}
+const specs = {
+  H01: {
+    ...admission, entry: 'Agent.wake / agent/status / session-checkpoint-policy / JSONL',
+    satisfied: (e, events) => !e.statusChanges && !e.running && !e.claims && !events.length &&
+      e.providerDiskSeq === e.beforeSeq && e.pending === 1 && !e.steps && !e.deliveries,
+    failure: 'The unread turn changed public state or the durable prefix.',
+    limits: 'Queued input in the published loop. Explicit runAtomicTurn and joint commit require the upstream prototype.',
+  },
+  H02: {
+    ...admission, entry: 'llm/stream / agent/assistant-stream / tools/execute',
+    satisfied: e => !e.rawChunks && !e.frames && !e.dispatches && !e.deliveries,
+    failure: 'An ordinary listener or the recipient saw the unread response.',
+    limits: 'Split text and tool reference only. Private collection, malformed batches and diagnostic isolation need upstream coverage.',
+  },
+  H03: {
+    entry: 'WorkspaceRegistry.resolveBySession / Subagents.rootOf',
+    flags: 'distinctWorkspaces duplicateDenied detached rebound',
+    satisfied: e => e.distinctWorkspaces && e.duplicateDenied && e.detached && e.rebound,
+    failure: 'Same-directory workspace ownership did not survive conflict or reattachment.',
+    limits: 'Two live roots only. Descendant binding and invalidation at commit require a host binding version.',
+  },
+  H04: {
+    entry: 'subagent/start / Subagents.sendMessage / agent/inbox/inserted',
+    counts: 'revokedAt activations acceptedAfterRevoke firstAcceptedAt',
+    control: e => e.activations === 2 && e.revokedAt > 0 &&
+      (e.acceptedAfterRevoke ? e.firstAcceptedAt > e.revokedAt : e.firstAcceptedAt === 0),
+    satisfied: e => e.acceptedAfterRevoke === 0,
+    failure: 'B reached the restored A inbox after revocation at the second public start.',
+    limits: 'T2 adapter with a fixture grant. Callback ticks are local order. This does not isolate host responsibility or exercise a private commit barrier.',
+  },
+  H05: {
+    entry: 'MeshRuntime.assertModelRequest / llm/stream / Script.stream',
+    counts: 'revokedAt middlewareBodies providerBodies',
+    control: e => e.revokedAt > 0,
+    satisfied: e => !e.middlewareBodies && !e.providerBodies,
+    failure: 'Revoked history reached request middleware or the provider.',
+    limits: 'Active history and a queued recheck. Provider blocking is separate from pre-assembly authorization, summaries and cold recovery.',
+  },
+  H06: {
+    entry: 'MeshRuntime.invite / Subagents.capacityOf / Script.stream',
+    counts: 'contenders admitted peak occupied starts requests',
+    control: e => e.contenders === 2 && e.starts > 0 && e.requests > 0,
+    satisfied: e => e.admitted === 1 && e.peak === 2 && e.occupied === 2 && e.starts === 2 && e.requests === 2,
+    failure: 'The root and descendant did not share the last available child slot.',
+    limits: 'Plugin admission and adapter dispatches before release only. Host tickets for tokens, retries, auxiliary routes and deadlines are unverified.',
+  },
+  H07: {
+    entry: 'Agent.cancel / Subagents.drainDescendants / Agent.wake',
+    counts: 'beforeSeq lateRequests', flags: 'drained',
+    control: e => e.drained,
+    satisfied: (e, events) => !e.lateRequests && !events.length,
+    failure: 'A retained child settlement started root work after drain.',
+    limits: 'One live root without new input. Persistent run closure, restart and concurrent roots require upstream coverage.',
+  },
+  H08: {
+    entry: 'Connection /api / TypertGateway / fixture meshObserver.snapshot',
+    counts: 'ownerContacts', flags: 'remoteDenied apiDenied readerDenied unboundDenied stableWire staleDenied',
+    control: e => e.ownerContacts === 1,
+    satisfied: e => e.remoteDenied && e.apiDenied && e.readerDenied && e.unboundDenied && e.stableWire && e.staleDenied,
+    failure: 'The fixture RPC exposed hidden data or admitted an ineligible viewer.',
+    limits: 'Synthetic Peer origins and login epochs. No physical local-login proof. Pure RPC produces no Session sequence.',
+  },
+  H09: {
+    entry: 'TypertGateway / SessionController.events / SessionController.follow',
+    counts: 'cursor refreshRequests', flags: 'sameCut historyBody replayBody followBody followProjection',
+    control: (e, events) => e.cursor === events.at(-1)?.seq && events.some(event => event.type === 'team/task'),
+    satisfied: e => e.sameCut && !e.historyBody && !e.replayBody && !e.followBody && !e.followProjection && !e.refreshRequests,
+    failure: 'A session reader received a disabled board marker, an inconsistent cut or new work.',
+    limits: 'Session grant with a disabled Team board under the proposed Mesh policy. Fixed cut and passive opening only, without migration cache or live revocation.',
+  },
+  H10: {
+    entry: 'MeshRuntime.send / Subagents.sendMessage / agent/inbox/inserted',
+    counts: 'attempts deliveries', flags: 'originalOnly conflict',
+    control: e => e.attempts === 3,
+    satisfied: e => e.deliveries === 1 && e.originalOnly && e.conflict,
+    failure: 'A same-key retry duplicated or replaced the original send.',
+    limits: 'Explicit fixture key in one runtime. Cross-process request identity, concurrent replay and durable deduplication are unverified.',
+  },
+  H11: {
+    entry: 'AgentTeams.createTask / session/flush / JSONL',
+    counts: 'injections visible persisted', flags: 'unconfirmed',
+    control: e => e.injections > 0,
+    satisfied: e => e.unconfirmed && e.visible === 1 && e.persisted === 1,
+    failure: 'The injected flush failure did not leave exactly one visible, unconfirmed task.',
+    limits: 'One rejecting flush listener alongside JSONL, followed by a successful flush. A readable revision is not a durable key proof. Crash and reconciliation require upstream coverage.',
+  },
+}
+const ids = Object.keys(specs)
+const fields = names => names ? names.split(' ') : []
+const integer = n => Number.isSafeInteger(n) && n >= 0
+
+function observation(id, evidence, events) {
+  const spec = specs[id]
+  const counts = fields(spec.counts)
+  const flags = fields(spec.flags)
+  assert.deepEqual(Object.keys(evidence).sort(), [...counts, ...flags].sort(), id + ' evidence fields')
+  for (const key of counts) assert.ok(integer(evidence[key]), id + ' ' + key)
+  for (const key of flags) assert.equal(typeof evidence[key], 'boolean', id + ' ' + key)
+  assert.ok(Array.isArray(events))
+  const last = new Map()
+  for (const event of events) {
+    const { session, seq, type } = event
+    assert.deepEqual(event, { session, seq, type })
+    assert.ok(typeof session === 'string' && session && typeof type === 'string' && type)
+    assert.ok(integer(seq) && seq > (last.get(session) ?? -1), id + ' event order')
+    last.set(session, seq)
+  }
+  if (id === 'H08') assert.equal(events.length, 0)
+  else if (['H01', 'H02', 'H07'].includes(id)) {
+    events.forEach((event, i) => assert.equal(event.seq, evidence.beforeSeq + 1 + i))
+    if (id !== 'H07') {
+      assert.equal(events.filter(e => e.type === 'step/start').length, evidence.steps)
+      assert.ok(evidence.providerDiskSeq <= (events.at(-1)?.seq ?? evidence.beforeSeq))
+    }
+  } else assert.ok(events.length > 0, id + ' missing Session trace')
+  if (spec.control) assert.ok(spec.control(evidence, events), id + ' control not reached')
+  const ok = spec.satisfied(evidence, events)
+  return {
+    status: ok ? 'unverified' : 'fail', probeStatus: ok ? 'pass' : 'fail',
+    reason: ok ? 'The bounded control passed. The full requirement remains unverified.' : spec.failure,
+    evidence, events,
+  }
+}
+
+function metadata(id) {
+  assert.ok(ids.includes(id), 'unknown requirement')
+  const { entry, limits } = specs[id]
+  return { id, priority: id < 'H10' ? 'P0' : 'P1', command: 'node ' + script + ' --id ' + id, entry, limits }
+}
+
+function unavailable(status, reason) {
+  assert.ok(status === 'blocked' || status === 'unverified')
+  assert.ok(typeof reason === 'string' && reason.trim())
+  return { status, probeStatus: status, reason, events: [], evidence: {} }
+}
+
+function matrix(scope) {
+  assert.ok(scope === 'all' || ids.includes(scope), 'expected H01 through H11')
+  return scope === 'all' ? ids : [scope]
+}
+
+export function validateReport(report) {
+  assert.equal(report.schema, schema)
+  assert.deepEqual(report.results.map(row => row.id), matrix(report.scope))
+  for (const row of report.results) {
+    const { id, version, probeStatus } = row
+    assert.match(version.node, /^v\d+\.\d+\.\d+$/)
+    const executed = probeStatus === 'pass' || probeStatus === 'fail'
+    if (version.dsh === null) {
+      assert.equal(probeStatus, 'blocked')
+      assert.equal(version.cordis, null)
+      assert.equal(version.lockSha256, null)
+    } else {
+      assert.equal(version.dsh, dsh)
+      assert.equal(version.cordis, cordis)
+      assert.match(version.lockSha256, /^[a-f0-9]{64}$/)
+    }
+    assert.deepEqual(row, {
+      ...metadata(id), version,
+      ...executed ? observation(id, row.evidence, row.events) : unavailable(probeStatus, row.reason),
+    })
+  }
+}
+
+function checkFixture() {
+  const lockText = readFileSync(join(fixture, 'package-lock.json'), 'utf8').replaceAll('\r\n', '\n')
+  const { packages } = JSON.parse(lockText)
+  const modules = realpathSync(join(fixture, 'node_modules')) + sep
+  for (const [path, pkg] of Object.entries(packages)) {
+    if (!path || pkg.optional) continue
+    const file = realpathSync(join(fixture, path, 'package.json'))
+    assert.ok(file.startsWith(modules), 'outside isolated fixture: ' + path)
+    const installed = JSON.parse(readFileSync(file, 'utf8'))
+    assert.equal(installed.version, pkg.version, path)
+    if (path.includes('@deepseek-ai/dsh-')) assert.equal(pkg.version, dsh, path)
+  }
+  assert.equal(packages['node_modules/@deepseek-ai/dsh-agent-loop'].version, dsh)
+  assert.equal(packages['node_modules/@deepseek-ai/cordis'].version, cordis)
+  return { node: process.version, dsh, cordis, lockSha256: createHash('sha256').update(lockText).digest('hex') }
+}
+
+function execute(id) {
+  const child = spawnSync(process.execPath, ['--import', 'tsx/esm', script, '--worker', id],
+    { cwd: root, encoding: 'utf8', timeout: 30_000, windowsHide: true })
+  if (child.error || child.status !== 0) {
+    const code = child.error?.code ?? child.stderr.match(/ERR_[A-Z_]+/)?.[0] ?? 'worker-exit-' + child.status
+    const missing = ['ERR_MODULE_NOT_FOUND', 'ERR_PACKAGE_PATH_NOT_EXPORTED'].includes(code)
+    return unavailable(missing ? 'blocked' : 'unverified', 'No complete observation (' + code + ')')
+  }
+  try {
+    const { evidence, events } = JSON.parse(child.stdout)
+    return observation(id, evidence, events)
+  } catch {
+    return unavailable('unverified', 'Incomplete evidence or control. Rerun the worker to diagnose.')
+  }
+}
+
+function run(scope) {
+  let version
+  let blocked
+  try {
+    version = checkFixture()
+  } catch (error) {
+    version = { node: process.version, dsh: null, cordis: null, lockSha256: null }
+    blocked = unavailable('blocked', 'Missing or mismatched isolated fixture (' + error.code +
+      '). Run npm ci --ignore-scripts --prefix tests/integration/mesh')
+  }
+  return { schema, scope, results: matrix(scope).map(id => ({ ...metadata(id), version, ...blocked ?? execute(id) })) }
+}
+
+if (import.meta.main) {
+  const [mode, arg, ...extra] = process.argv.slice(2)
+  if (mode === '--worker') {
+    metadata(arg)
+    const { probe } = await import('../tests/integration/mesh/host-probes.ts')
+    console.log(JSON.stringify(await probe(arg)))
+  } else {
+    try {
+      assert.ok(mode === undefined || (['--id', '--verify'].includes(mode) && arg && !extra.length),
+        'Usage: node ' + script + ' [--id H01 | --verify report.json]')
+      const report = mode === '--verify' ? JSON.parse(readFileSync(arg, 'utf8')) : run(arg ?? 'all')
+      validateReport(report)
+      if (mode !== '--verify') {
+        console.log(JSON.stringify(report, null, 2))
+        process.exitCode = report.results.some(row => row.status === 'fail') ? 1
+          : report.results.every(row => row.status === 'pass') ? 0 : 2
+      }
+    } catch (error) {
+      console.error(error.message)
+      process.exitCode = 2
+    }
+  }
+}

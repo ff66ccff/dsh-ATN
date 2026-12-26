@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
-import type { TestContext } from 'node:test'
+import type { FixtureScope } from './kernel.ts'
 import { Context } from '@deepseek-ai/cordis'
 import TypertGateway from '@deepseek-ai/dsh-api-gateway'
 import RemoteAccess from '@deepseek-ai/dsh-api-remote-access'
@@ -42,7 +42,7 @@ function proof(origin: 'local' | 'remote' | 'api', loginEpoch: number) {
   }
 }
 
-export async function observerHost(t: TestContext, mode: 'production' | 'unbound' = 'production') {
+export async function observerHost(t: FixtureScope, mode: 'production' | 'unbound' = 'production') {
   const require = createRequire(import.meta.url)
   for (const name of ['api-gateway', 'api-remote-access', 'client-connection', 'typert-protocol', 'typert-registry']) {
     assert.equal(require(`@deepseek-ai/dsh-${name}/package.json`).version, '0.4.0-alpha.1', name)
