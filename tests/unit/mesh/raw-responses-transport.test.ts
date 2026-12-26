@@ -5,10 +5,10 @@ import type { ModelClient as ArmS } from '../../../experiments/mesh/astra-arm-s.
 import type { ModelClient as Runner } from '../../../experiments/mesh/live-runner.ts'
 import { createAstraRawResponsesTransport } from '../../../experiments/mesh/raw-responses-transport.ts'
 
-const model = 'ccs-pirte-copy/gpt-6.3-astra'
+const model = 'ccs-pirte-copy/gpt-6.3-astra' as const
 
 function response(events: unknown[]) {
-  const source = events.map(event => `data: \${JSON.stringify(event)}\n\n`).join('')
+  const source = events.map(event => `data: ${JSON.stringify(event)}\n\n`).join('')
   return new Response(source, { headers: { 'content-type': 'text/event-stream' } })
 }
 
@@ -30,6 +30,7 @@ test('posts one tool-free Astra Responses request and parses SSE text and usage'
   const calls: Array<{ url: string, init: RequestInit }> = []
   const transport = createAstraRawResponsesTransport({
     fetch: async (url, init) => {
+      assert.ok(init)
       calls.push({ url: String(url), init })
       return response([
         { type: 'response.created', response: { id: 'private-id' } },
@@ -43,7 +44,7 @@ test('posts one tool-free Astra Responses request and parses SSE text and usage'
     model, reasoning: 'max' as const, prompt: 'private prompt', kind: 'main' as const,
     attempt: 1, idempotencyKey: 'private-key', maxInputTokens: 4096, maxOutputTokens: 512,
     maxCostMicroUsd: null, signal: new AbortController().signal,
-  }
+  } as const
   const result = await transport.runner({ maxInputTokens: 4096, maxOutputTokens: 512 }).send(request)
   assert.equal(result.status, 'ok')
   assert.equal(result.text, 'raw reply')
@@ -63,6 +64,7 @@ test('S adapter uses the same raw request and preserves compatibility', async ()
   let body: Record<string, unknown> | undefined
   const transport = createAstraRawResponsesTransport({
     fetch: async (_url, init) => {
+      assert.ok(init)
       body = JSON.parse(String(init.body))
       return response([{ type: 'response.output_text.delta', delta: 'ok' }, completed])
     },
@@ -97,12 +99,21 @@ test('HTTP, malformed SSE and abort errors are sanitized', async () => {
   const controller = new AbortController()
   const blocked = createAstraRawResponsesTransport({
     fetch: async (_url, init) => new Promise<Response>((_resolve, reject) => {
+      assert.ok(init)
       init.signal?.addEventListener('abort', () => reject(new DOMException('private', 'AbortError')), { once: true })
     }),
   })
   const pending = blocked.send({ prompt: 'private', signal: controller.signal })
   controller.abort(new Error('private reason'))
   await assert.rejects(pending, { message: 'astra-aborted' })
+
+  const timed = createAstraRawResponsesTransport({
+    fetch: async (_url, init) => new Promise<Response>((_resolve, reject) => {
+      assert.ok(init)
+      init.signal?.addEventListener('abort', () => reject(new DOMException('private', 'AbortError')), { once: true })
+    }),
+  })
+  await assert.rejects(timed.send({ prompt: 'private', timeoutMs: 5 }), { message: 'astra-timeout' })
 })
 
 test('default semaphore is eight and releases queued work', async () => {
