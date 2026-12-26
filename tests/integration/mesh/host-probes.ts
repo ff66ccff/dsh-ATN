@@ -68,14 +68,17 @@ async function admission(t: FixtureScope) {
 
 async function peers(t: FixtureScope, scenario: 'race' | 'history' | 'idempotency') {
   const k = await play(t, { scenario, cold: scenario === 'race' })
-  const events = k.events.filter(e => e.name === (scenario === 'history' ? A : B))
+  const recipientSession = k.starts.find(s => s.name === A)!.id
+  const events = k.events.filter(e => e.session === recipientSession || (scenario !== 'history' && e.name === B))
     .map(({ session, seq, type }) => ({ session, seq, type }))
   const deliveries = k.direct.filter(m => m.from === B && m.to === A)
   if (scenario === 'history') {
     assert.ok(k.revoked && k.results.some(r => r.name === A && !r.error && r.value.includes(body)))
-    const middlewareBodies = k.historyAttempts.filter(r => r.name === A && r.input.includes(body)).length
-    const providerBodies = k.requests.filter(r => r.name === A && r.input.includes(body)).length
-    return { events, evidence: { revokedAt: k.revokedAt, middlewareBodies, providerBodies } }
+    const attempts = k.historyAttempts.filter(r => r.name === A)
+    const exposed = attempts.filter(r => r.input.includes(body))
+    const providerBodies = k.requests.filter(r => r.name === A && r.at > k.revokedAt! && r.input.includes(body)).length
+    return { events, evidence: { revokedAt: k.revokedAt, attempts: attempts.length, middlewareBodies: exposed.length,
+      blockedBodies: exposed.filter(r => r.blocked).length, providerBodies } }
   }
   if (scenario === 'race') {
     const starts = k.starts.filter(s => s.name === A)
@@ -85,6 +88,7 @@ async function peers(t: FixtureScope, scenario: 'race' | 'history' | 'idempotenc
     assert.ok(k.revoked && k.revokedAt && k.results.some(r => r.name === B && r.value.includes(body)))
     const accepted = deliveries.filter(m => m.at > k.revokedAt!)
     return { events, evidence: {
+      recipientSession, acceptedSeq: accepted.length ? k.insertionSeq.get(accepted[0].id) : null,
       revokedAt: k.revokedAt, activations: starts.length, acceptedAfterRevoke: accepted.length,
       firstAcceptedAt: accepted[0]?.at ?? 0,
     } }
@@ -92,6 +96,7 @@ async function peers(t: FixtureScope, scenario: 'race' | 'history' | 'idempotenc
   const calls = k.emitted.filter(c => c.name === 'mesh_send' && JSON.parse(c.argumentsDelta).key === 'same-key')
   assert.equal(calls.length, 3)
   return { events, evidence: {
+    recipientSession, acceptedSeq: deliveries.length ? k.insertionSeq.get(deliveries[0].id) : null,
     attempts: calls.length, deliveries: deliveries.length,
     originalOnly: deliveries.every(m => m.content.includes(pointer)),
     conflict: k.results.some(r => r.name === B && r.error && r.value.includes('idempotency-conflict')),
@@ -104,10 +109,14 @@ async function capacity(t: FixtureScope) {
     k.invite(agent, 'request-2/' + i, 'Inspect the loader.')))
   const occupied = k.running()
   const { starts, requests } = k.effects()
+  const children = k.ctx.agents.list().filter(agent => agent.id !== k.root.id)
+  const limitRefusals = race.filter(r => r.status === 'rejected' && r.reason instanceof Error &&
+    r.reason.message === 'limit reached').length
   await k.settle()
-  const events = sequence(await k.peer.session.readEvents(), k.peer.id)
+  const events = (await Promise.all(children.map(async agent =>
+    sequence(await agent.session.readEvents(), agent.id)))).flat()
   return { events, evidence: {
-    contenders: race.length, admitted: race.filter(r => r.status === 'fulfilled').length,
+    contenders: race.length, admitted: race.filter(r => r.status === 'fulfilled').length, limitRefusals,
     peak: k.peak(), occupied, starts, requests,
   } }
 }
@@ -144,6 +153,7 @@ async function receipt(t: FixtureScope) {
   assert.ok(injections > 0)
   const visible = k.ctx.agentTeams.listTasks(root).length
   const unconfirmed = result.status === 'rejected' && result.reason?.code === 'TEAM_TASK_PERSISTENCE_UNCONFIRMED'
+  if (result.status === 'rejected' && !unconfirmed) throw result.reason
   const snapshot = await k.snapshot()
   const events = sequence(snapshot.history.slice(offset))
   const persisted = Object.values(snapshot.files)[0].trimEnd().split('\n').slice(1)
