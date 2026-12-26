@@ -35,7 +35,9 @@ Production autonomous Mesh remains disabled. No real model request, paid alias, 
 - The manifest is stale against both fixed upstream versions.
 - The source tree imports the old DSH package surface across agent, LLM, session, tools, Typert, Cordis, and client packages. API drift must be measured after installing the selected package matrix.
 - The Sidebar contract and registry checks intentionally reject `0.36.0` because the allowlist still contains only `0.34.0-alpha.3`.
-- No dependency installation or typecheck against the new package matrix has been run in this worktree yet.
+- DSH `0.4.0-alpha.2` packages were installed with `npm install --ignore-scripts --legacy-peer-deps --no-audit --no-fund`.
+- The compatibility manifest test passed after the manifest pin update.
+- `npm run typecheck` is red on the new package surface. The observed failures are `SubagentProvider.prepareContinuable` removal, `appendDelegatedPolicyOverrides` gaining a context argument, removal of the `agent/request-error` event, removal of `SessionProjectionRegistry.viewCheckpoint`, a changed `SessionAgent.create` callback contract, and missing explicit peers for `dsh-session-data`, `dsh-session-search`, and `dsh-workspace`.
 
 ## Planned red to green slices
 
@@ -48,3 +50,4 @@ Production autonomous Mesh remains disabled. No real model request, paid alias, 
 ## Evidence rules
 
 This audit does not claim production activation, real-model success, T1 to T5 acceptance, or autonomous Mesh readiness. Historical reports and experiment archives remain unchanged.
+
