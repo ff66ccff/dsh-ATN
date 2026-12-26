@@ -277,6 +277,39 @@ test('request and cell deadlines interrupt transports and discard late actions',
   assert.equal(expired.readBytes, 5 * bytes(serial.materials[0].body))
 })
 
+test('expiry or cancellation while decoding a metered answer prevents the final submission', async () => {
+  for (const status of ['timeout', 'cancelled'] as const) {
+    const controller = new AbortController()
+    const h = harness(serial.materials.map(m => read(m.ref)))
+    const send = h.client.send
+    h.client.send = async request => {
+      if (h.calls.length < 3) return send(request)
+      h.clock.advance(119_999)
+      const answer = submit(serial.oracle)
+      // Make the boundary deterministic without sleeping or changing the pinned limits.
+      let first = true
+      return {
+        ...answer,
+        get text() {
+          if (first) {
+            first = false
+            if (status === 'timeout') h.clock.advance(1)
+            else controller.abort()
+          }
+          return answer.text
+        },
+      }
+    }
+    const result = await runFlashSoloOne({ ...h.input, signal: controller.signal })
+    assert.equal(result.status, status)
+    assert.equal(result.submissions, 0)
+    assert.equal(result.grade.outcome, 'failure')
+    assert.equal(result.requests, 4)
+    assert.equal(result.usage?.inputTokens, 28)
+    assert.equal(h.clock.pending(), 0)
+  }
+})
+
 test('a cancelled transport retains the eighth shared slot until its physical send settles', async () => {
   const signal = new AbortController().signal
   let release!: () => void
