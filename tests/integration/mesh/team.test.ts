@@ -65,6 +65,9 @@ test('T4 off permits an invitation and a directed reply without creating a task'
   }
   const requests = await k.run()
   assert.equal(seen.size, 2)
+  assert.equal(k.usage.spent.requests, 2)
+  assert.equal(k.usage.spent.derivations, 1)
+  assert.equal(k.usage.total.childSlots, 0)
   assert.ok(requests.some(r => r.sessionId === k.root.id && JSON.stringify(r.messages).includes('T4-direct-reply')))
   assert.deepEqual(k.changes, [])
   assert.deepEqual(k.projection(), { enabled: false, tasks: [] })
