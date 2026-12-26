@@ -1,10 +1,11 @@
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { parseArgs } from 'node:util'
 import { z } from 'zod'
 import { parseJson } from '../../../src/mesh/protocol/json.ts'
 import { freezePilot, preview, protocol } from './protocol.ts'
+import { checkResults, resultsSchema } from './results.ts'
 
 function main() {
   const { values, tokens } = parseArgs({
@@ -12,20 +13,21 @@ function main() {
     options: {
       'dry-run': { type: 'boolean' }, schema: { type: 'boolean' }, config: { type: 'string' },
       out: { type: 'string' }, verify: { type: 'string' }, sha256: { type: 'string' },
+      'result-schema': { type: 'boolean' }, results: { type: 'string' }, 'result-sha256': { type: 'string' },
     },
   })
-  if (tokens.length !== Object.keys(values).length) throw new Error()
-  if (values.schema && tokens.length === 1) {
-    console.log(JSON.stringify(z.toJSONSchema(protocol), null, 2))
+  if (tokens.length !== Object.keys(values).length || Object.values(values).includes('')) throw new Error()
+  if ((values.schema || values['result-schema']) && tokens.length === 1) {
+    console.log(JSON.stringify(z.toJSONSchema(values.schema ? protocol : resultsSchema), null, 2))
     return
   }
-  const { config, out, verify, sha256 } = values
-  if (!values['dry-run'] || values.schema || out === '' || verify === '' ||
-      (out && verify) || (verify === undefined) !== (sha256 === undefined)) throw new Error()
+  const { config, out, verify, sha256, results, 'result-sha256': expected } = values
+  if (!values['dry-run'] || values.schema || values['result-schema'] || (out && verify) ||
+      Boolean(verify) !== Boolean(sha256) || (results && !verify) || (expected && !results)) throw new Error()
   const input = parseJson(readFileSync(config ?? new URL('pilot.json', import.meta.url), 'utf8'))
   const report = preview(input)
   const dir = out ?? verify
-  let digest
+  let digest, archive
   if (dir) {
     const privateFile = join(dir, 'private-seeds.json')
     const publicFile = join(dir, 'manifest.json')
@@ -35,6 +37,12 @@ function main() {
     const content = JSON.stringify(frozen.manifest) + '\n'
     if (verify) {
       if (sha256 !== frozen.sha256 || readFileSync(publicFile, 'utf8') !== content) throw new Error()
+      if (results) {
+        const raw = readFileSync(results)
+        const resultSha256 = createHash('sha256').update(raw).digest('hex')
+        if (expected && expected !== resultSha256) throw new Error()
+        archive = { resultSha256, ...checkResults(frozen, parseJson(raw.toString('utf8'))) }
+      }
     } else {
       mkdirSync(dir, { mode: 0o700 })
       writeFileSync(privateFile, JSON.stringify(seeds) + '\n', { flag: 'wx', mode: 0o600 })
@@ -42,7 +50,7 @@ function main() {
     }
     digest = frozen.sha256
   }
-  console.log(JSON.stringify({ ...report, sha256: digest }))
+  console.log(JSON.stringify({ ...report, sha256: digest, ...archive }))
   process.exitCode = 1
 }
 

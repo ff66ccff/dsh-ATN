@@ -17,7 +17,7 @@ export const protocol = z.strictObject({
   model: z.literal('gpt-6.3-astra'),
   reasoning: z.literal('max'),
   concurrency: z.literal(8),
-  tools: z.tuple([]),
+  tools: z.array(z.string()).length(0),
   actionProtocol: z.literal('read-submit-json-v1'),
   arms,
   families: z.tuple([z.literal('serial'), z.literal('parallel'), z.literal('counterexample'), z.literal('counterexample')]),
@@ -102,7 +102,7 @@ export function freezePilot(input: unknown, privateSeeds: unknown) {
     return (reverse ? labels.toReversed() : labels).map(arm => ({ questionId: id, seed, arm }))
   }))
   const files = [
-    'protocol.ts', 'cli.ts', '../corpus/index.ts', '../corpus/generate.ts', '../plan.ts', '../preflight.ts',
+    'protocol.ts', 'cli.ts', 'results.ts', '../corpus/index.ts', '../corpus/generate.ts', '../plan.ts', '../preflight.ts',
     '../../../src/mesh/protocol/json.ts', '../../../package-lock.json',
   ]
   const sources = Object.fromEntries(files.map(file =>
