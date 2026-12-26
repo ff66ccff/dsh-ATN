@@ -98,3 +98,8 @@ export function start(input: Fixture, registeredSha256: string, admitRead?: (byt
 
   return { brief: structuredClone(fixture.brief), read, inject, submit, finish }
 }
+
+if (import.meta.main) {
+  const { main } = await import('./taskbank.ts')
+  main()
+}
