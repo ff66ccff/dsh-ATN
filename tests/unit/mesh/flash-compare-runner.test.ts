@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
+import { runLive } from '../../../experiments/mesh/live-runner.ts'
 import { fixture } from './cases.ts'
 import { makePlan } from './subject.ts'
 import {
@@ -128,7 +129,10 @@ test('cancels and times out without late success, then resumes without resending
   assert.equal(timed.rows[0].outcome, 'timeout')
   assert.equal(sent, 1)
 
-  const restored = await runFlashCompare({ ...input, mode: 'resume' })
+  const restored = await runFlashCompare({ ...input, mode: 'resume', client: {
+    ...input.client, send: async () => { sent++; throw new Error('duplicate send') },
+  } })
+  assert.equal(restored.reason, 'unknown-usage')
   assert.equal(restored.rows[0].outcome, 'missing')
   assert.equal(sent, 1)
 
@@ -143,4 +147,74 @@ test('cancels and times out without late success, then resumes without resending
     },
   })
   assert.equal(cancelled.reason, 'cancelled')
+})
+
+test('preserves Astra v1 journal fields and zero-usage failed replies', async t => {
+  const input = setup(t)
+  const options = {
+    ...input, client: { quote: () => bounds, send: async () => ({
+      status: 'failed' as const, usage: { inputTokens: 0, outputTokens: 0 },
+    }) },
+  }
+  const result = await runLive(options)
+  assert.equal(result.reason, 'complete')
+  const frames = readFileSync(input.journalPath, 'utf8').trim().split('\n').map(line => JSON.parse(line).data)
+  assert.deepEqual(frames[0], {
+    version: 1, planSha256: input.registeredSha256, model: 'ccs-pirte-copy/gpt-6.3-astra', reasoning: 'max',
+    waiver: 'unpriced-unlimited', priorCostMicroUsd: null, maxCellCostMicroUsd: null, concurrency: 1,
+  })
+  assert.deepEqual(Object.keys(frames.find(e => e.type === 'settle')),
+    ['type', 'index', 'key', 'status', 'inputTokens', 'outputTokens', 'costMicroUsd'])
+  assert.deepEqual((await runLive({ ...options, mode: 'resume' })).rows, result.rows)
+  await assert.rejects(runFlashCompare({ ...input, mode: 'resume' }), /journal/)
+})
+
+test('priced Flash applies external fees once, preserving metering on a pricing failure', async t => {
+  const input = setup(t)
+  const manifest = { ...(input.manifest as object), maxMicroUsdPerToken: 5 }
+  let prices = 0, sends = 0
+  const paid = {
+    ...input, manifest, registeredSha256: makePlan(manifest).sha256, waiver: undefined,
+    maxCellCostMicroUsd: 30,
+    client: { ...input.client, quote: () => ({ ...bounds, maxCostMicroUsd: 25 }),
+      send: async () => {
+        sends++
+        return { status: 'ok' as const, text, usage: dshUsage, costMicroUsd: 1 }
+      } },
+    price: (usage, request) => {
+      assert.equal(request.model, FLASH_ROUTE.id)
+      assert.equal(usage.cacheReadTokens, 1)
+      prices++
+      return usage.inputTokens * 2 + usage.outputTokens * 3
+    },
+  } satisfies FlashCompareOptions
+  const result = await runFlashCompare(paid)
+  assert.equal(result.spentMicroUsd, 24 * 12)
+  assert.ok(result.rows.every(r => r.costMicroUsd === 12 && r.outcome === 'success'))
+  const resumed = await runFlashCompare({ ...paid, mode: 'resume' })
+  assert.deepEqual(resumed.rows, result.rows)
+  assert.equal(prices, 24)
+  assert.equal(sends, 24)
+  const invalid = await runFlashCompare({ ...paid, journalPath: input.journalPath + '-broken',
+    price() { throw new Error('private-price') } })
+  assert.equal(invalid.reason, 'unknown-usage')
+  assert.equal(invalid.heldMicroUsd, 25)
+  assert.equal(invalid.rows[0].usage.tokens, 5)
+  assert.equal(invalid.rows[0].costMicroUsd, null)
+  assert.equal(sends, 25)
+})
+
+test('rejects inconsistent snake_case totals, mixed forms and contradictory breakdowns', async t => {
+  for (const usage of [
+    { ...dshUsage, total_tokens: 6 },
+    { ...dshUsage, inputTokens: 2, outputTokens: 3 },
+    { ...dshUsage, input_tokens_details: { cached_tokens: 2 } },
+    { ...dshUsage, output_tokens_details: { reasoning_tokens: 2 } },
+  ]) {
+    const input = setup(t)
+    const result = await runFlashCompare({ ...input, client: { ...input.client,
+      send: async () => ({ status: 'ok', text, usage }) } })
+    assert.equal(result.reason, 'unknown-usage')
+    assert.equal(result.rows[0].outcome, 'missing')
+  }
 })
