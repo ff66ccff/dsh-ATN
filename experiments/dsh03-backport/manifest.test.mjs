@@ -17,6 +17,7 @@ test('the private rc.5 candidate pins a separate publish surface without changin
   assert.deepEqual(pkg.exports, root.exports)
   assert.deepEqual(pkg.dsh, root.dsh)
   assert.equal(pkg.dependencies['@deepseek-ai/schemastery'], '3.20.1')
+  assert.equal(pkg.devDependencies['@deepseek-ai/dsh-client-store'], '0.3.0-rc.5')
   assert.equal(pkg.peerDependencies['@deepseek-ai/cordis'], '4.2.1')
   assert.equal(pkg.peerDependencies['dsh-better-sidebar'], '0.36.0')
   assert.equal(pkg.peerDependenciesMeta['dsh-better-sidebar'].optional, true)
