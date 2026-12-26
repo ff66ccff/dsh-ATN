@@ -147,30 +147,34 @@ function inspectClaims(value: unknown, channel: Channel, policy: CustodyPolicy, 
   scan(visibleText.join(''))
 }
 
-function snapshotThrownError(error: Error, seen = new Set<object>(), depth = 0): unknown {
-  check(depth <= 64 && !seen.has(error))
-  seen.add(error)
-  const result: Record<string, unknown> = {}
-  for (const name of ['message', 'cause'] as const) {
-    const descriptor = Object.getOwnPropertyDescriptor(error, name)
-    if (descriptor === undefined) continue
-    check('value' in descriptor)
-    if (name === 'message') {
-      check(typeof descriptor.value === 'string')
-      result.message = descriptor.value
-    } else if (descriptor.value instanceof Error) {
-      result.cause = snapshotThrownError(descriptor.value, seen, depth + 1)
-    } else {
-      result.cause = descriptor.value
+function snapshotThrownError(error: Error, path = new Set<object>(), depth = 0): unknown {
+  check(depth <= 64 && !path.has(error))
+  path.add(error)
+  try {
+    const result: Record<string, unknown> = {}
+    for (const name of ['message', 'cause'] as const) {
+      const descriptor = Object.getOwnPropertyDescriptor(error, name)
+      if (descriptor === undefined) continue
+      check('value' in descriptor)
+      if (name === 'message') {
+        check(typeof descriptor.value === 'string')
+        result.message = descriptor.value
+      } else if (descriptor.value instanceof Error) {
+        result.cause = snapshotThrownError(descriptor.value, path, depth + 1)
+      } else {
+        result.cause = descriptor.value
+      }
     }
+    if (error instanceof AggregateError) {
+      const descriptor = Object.getOwnPropertyDescriptor(error, 'errors')
+      check(descriptor !== undefined && 'value' in descriptor && Array.isArray(descriptor.value))
+      result.errors = descriptor.value.map(value => value instanceof Error
+        ? snapshotThrownError(value, path, depth + 1) : value)
+    }
+    return result
+  } finally {
+    path.delete(error)
   }
-  if (error instanceof AggregateError) {
-    const descriptor = Object.getOwnPropertyDescriptor(error, 'errors')
-    check(descriptor !== undefined && 'value' in descriptor && Array.isArray(descriptor.value))
-    result.errors = descriptor.value.map(value => value instanceof Error
-      ? snapshotThrownError(value, seen, depth + 1) : value)
-  }
-  return result
 }
 
 function thrownErrorContainsUnownedClaims(error: unknown, channel: Channel, policy: CustodyPolicy) {
