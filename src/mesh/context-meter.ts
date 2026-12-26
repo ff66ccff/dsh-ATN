@@ -251,6 +251,12 @@ function updateFirstByte(metrics: ContextMetrics, ms: number): void {
   metrics.firstByteMs = metrics.firstByteMs === null ? ms : Math.min(metrics.firstByteMs, ms)
 }
 
+function addWaitMs(metrics: ContextMetrics, ms: number): void {
+  const waitMs = metrics.waitMs + ms
+  if (!Number.isFinite(waitMs)) invalidTrace()
+  metrics.waitMs = waitMs
+}
+
 function updateMetrics(metrics: ContextMetrics, event: TraceEvent, repeatedRead: boolean): void {
   switch (event.kind) {
     case 'schema': {
@@ -301,7 +307,7 @@ function updateMetrics(metrics: ContextMetrics, event: TraceEvent, repeatedRead:
       break
     case 'wait':
       metrics.waits++
-      metrics.waitMs += event.ms!
+      addWaitMs(metrics, event.ms!)
       break
     case 'firstByte':
       updateFirstByte(metrics, event.ms!)
@@ -373,7 +379,7 @@ export function meterContext(input: unknown): ContextMeterReport {
   const byOp: MetricMap = {}
   const byActorOp: Record<string, MetricMap> = {}
   const readSeqs: number[] = []
-  const seenReads = new Set<string>()
+  const seenReadRefs = new Map<string, Set<string>>()
 
   for (const event of events) {
     const buckets = [
@@ -382,11 +388,15 @@ export function meterContext(input: unknown): ContextMeterReport {
       metricFor(byOp, event.op),
       metricForPair(byActorOp, event.actor, event.op),
     ]
+    const readerRefs = event.kind === 'read' && event.granted === true
+      ? seenReadRefs.get(event.actor)
+      : undefined
     const repeatedRead = event.kind === 'read' && event.granted === true &&
-      seenReads.has(`${event.actor}\u0000${event.ref}`)
+      readerRefs?.has(event.ref!) === true
     if (event.kind === 'read' && event.granted === true) {
       readSeqs.push(event.seq)
-      seenReads.add(`${event.actor}\u0000${event.ref}`)
+      if (readerRefs === undefined) seenReadRefs.set(event.actor, new Set([event.ref!]))
+      else readerRefs.add(event.ref!)
     }
     for (const bucket of buckets) updateMetrics(bucket, event, repeatedRead)
   }
