@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -340,4 +341,126 @@ test('reject concurrent writers, changed budget, corrupt or torn recovery withou
       error => /journal/.test(String(error)) && !String(error).includes(sentinel))
     assert.equal(log(bad.journalPath), bytes)
   }
+})
+
+test('a warning-time cancellation releases the unsent hold without claiming physical usage', async t => {
+  const abort = new AbortController()
+  let sent = 0
+  const input = setup(t)
+  const result = await runLive({
+    ...input, signal: abort.signal, priorCostMicroUsd: 23_999_975,
+    onWarning() { abort.abort() },
+    client: { ...fake, async send() { sent++; return reply } },
+  })
+  assert.equal(sent, 0)
+  assert.equal(result.heldMicroUsd, 0)
+  assert.equal(result.spentMicroUsd, 23_999_975)
+  assert.equal(result.rows[0].usage.requests, 0)
+  assert.equal(result.rows[0].usage.concurrency, 0)
+})
+
+test('unpriced plans and unknown prior spend cannot be treated as paid-up', async t => {
+  const input = setup(t)
+  const manifest = { ...input.manifest, maxMicroUsdPerToken: null }
+  let sent = 0
+  const client = { ...fake, async send() { sent++; return reply } }
+  const result = await runLive({ ...input, manifest, registeredSha256: makePlan(manifest).sha256, client })
+  assert.equal(result.reason, 'unknown-price')
+  await assert.rejects(runLive({ ...setup(t), client, priorCostMicroUsd: null as unknown as number }), /invalid/)
+  assert.equal(sent, 0)
+})
+
+test('a missing price does not erase observed tokens, and empty success meters are not evidence', async t => {
+  const unpriced = await runLive({
+    ...setup(t), client: { ...fake, send: async () => ({ ...reply, costMicroUsd: null }) },
+  })
+  assert.equal(unpriced.rows[0].usage.tokens, 5)
+  assert.equal(unpriced.rows[0].costMicroUsd, null)
+  assert.equal(unpriced.heldMicroUsd, 25)
+  const empty = await runLive({
+    ...setup(t), client: { ...fake, send: async () => ({
+      ...reply, costMicroUsd: 0, usage: { inputTokens: 0, outputTokens: 0 },
+    }) },
+  })
+  assert.equal(empty.reason, 'unknown-usage')
+  assert.equal(empty.heldMicroUsd, 25)
+})
+
+test('a malformed reply cannot strand an unaccounted hold while later trees keep running', async t => {
+  const input = setup(t)
+  let sent = 0
+  const result = await runLive({
+    ...input, client: { ...fake, async send() {
+      sent++
+      return { ...reply, get status(): never { throw new Error(sentinel) } }
+    } },
+  })
+  assert.equal(sent, 1)
+  assert.equal(result.reason, 'unknown-usage')
+  assert.ok(!log(input.journalPath).includes(sentinel))
+})
+
+test('an overrun stops the run without charging a compliant sibling with a breach', async t => {
+  let sent = 0
+  const result = await runLive({
+    ...setup(t), concurrency: 2,
+    client: { ...fake, async send({ signal }) {
+      if (++sent === 1) return { ...reply, costMicroUsd: 26 }
+      await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }))
+      return reply
+    } },
+  })
+  assert.equal(sent, 2)
+  assert.equal(result.reason, 'bound-exceeded')
+  assert.equal(result.rows[0].outcome, 'over-budget')
+  assert.equal(result.rows[1].outcome, 'missing')
+  assert.equal(result.rows[1].costMicroUsd, 11)
+  assert.equal(result.spentMicroUsd, 37)
+})
+
+test('two independent schedules still share eight physical permits', async t => {
+  let peak = 0, active = 0
+  const client: ModelClient = { ...fake, async send() {
+    peak = Math.max(peak, ++active)
+    await delay(5)
+    active--
+    return reply
+  } }
+  const both = await Promise.all([setup(t), setup(t)].map(input => runLive({ ...input, concurrency: 8, client })))
+  assert.equal(peak, 8)
+  assert.equal(active, 0)
+  assert.ok(both.every(result => result.rows.every(r => r.outcome === 'success')))
+})
+
+test('local byte and spawn caps are shared by all callers and cannot be bypassed by catching the error', async t => {
+  for (const action of ['read', 'spawn'] as const) {
+    const result = await runLive({
+      ...setup(t, { spawns: 1, readBytes: 1 }), async runCell(host) {
+        host[action](1)
+        try { host[action](1) } catch {}
+        await host.request(call).catch(() => {})
+        return 'success'
+      },
+    })
+    assert.ok(result.rows.every(r => r.outcome === 'over-budget' && r.usage.requests === 0 &&
+      r.usage[action === 'spawn' ? 'spawns' : 'readBytes'] === 1))
+  }
+})
+
+test('OS releases the writer lock when a fake client process dies inside send', async t => {
+  const input = setup(t)
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import { runLive } from './experiments/mesh/live-runner.ts'
+    await runLive({
+      ...JSON.parse(process.argv[1]),
+      client: { quote: () => (${JSON.stringify(bound)}), send: () => process.exit(42) },
+      runCell: host => host.request(${JSON.stringify(call)}),
+    })
+  `, JSON.stringify(input)], { timeout: 10_000 })
+  assert.equal(child.status, 42)
+  const restored = await runLive({ ...input, mode: 'resume' })
+  assert.equal(restored.reason, 'unknown-usage')
+  assert.equal(restored.heldMicroUsd, 25)
+  assert.equal(restored.rows[0].costMicroUsd, null)
+  assert.ok(restored.rows.every(r => r.outcome === 'missing'))
 })
