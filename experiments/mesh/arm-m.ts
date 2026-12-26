@@ -10,7 +10,10 @@ import { surface } from './prompt-lab.ts'
 const { prompt } = surface('C3')
 type Message = { role: 'system' | 'user' | 'assistant', content: string }
 type Bounds = { maxInputTokens: number, maxOutputTokens: number, maxCostMicroUsd: number, maxResponseBytes: number }
-type Meter = { inputTokens: number, outputTokens: number, costMicroUsd: number }
+type Meter = {
+  inputTokens: number, outputTokens: number, costMicroUsd: number,
+  cacheReadTokens?: number, cacheWriteTokens?: number, reasoningTokens?: number,
+}
 export type ModelOutput = { type: 'text', text: string } | { type: 'tool-call', name: string, arguments: string }
 export interface ModelRequest {
   model: 'ccs-pirte-copy/gpt-6.3-astra'
@@ -26,7 +29,7 @@ export interface ModelRequest {
 
 export interface ModelClient {
   /** One physical dispatch. No implicit retries, tool execution or auxiliary calls. */
-  complete(request: ModelRequest, signal: AbortSignal): Promise<{ output: ModelOutput, usage: Meter }>
+  complete(request: ModelRequest, signal: AbortSignal, id: string): Promise<{ output: ModelOutput, usage: Meter }>
 }
 
 type Decision = Command | { command: 'finish', text: string }
@@ -242,12 +245,18 @@ export async function runMeshArm(input: MeshArmInput) {
     trace.push(row)
     let output: ModelOutput
     try {
-      const result = await client.complete(request, signal)
+      const id = createHash('sha256').update(ticket.key).digest('hex')
+      const result = await client.complete(request, signal, id)
       const inputTokens = integer(result.usage.inputTokens)
       const outputTokens = integer(result.usage.outputTokens)
       const cost = integer(result.usage.costMicroUsd)
       const tokens = integer(inputTokens + outputTokens)
-      row.usage = { inputTokens, outputTokens, costMicroUsd: cost }
+      const meter: Meter = { inputTokens, outputTokens, costMicroUsd: cost }
+      const { cacheReadTokens, cacheWriteTokens, reasoningTokens } = result.usage
+      if (cacheReadTokens !== undefined) meter.cacheReadTokens = integer(cacheReadTokens, 0, inputTokens)
+      if (cacheWriteTokens !== undefined) meter.cacheWriteTokens = integer(cacheWriteTokens, 0, inputTokens - (cacheReadTokens ?? 0))
+      if (reasoningTokens !== undefined) meter.reasoningTokens = integer(reasoningTokens, 0, outputTokens)
+      row.usage = meter
       if (inputTokens > maxInputTokens || outputTokens > maxOutputTokens || cost > upperBound.externalCost) {
         host.ledger.settle(ticket.key, { outcome: 'unknown' })
         return refuse('budget-exceeded')
