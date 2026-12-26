@@ -9,6 +9,7 @@ import { PROVIDER_ID } from 'dsh-opencode-go'
 import {
   FLASH_COMPARE_RECIPE,
   freezeFlashCompare,
+  verifyFlashCompareCatalog,
   validateFlashCompareManifest,
   type CatalogRecord,
 } from '../../../experiments/mesh/flash-compare/protocol.ts'
@@ -104,18 +105,17 @@ test('the frozen public manifest does not contain private fixture material or ev
 
 test('rejects a non-live catalog, a changed route and a mismatched arm binding', t => {
   const { bank, bankSha256, catalogFile } = workspace(t)
-  const badCatalog = catalog()
-  badCatalog.status = 'unavailable'
+  const badCatalog = { ...catalog(), status: 'unavailable' }
   writeFileSync(catalogFile, JSON.stringify(badCatalog) + '\n')
   assert.throws(() => freezeFlashCompare({ recipe: FLASH_COMPARE_RECIPE, bank, bankSha256, catalogFile }))
   const good = catalog()
-  good.catalog.models[0].id = 'other-model'
+  Object.assign(good.catalog.models[0], { id: 'other-model' })
   writeFileSync(catalogFile, JSON.stringify(good) + '\n')
   assert.throws(() => freezeFlashCompare({ recipe: FLASH_COMPARE_RECIPE, bank, bankSha256, catalogFile }))
   writeFileSync(catalogFile, JSON.stringify(catalog()) + '\n')
   const frozen = freezeFlashCompare({ recipe: FLASH_COMPARE_RECIPE, bank, bankSha256, catalogFile })
   const changed = structuredClone(frozen.manifest)
-  changed.cells[0].questionId = changed.cells[1].questionId
+  changed.cells[0].questionId = changed.questions[1].id
   assert.throws(() => validateFlashCompareManifest(changed))
 })
 
@@ -126,9 +126,80 @@ test('rejects duplicated JSON keys, stale catalog bytes and any model-requesting
   writeFileSync(catalogFile, JSON.stringify(catalog()) + '\n')
   const frozen = freezeFlashCompare({ recipe: FLASH_COMPARE_RECIPE, bank, bankSha256, catalogFile })
   const stale = structuredClone(frozen.manifest)
+  writeFileSync(catalogFile, JSON.stringify({ ...catalog(), checkedAt: '2026-12-26T00:02:00.000Z' }) + '\n')
+  assert.throws(() => verifyFlashCompareCatalog(stale, catalogFile))
   stale.catalogSha256 = sha('stale')
   assert.throws(() => validateFlashCompareManifest(stale))
   const invalidRecipe = structuredClone(FLASH_COMPARE_RECIPE)
-  invalidRecipe.arms['M/C3'].execution = 'live-model'
+  Object.assign(invalidRecipe.arms['M/C3'], { execution: 'live-model' })
   assert.throws(() => freezeFlashCompare({ recipe: invalidRecipe, bank, bankSha256, catalogFile }))
+})
+
+test('rejects extra nested fields, relabelled questions and altered rate bounds', t => {
+  const { bank, bankSha256, catalogFile } = workspace(t)
+  const { manifest } = freezeFlashCompare({ recipe: FLASH_COMPARE_RECIPE, bank, bankSha256, catalogFile })
+  const extra = structuredClone(manifest)
+  Object.assign(extra.armBindings.N, { oracle: 'hidden' })
+  assert.throws(() => validateFlashCompareManifest(extra))
+  const renamed = structuredClone(manifest)
+  const first = renamed.questions[0]
+  for (const cell of renamed.cells) if (cell.questionId === first.id) cell.questionId = 'private-brief'
+  first.id = 'private-brief'
+  assert.throws(() => validateFlashCompareManifest(renamed))
+  const changed = structuredClone(manifest)
+  changed.price.tokenRateUpperBoundMicroUsdPerRequest = 0
+  assert.throws(() => validateFlashCompareManifest(changed))
+})
+
+test('offline CLI round-trips exact registered bytes and publishes no private input', t => {
+  const { root, bank, bankSha256, catalogFile } = workspace(t)
+  const base = 'experiments/mesh/flash-compare/'
+  function cli(...args: string[]) {
+    return spawnSync(process.execPath, ['--import', 'tsx/esm', base + 'cli.ts', ...args], { encoding: 'utf8' })
+  }
+  const schema = cli('--schema')
+  assert.equal(schema.status, 0, schema.stderr)
+  assert.ok(JSON.parse(schema.stdout).recipe)
+  const out = join(root, 'out')
+  const args = ['--freeze', '--recipe', base + 'protocol.example.json', '--bank', bank,
+    '--bank-sha256', bankSha256, '--catalog', catalogFile, '--out', out]
+  const snapshot = catalog()
+  snapshot.catalog.models[0].name = 'private-brief-sentinel'
+  writeFileSync(catalogFile, JSON.stringify(snapshot))
+  const run = cli(...args)
+  assert.equal(run.status, 0, run.stderr)
+  const { sha256, issuedRequests } = JSON.parse(run.stdout)
+  assert.equal(issuedRequests, 0)
+  const raw = readFileSync(join(out, 'manifest.json'), 'utf8')
+  assert.equal(sha(raw), sha256)
+  assert.equal(readFileSync(join(out, 'manifest.sha256'), 'utf8').trim(), sha256)
+  const visible = raw + readFileSync(join(out, 'summary.json'), 'utf8') + run.stdout
+  assert.ok(!visible.includes('private-brief-sentinel') && !visible.includes('b'.repeat(64)))
+  const fixtures = JSON.parse(readFileSync(join(bank, 'private', 'fixtures.json'), 'utf8'))
+  for (const f of fixtures) {
+    assert.ok(!visible.includes(f.brief.task))
+    for (const m of f.materials) assert.ok(!visible.includes(m.ref.id))
+  }
+  const verify = ['--verify', out, '--sha256', sha256, '--catalog', catalogFile]
+  assert.equal(cli(...verify).status, 0)
+  assert.equal(cli(...args).status, 2)
+  assert.equal(cli(...verify, '--sha256', sha256).status, 2)
+  writeFileSync(join(out, 'manifest.json'), raw + ' ')
+  assert.equal(cli(...verify).status, 2)
+})
+
+test('a mixed catalog can register exactly one Flash row without publishing unrelated entries', t => {
+  const { bank, bankSha256, catalogFile } = workspace(t)
+  const record = catalog()
+  const target = record.catalog.models[0]
+  const config = { recipe: FLASH_COMPARE_RECIPE, bank, bankSha256, catalogFile }
+  writeFileSync(catalogFile, JSON.stringify(record).replace('"version":1', '"version":1,"version":1'))
+  assert.throws(() => freezeFlashCompare(config))
+  record.catalog.models.push(target)
+  writeFileSync(catalogFile, JSON.stringify(record))
+  assert.throws(() => freezeFlashCompare(config))
+  record.catalog.models.pop()
+  const other = { ...target, id: 'unrelated-model', name: 'unrelated-name' }
+  writeFileSync(catalogFile, JSON.stringify({ ...record, catalog: { ...record.catalog, models: [other, target] } }))
+  assert.ok(!JSON.stringify(freezeFlashCompare(config)).includes('unrelated'))
 })
