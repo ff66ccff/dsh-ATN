@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
+import * as plugin from '../../../src/index.ts'
+import * as mesh from '../../../src/mesh/index.ts'
 import {
   MESH_EVENT_JSON_SCHEMA,
   MESH_EVENT_KINDS,
@@ -198,4 +200,42 @@ test('rejects mixed scopes, repeated IDs, gaps and broken links even with a mini
   ]) assert.throws(() => parseMeshEventStream([first, { ...second, ...changes }], context))
   const duplicate = { ...first, seq: 3, previousEventId: second.eventId }
   assert.throws(() => parseMeshEventStream([first, second, duplicate], context))
+})
+
+test('exposes only the validating event serializer through the package and mesh entry points', () => {
+  for (const api of [plugin, mesh]) {
+    assert.equal(api.MESH_EVENT_JSON_SCHEMA, MESH_EVENT_JSON_SCHEMA)
+    assert.equal(api.parseMeshEventStream, parseMeshEventStream)
+    assert.equal(api.serializeMeshEvent, serializeMeshEvent)
+    assert.equal('canonicalMeshEventJson' in api, false)
+    assert.throws(() => api.serializeMeshEvent({ ...first, body: 'PRIVATE' }))
+  }
+})
+
+test('bounds timestamp size even when the date and offset are valid', () => {
+  const at = '2026-12-26T08:00:00.123456789+08:00'
+  assert.equal(parseMeshEvent({ ...first, at }, ids).at, at)
+  assert.throws(() => serializeMeshEvent({ ...first, at: `2026-12-26T00:00:00.${'1'.repeat(1024)}Z` }))
+})
+
+test('keeps material IDs in material queries and contact results in their own action', () => {
+  const operation = { operationId: 'operation_01', capability: 'granted' }
+  const material = { materialId: 'material_12', versionId: 'version_01' }
+  const query = { ...first, kind: 'query', data: { ...operation, target: 'materials', ...material } }
+  assert.deepEqual(parseMeshEvent(query, ids), query)
+  for (const target of ['peers', 'receipt', 'projection']) {
+    assert.throws(() => serializeMeshEvent({ ...query, data: { ...query.data, target } }))
+  }
+  const contact = { ...first, kind: 'contact' }
+  const accepted = { ...operation, state: 'accepted', recipientActorId: 'actor_02' }
+  const invite = { ...accepted, action: 'invite', childActorId: 'actor_02' }
+  assert.deepEqual(parseMeshEvent({ ...contact, data: invite }, ids).data, invite)
+  assert.throws(() => serializeMeshEvent({ ...contact, data: { ...invite, action: 'send' } }))
+  assert.throws(() => serializeMeshEvent({ ...contact, data: { ...invite, messageId: 'message_01' } }))
+})
+
+test('checks the required host context even for an empty replay', () => {
+  assert.deepEqual(parseMeshEventStream([], ids), [])
+  assert.throws(() => parseMeshEventStream([], { ...ids, workspaceId: '' }))
+  assert.throws(() => parseMeshEventStream([], { ...ids, actorEpoch: 0 }))
 })
