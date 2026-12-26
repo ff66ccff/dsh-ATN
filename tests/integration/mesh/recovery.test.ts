@@ -20,6 +20,7 @@ test('T2 native control — raw id of another root does not deliver', async t =>
 test('T2 same cwd, different workspaceId — second root may not read w1 material', async t => {
   const k = await play(t, { scenario: 'workspace' })
   assert.ok(k.emitted.some(c => c.name === 'mesh_open'))
+  assert.ok(k.readWorkspaces.has('w2'), 'the second root must reach the workspace policy')
   assert.ok(k.results.every(r => !r.value.includes(body) && !r.meta))
   assert.ok(k.results.some(r => r.name === 'other' && r.error && r.value.includes('unavailable')))
 })

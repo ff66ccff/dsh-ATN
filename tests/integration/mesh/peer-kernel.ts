@@ -140,6 +140,7 @@ export async function play(t: TestContext, { native = false, cold = false, scena
   workspaceIds.set(root.id, 'w1')
   audience.add(root.id)
   const resources = peerResources(ctx, () => root, 't2')
+  const readWorkspaces = new Set<string>()
   const policy = {
     resources,
     actorOf: (caller: Agent) => makeActor(caller.id),
@@ -147,7 +148,10 @@ export async function play(t: TestContext, { native = false, cold = false, scena
     currentActor: (caller: Agent) => trustedActor(caller.id),
     currentActorById: (id: string) => workspaceIds.has(id) ? trustedActor(id) : undefined,
     isCurrent: (actor: MeshActor) => !grant.signal.aborted && actor.grantEpoch === 'open',
-    canRead: (actor: MeshActor, source: MeshRef) => actor.workspaceId === 'w1' && audience.has(actor.id),
+    canRead: (actor: MeshActor) => {
+      readWorkspaces.add(actor.workspaceId)
+      return actor.workspaceId === 'w1' && audience.has(actor.id)
+    },
     canShare: (sender: MeshActor, recipient: MeshActor) =>
       sender.workspaceId === 'w1' && recipient.workspaceId === 'w1' && audience.has(recipient.id),
     canShareText: (_sender: MeshActor, recipient: MeshActor, text: string) => text !== body && audience.has(recipient.id),
@@ -330,7 +334,7 @@ export async function play(t: TestContext, { native = false, cold = false, scena
     assert.equal(Buffer.byteLength(JSON.stringify(request.tools)), 1183)
   }
   const usage = resources.ledger.totalsAt({ treeId: root.id, runId: resources.runId })
-  return { starts, inbox, direct, results, requests, historyAttempts, events, emitted, usage, revoked: source.signal.aborted }
+  return { starts, inbox, direct, results, requests, historyAttempts, events, emitted, usage, readWorkspaces, revoked: source.signal.aborted }
 }
 
 export function peerResources(
