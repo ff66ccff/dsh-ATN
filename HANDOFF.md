@@ -1,19 +1,16 @@
 # dsh-ATN Autonomous Mesh 主控交接
 
-## 0. 主控续作现场（2026-12-26 17:46 +08，`9019896` 后）
+## 0. 主控续作现场（2026-12-26 19:03 +08，主线 `12fa80f` 后）
 
-- **最新版适配已集成主线。** 两位 Astra `max` 长线程分别完成 DSH 核心与 Sidebar 专责切片，主控审查后依次快进/合并并独立复跑。生产 Mesh 仍关闭，既有 T1/T2/T3/T4 宿主红灯没有因依赖升级而转绿。
-- **固定上游。** DSH `origin/master` 为 `22f5e5ba5fe4990824a6d5101e75d752763d9ac0`，源码及 npm `alpha` 均为 `0.4.0-alpha.2`，tag `dsh-v0.4.0-alpha.2`；npm `latest` 仍是旧的 `0.1.0-rc.6`。Better Sidebar `origin/main`、tag `v0.36.0` 与 npm `0.36.0` 对应 `3116c5f34f2a6d439efc7deca474c8474c7b0f9a`；480 个源码文件换行归一后与 npm 包一致。
-- **DSH 0.4 核心。** 分支 `feat/mesh-astra-dsh04-fixes` 最终 `46cb2ad`（前序盘点/依赖 `3b07ca8..b80054e`）。适配委托策略与执行主机选择、会话恢复/缓存投影/重试事件、Native Team 0.4 continuable 工具和创建前累计名额；`typecheck`、`build`、`pack` 通过。主树独立复跑：legacy 固定字节/信息边界 29/29，宿主集成 106/106（含 Agent/Preset/CCE/VAF/Telemetry/Native Team/custody），Mesh 单元 430 通过、1 环境性跳过、0 失败，固定上下文仍为 7,956 / 5,910 字节。
-- **Sidebar 0.36。** 分支 `feat/mesh-astra-sidebar-036` 最终 `f4e08ee`，主线合并提交 `9019896`。正式 peer/白名单改为唯一 `0.36.0`，校验真实 service 类型图、manifest/导出、四个 tab、通知、注销重挂和发布文件完整性；真实 npm 包下主树 `verify:sidebar` 通过、客户端 172/172。DSH 核心与 Sidebar 的 package 变更由主控保留在主线。
-- **联合兼容边界。** Sidebar `0.36.0` 声明 `engines.dsh >=0.3.0-rc.1 <0.4.0` 与 DSH peer `^0.3.0-rc.1`；DSH `0.4.0-alpha.2` 不在其受支持范围内。隔离探针中 alpha 预发布加载器曾让 Sidebar 行进入 `startedBundles`/ACTIVE，但常规 semver、peer 和稳定版 `0.4.0` 检查均不匹配；不能据此宣称联合支持或真实浏览器挂载。
-- **保留红灯与未验证。** 主树 alpha.1 宿主集成复跑 50/59：T1 3、T2 2、T3 1、T4 3 仍红。DSH 0.4 alpha.2 的 `dsh-atn` 离线 Profile 烟测仍未运行：系统 Node 24.19.0 不满足其 CLI 的 `^24.22.3 || >=26.13.1`，临时 CLI/Node 安装被自动审批以 `blocked by policy` 拒绝；另由 Sidebar 线程在隔离前缀验证的是 Sidebar 服务端启动，不是插件整体。没有真实模型调用或 T6 结果。
-- 详细证据见 `docs/specs/autonomous-mesh/{latest-upstream-compatibility-audit,dsh-04-core-compatibility,sidebar-036-compatibility}.md`。
-
-- 用 Desktop 自带 Electron Node `v24.22.3` 重新做了一次配额复测，结果仍是请求逻辑路由经 `dsh-opencode-free/deepseek-v4.1-flash-free` 别名返回 `FREE_QUOTA` 429、0 文本、无 usage。新证据为 `experiments/results/desktop-flash-runtime-validation-20261226T0904Z.json`（`7ad9d73`），旧报告未改，源 Profile 哈希不变。
-- 新增 `experiments/mesh/desktop-flash-client.ts` 及 5 项单测：红灯 `b2a510f`，绿灯 `6e6b221`。它把一次 `prepareCall` + 一次无工具 `stream` 封装为 `FlashCompareClient`，显式携带逻辑/实际路由身份，不重试、不切路由，保留已计量 usage，拒绝未计量的名义成功。
-- Flash 相关定向 17/17，`npm run typecheck`、`npm run build`、`git diff --check` 通过。完整 `npm test` 未重跑，既有宿主红灯与 T4 等结论不变。
-- 适配器还没有接入真实 `runProfile` 入口、冻结 Flash manifest 的 solo-one 调度、真实 N 或 M/C3；真实 Flash 成功输出与 T6 仍无证据。详见 `docs/specs/autonomous-mesh/desktop-flash-client-report.md`。以下原交接保留为当时快照，续作以上述现场为准。
+- **用户授权 Astra 自主推进；生产 Mesh 仍关闭。** 两位 Astra `max` 长线程及两条满足 100 轮上限后的新续作线程已完成两阶段工作，主控逐 diff 审查并集成。真实模型、付费 alias、日用 Profile 和 T6 均未调用。
+- **固定上游。** DSH `origin/master` / npm `alpha` = `22f5e5ba5fe4990824a6d5101e75d752763d9ac0` / `0.4.0-alpha.2`（npm `latest` 仍为旧 `0.1.0-rc.6`）。Better Sidebar `origin/main`、`v0.36.0`、npm `0.36.0` = `3116c5f34f2a6d439efc7deca474c8474c7b0f9a`，源码与 npm 480 文件归一后一致。DSH `latest`/`next` 发布线为 `0.3.0-rc.5`，Git tag 记录 `42235f1263a2e7bd2e07617d27f498dcbb77a261`。
+- **0.4 核心与 Sidebar 已集成。** `feat/mesh-astra-dsh04-fixes@46cb2ad` 修复 0.4 API：子会话委派主机、恢复/投影/重试、Native Team 官方 continuable 工具和累计创建名额。`feat/mesh-astra-sidebar-036@f4e08ee` 将正式 peer 锁为 `0.36.0` 并验证真实声明图、四 tab、通知/注销/重挂与发布文件。主树复跑 typecheck/build/pack、29/29 legacy、106/106 宿主集成、172/172 客户端、`verify:sidebar` 均通过；固定字节 7,956 / 5,910 未变。
+- **DSH alpha.2 真实离线 Profile 已补证。** `feat/mesh-astra-runtime-next@8eee2b0`（主线快进）用 Node 24.24.0、published CLI/app-boot/runtime 0.4.0-alpha.2 加载实际打包的 `dsh-atn`，退出 0；loaded/started bundles 含 dsh-base、dsh-web-app、dsh-atn，无 skip，6 个插件行均 fiber state 2，atn/sessions 服务存在。关闭 web-runtime 后仍有本地 TCP 监听，已如实记录；仅证明离线包启动，无模型调用。
+- **Flash Desktop 离线接线已推进。** 同一分支将真实 Desktop `runProfile`（自带 0.4.0-alpha.1/Node24.22.3）接到一次、无工具、零重试客户端，再贯通 digest 固定 manifest/catalog/taskbank 的 solo-one 首动作。主树独立复跑两条无网络烟测通过：各 1 次内存调用、0 socket/fetch、0 工具、0 重试；solo 读取 57 字节、usage 4+2、cost=null、costClaimsAllowed=false。该调度明确拒绝免费别名、N、M/C3，且只做首动作、不评分整格。
+- **rc.5 + Sidebar 0.36 联合矩阵已审计。** `feat/mesh-astra-dsh03-matrix-v2@92ecba0`（主线合并 `12fa80f`）实测 pair 普通安装 667 包、真实 Web Profile Sidebar ACTIVE、零豁免；加入当前 ATN 普通解析 ERESOLVE，legacy/force/临时精确豁免后即使 ACTIVE，rc.5 缺少 `execHosts`/`setHost` 且三参策略写入 0 条，委派测试 rc.5 0/2、0.4 对照 2/2。故当前主干只支持 DSH >=0.4.0-alpha.2；Sidebar0.36 对 DSH0.4 仍是上游声明不支持的矩阵，不能声称联合支持。
+- **保留红灯与下一步。** 主树 alpha.1 宿主集成仍 50/59（T1 3、T2 2、T3 1、T4 3）。Flash 真实 `FREE_QUOTA` 429、真实 usage/费用、多步完整判分、N/M/C3、T6 仍未验证；Desktop 当前只有免费 alias，调度器会拒绝它。若要做 rc.5 独立发布线，先在独立分支为委派策略事件与执行宿主能力写红灯再迁移清单，不放宽 engine 污染主干。
+- **验证总额。** 主树本轮独立：Flash 定向 37/37，Mesh 单元 436 通过、1 环境性跳过、0 失败，`typecheck`/`build`/`git diff --check` 通过；rc.5 复测脚本在 clean main 2 通过、6 因未设隔离矩阵目录明确跳过。详见 `docs/specs/autonomous-mesh/{runtime-next,dsh03-sidebar-matrix,dsh-04-core-compatibility,sidebar-036-compatibility,latest-upstream-compatibility-audit}.md`。
+- **历史保留。** 更早的 Flash 客户端报告、Desktop `FREE_QUOTA` 两次新证据（`7ad9d73`、`6e6b221`）与 `774c629` 当时的 430 单测/无 Profile 状态均保留为历史快照，以上述主线集成为准。
 
 ## 1. 当前总目标与验收标准
 
