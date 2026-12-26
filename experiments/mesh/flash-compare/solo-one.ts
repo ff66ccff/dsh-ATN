@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { instructions, parseAction } from '../astra-pilot/protocol.ts'
+import { parseAction } from '../astra-pilot/protocol.ts'
 import { register, start } from '../corpus/index.ts'
 import type { DesktopFlashRuntime } from '../desktop-flash-client.ts'
 import { FLASH_ROUTE, type FlashCompareClient } from '../flash-compare-runner.ts'
@@ -44,7 +44,12 @@ export async function runFlashSoloOne(input: SoloInput) {
     return true
   })
   const { task, index } = trial.brief
-  const prompt = instructions(1) + '\n' + JSON.stringify({ task, index, reads: [], last: null })
+  const prompt = [
+    '只执行首个动作。仅输出一个 JSON 对象，不加解释。',
+    '读取一份材料用 {"action":"read","refs":[{"id":"…","version":"…"}]}，只使用 index 中的定位符。',
+    '直接提交完整答案用 {"action":"submit","answer":{}}。',
+    JSON.stringify({ task, index, reads: [], last: null }),
+  ].join('\n')
   const request = Object.freeze({
     model: FLASH_ROUTE.id, reasoning: FLASH_ROUTE.reasoning,
     kind: 'main' as const, prompt, attempt: 1,
