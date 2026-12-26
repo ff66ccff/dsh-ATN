@@ -1,0 +1,102 @@
+{
+  "schemaVersion": 1,
+  "status": "failed",
+  "startedAt": "2026-12-26T08:37:36.652Z",
+  "completedAt": "2026-12-26T08:37:49.276Z",
+  "elapsedMs": 12624,
+  "node": "v24.22.3",
+  "desktopDshRoot": "D:/DeepSeekDesktop/resources/app.asar/dsh",
+  "profile": "desktop-flash",
+  "scratchHome": "E:\\dsh-ATN-desktop-flash-run\\.tmp\\desktop-flash\\home",
+  "mount": {
+    "profile": "desktop-flash",
+    "home": "E:\\dsh-ATN-desktop-flash-run\\.tmp\\desktop-flash\\home",
+    "profileDir": "E:\\dsh-ATN-desktop-flash-run\\.tmp\\desktop-flash\\home\\profiles\\desktop-flash",
+    "dshAtnStarted": true,
+    "dshAtnVersion": "1.0.0-alpha.1",
+    "dshOpencodeGoStarted": true,
+    "startedBundles": [
+      "@deepseek-ai/dsh-base",
+      "@deepseek-ai/dsh-web-app",
+      "@deepseek-ai/dsh-desktop-host",
+      "@deepseek-ai/dsh-experimental-auto-review",
+      "@deepseek-ai/dsh-experimental-tool-worktree",
+      "@deepseek-ai/dsh-experimental-terminal-bundle",
+      "@deepseek-ai/dsh-experimental-session-search",
+      "@deepseek-ai/dsh-experimental-forge-bundle",
+      "@deepseek-ai/dsh-client-ui-connectors",
+      "@deepseek-ai/dsh-timeline",
+      "@deepseek-ai/dsh-office-frame-forwarding-bundle",
+      "@deepseek-ai/dsh-session-auto-resume",
+      "dsh-opencode-go",
+      "@local/maxlean-mcp",
+      "dsh-better-sidebar",
+      "@wxg-prc-cpg/browser-skill-dsh-plugin",
+      "dsh-claude-style",
+      "dsh-context",
+      "@deepseek-ai/dsh-experimental-inspector-profile",
+      "dsh-atn"
+    ],
+    "matchingToolNames": [],
+    "exactRequestedRouteAvailable": false,
+    "runtimeProviderAliasUsed": true,
+    "providerIds": [
+      "deepseek-official",
+      "deepseek-account",
+      "taichu",
+      "xingchi",
+      "casa",
+      "stepfun",
+      "keyruo",
+      "zx12",
+      "openminds",
+      "nbapi",
+      "antdigital",
+      "openastra",
+      "ziro",
+      "xship",
+      "pirten",
+      "dsh-opencode-free"
+    ]
+  },
+  "request": {
+    "requestedProvider": "dsh-opencode-go",
+    "requestedModel": "deepseek-v4.1-flash",
+    "actualProvider": "dsh-opencode-free",
+    "actualModel": "deepseek-v4.1-flash-free",
+    "maxTokens": 32,
+    "timeoutMs": 30000,
+    "toolsExecuted": false,
+    "retriesRequested": false,
+    "preparationAndStreamCalls": 1
+  },
+  "result": {
+    "success": false,
+    "responseSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "responseCharacters": 0,
+    "chunkTypes": [
+      "finish"
+    ],
+    "finish": {
+      "kind": "error",
+      "failure": {
+        "name": "unknown",
+        "code": "FREE_QUOTA",
+        "status": 429
+      }
+    }
+  },
+  "sourceProfile": {
+    "path": "C:/Users/66ccff/.dsh/profiles/desktop",
+    "before": {
+      "sha256": "22912fcc4d7f02780f3d5ebd5da98898b56a79751fcba762656a9aad70c0e1a5",
+      "files": 12
+    },
+    "after": {
+      "sha256": "22912fcc4d7f02780f3d5ebd5da98898b56a79751fcba762656a9aad70c0e1a5",
+      "files": 12
+    },
+    "unchanged": true
+  },
+  "credentialHandling": "DSH credential service only. No credential value was read into the report."
+}
