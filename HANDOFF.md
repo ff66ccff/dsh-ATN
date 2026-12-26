@@ -1,5 +1,12 @@
 # dsh-ATN Autonomous Mesh 主控交接
 
+## 0. 主控续作现场（2026-12-26 17:04 +08，`6e6b221`）
+
+- 用 Desktop 自带 Electron Node `v24.22.3` 重新做了一次配额复测，结果仍是请求逻辑路由经 `dsh-opencode-free/deepseek-v4.1-flash-free` 别名返回 `FREE_QUOTA` 429、0 文本、无 usage。新证据为 `experiments/results/desktop-flash-runtime-validation-20261226T0904Z.json`（`7ad9d73`），旧报告未改，源 Profile 哈希不变。
+- 新增 `experiments/mesh/desktop-flash-client.ts` 及 5 项单测：红灯 `b2a510f`，绿灯 `6e6b221`。它把一次 `prepareCall` + 一次无工具 `stream` 封装为 `FlashCompareClient`，显式携带逻辑/实际路由身份，不重试、不切路由，保留已计量 usage，拒绝未计量的名义成功。
+- Flash 相关定向 17/17，`npm run typecheck`、`npm run build`、`git diff --check` 通过。完整 `npm test` 未重跑，既有宿主红灯与 T4 等结论不变。
+- 适配器还没有接入真实 `runProfile` 入口、冻结 Flash manifest 的 solo-one 调度、真实 N 或 M/C3；真实 Flash 成功输出与 T6 仍无证据。详见 `docs/specs/autonomous-mesh/desktop-flash-client-report.md`。以下原交接保留为当时快照，续作以上述现场为准。
+
 ## 1. 当前总目标与验收标准
 
 **生产 Mesh 保持关闭。** 交接基线为 `origin/feat/autonomous-mesh@662c32cd78845313483a831ab2a9ece13e536763`，主集成树 `E:\dsh-ATN`，快照时工作树干净并与远端同步。
