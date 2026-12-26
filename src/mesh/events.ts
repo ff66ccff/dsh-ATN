@@ -13,7 +13,7 @@ const visibility = z.enum(['model', 'host', 'user'])
 const granted = z.literal('granted')
 const outcome = z.enum(['accepted', 'rejected', 'unknown'])
 const denied = { capability: z.literal('denied'), state: z.literal('rejected') }
-const unknown = { capability: z.literal('unknown'), state: z.literal('unknown') }
+const unknownOutcome = { capability: z.literal('unknown'), state: z.literal('unknown') }
 
 const networkData = z.strictObject({
   state: z.enum(['open', 'degraded', 'closed']),
@@ -29,28 +29,29 @@ const actorData = z.strictObject({
 
 // Separate, closed branches also keep result fields out of the JSON Schema's
 // denied and unknown cases. Redaction must happen before producing the event.
-const target = z.enum(['peers', 'materials', 'receipt', 'projection'])
-const queryData = z.discriminatedUnion('capability', [
+const otherTargets = ['peers', 'receipt', 'projection'] as const
+const queryResult = {
+  operationId, capability: granted,
+  resultCount: count.optional(),
+  cursorId: opaqueId('cursor').optional(),
+}
+const queryData = z.union([
   z.strictObject({
-    operationId, target, capability: granted,
-    resultCount: count.optional(),
-    cursorId: opaqueId('cursor').optional(),
+    ...queryResult, target: z.literal('materials'),
     materialId: opaqueId('material').optional(),
     versionId: opaqueId('version').optional(),
   }),
-  z.strictObject({ operationId, target, capability: z.enum(['denied', 'unknown']) }),
+  z.strictObject({ ...queryResult, target: z.enum(otherTargets) }),
+  z.strictObject({ operationId, target: z.enum([...otherTargets, 'materials']), capability: z.enum(['denied', 'unknown']) }),
 ])
 
 const contactAction = z.enum(['invite', 'send'])
-const contactData = z.discriminatedUnion('capability', [
-  z.strictObject({
-    operationId, action: contactAction, capability: granted, state: outcome,
-    recipientActorId: actorId,
-    messageId: messageId.optional(),
-    childActorId: actorId.optional(),
-  }),
+const contactResult = { operationId, capability: granted, state: outcome, recipientActorId: actorId }
+const contactData = z.union([
+  z.strictObject({ ...contactResult, action: z.literal('send'), messageId: messageId.optional() }),
+  z.strictObject({ ...contactResult, action: z.literal('invite'), childActorId: actorId.optional() }),
   z.strictObject({ operationId, action: contactAction, ...denied }),
-  z.strictObject({ operationId, action: contactAction, ...unknown }),
+  z.strictObject({ operationId, action: contactAction, ...unknownOutcome }),
 ])
 
 const recordAction = z.enum(['create', 'update', 'claim', 'release', 'complete', 'reopen', 'reassign'])
@@ -62,7 +63,7 @@ const recordData = z.discriminatedUnion('capability', [
     ownerActorId: actorId.optional(),
   }),
   z.strictObject({ operationId, action: recordAction, ...denied }),
-  z.strictObject({ operationId, action: recordAction, ...unknown }),
+  z.strictObject({ operationId, action: recordAction, ...unknownOutcome }),
 ])
 
 const receiptData = z.strictObject({
@@ -135,7 +136,7 @@ const envelope = {
   eventId,
   previousEventId: eventId.nullable(),
   seq: positiveCount,
-  at: z.iso.datetime({ offset: true }),
+  at: z.iso.datetime({ offset: true }).max(35),
   workspaceId: opaqueId('workspace'),
   runId: opaqueId('run'),
   actorId,
@@ -168,14 +169,15 @@ export const MESH_EVENT_KINDS = [
 
 export const MESH_EVENT_JSON_SCHEMA = z.toJSONSchema(meshEventSchema, { target: 'draft-2020-12', reused: 'ref' })
 
-export interface MeshEventValidationContext {
-  readonly workspaceId: string
-  readonly actorEpoch: number
-  readonly streamId?: string
-  readonly runId?: string
-  readonly actorId?: string
-  readonly visibility?: MeshEventVisibility
-}
+const validationContext = z.object({
+  workspaceId: envelope.workspaceId,
+  actorEpoch: envelope.actorEpoch,
+  streamId: envelope.streamId.optional(),
+  runId: envelope.runId.optional(),
+  actorId: actorId.optional(),
+  visibility: visibility.optional(),
+})
+export type MeshEventValidationContext = Readonly<z.infer<typeof validationContext>>
 
 export type MeshEventCreateInput = {
   [E in MeshEvent as E['kind']]: Omit<E, 'schemaVersion' | 'previousEventId' | 'seq'>
@@ -210,7 +212,7 @@ export function parseMeshEventStream(
   values: unknown,
   context: MeshEventValidationContext,
 ): MeshEvent[] {
-  if (!Array.isArray(values) || !context) throw new Error('invalid-event')
+  if (!Array.isArray(values) || !validationContext.safeParse(context).success) throw new Error('invalid-event')
   const events: MeshEvent[] = []
   const seen = new Set<string>()
   let previousEventId: string | null = null
@@ -228,6 +230,7 @@ export function parseMeshEventStream(
   return events
 }
 
+/** Internal encoding for the schema snapshot and already validated JSON values. */
 export function canonicalMeshEventJson(value: unknown): string {
   if (value === null || typeof value === 'string' || typeof value === 'boolean') return JSON.stringify(value)
   if (typeof value === 'number') {

@@ -24,7 +24,6 @@ export * from './ledger/index.ts'
 export {
   MESH_EVENT_JSON_SCHEMA,
   MESH_EVENT_KINDS,
-  canonicalMeshEventJson,
   createMeshEvent,
   meshEventSchema,
   parseMeshEvent,
