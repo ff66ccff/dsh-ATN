@@ -1,18 +1,18 @@
 import { createHash } from 'node:crypto'
 import { integer, makePlan } from './plan.ts'
 import { accounting, hardStop, type Cell } from './live-budget.ts'
-import { billSchema, kindSchema, openJournal, quoteSchema, type LiveEvent } from './live-journal.ts'
+import { kindSchema, openJournal, quoteSchema, replySchema, type LiveEvent } from './live-journal.ts'
 import type { Run } from './stats.ts'
 
 const route = { model: 'ccs-pirte-copy/gpt-6.3-astra', reasoning: 'max' } as const
 type Call = { id: string, kind: 'main' | 'title' | 'auxiliary', prompt: string }
 type Request = typeof route & Omit<Call, 'id'> & { idempotencyKey: string, attempt: number }
-type Quote = { maxInputTokens: number, maxOutputTokens: number, maxCostMicroUsd: number | null }
+type Quote = { maxInputTokens: number, maxOutputTokens: number, maxCostMicroUsd: number }
 
 export interface ModelClient {
   // Pure, local upper bound for ONE physical attempt, including all fixed charges.
-  quote(request: Readonly<Request>): Quote | null
-  send(request: Readonly<Request & Required<Quote> & { signal: AbortSignal }>): Promise<{
+  quote(request: Readonly<Request>): Omit<Quote, 'maxCostMicroUsd'> & { maxCostMicroUsd: number | null } | null
+  send(request: Readonly<Request & Quote & { signal: AbortSignal }>): Promise<{
     status: 'ok' | 'retryable' | 'failed'
     text?: string
     usage?: { inputTokens: number, outputTokens: number }
@@ -97,9 +97,9 @@ function configure(options: LiveOptions) {
     integer(plan.manifest.limits.elapsedMs, 1, 2_147_483_647)
     const header = {
       version: 1, planSha256: plan.sha256, ...route,
-      priorCostMicroUsd: integer(options.priorCostMicroUsd ?? 0),
+      priorCostMicroUsd: integer(options.priorCostMicroUsd === undefined ? 0 : options.priorCostMicroUsd),
       maxCellCostMicroUsd: integer(options.maxCellCostMicroUsd),
-      concurrency: integer(options.concurrency ?? 8, 1, 8),
+      concurrency: integer(options.concurrency === undefined ? 8 : options.concurrency, 1, 8),
     }
     return { plan, header }
   } catch {
@@ -156,7 +156,8 @@ export async function runLive(options: LiveOptions) {
       if (performance.now() - start >= limits.elapsedMs) halt('timeout')
       if (closed || signal.aborted) throw stopped
     }
-    const timer = setTimeout(() => halt('timeout'), limits.elapsedMs)
+    const remaining = limits.elapsedMs - (performance.now() - start)
+    const timer = setTimeout(() => halt('timeout'), Math.ceil(remaining))
     function meter(metric: 'readBytes' | 'spawns', amount: number) {
       active()
       if (!Number.isSafeInteger(amount) || amount < 0 || amount > limits[metric] - tree.usage[metric]) {
@@ -200,22 +201,26 @@ export async function runLive(options: LiveOptions) {
 
         // Never assume a thrown request was free, or that abort cancelled billing.
         const send = Object.freeze({ ...request, ...quote, signal })
-        let reply, bill
+        let reply
         try {
           const work = Promise.resolve(client.send(send))
           const release = releases.pop()!
           work.then(release, release)
-          reply = await interruptible(work, signal)
-          bill = billSchema.parse(reply)
-          integer(tree.usage.tokens + bill.usage.inputTokens + bill.usage.outputTokens)
-          integer(total.spentMicroUsd + bill.costMicroUsd)
+          reply = replySchema.parse(await interruptible(work, signal))
+          const tokens = integer(reply.usage.inputTokens + reply.usage.outputTokens)
+          integer(tree.usage.tokens + tokens)
+          if (!tokens && reply.status === 'ok') throw stopped
+          if (reply.costMicroUsd < 0 || !Number.isSafeInteger(total.spentMicroUsd + reply.costMicroUsd)) {
+            record({ type: 'unpriced', index, key, ...reply.usage })
+            throw stopped
+          }
         } catch {
           stop('unknown-usage')
           throw stopped
         }
-        const status = reply.status === 'ok' || reply.status === 'retryable' ? reply.status : 'failed'
-        record({ type: 'settle', index, key, status, ...bill.usage, costMicroUsd: bill.costMicroUsd })
-        if (total.stop === 'bound-exceeded') {
+        const { status, usage, costMicroUsd } = reply
+        record({ type: 'settle', index, key, status, ...usage, costMicroUsd })
+        if (tree.breached) {
           halt('over-budget')
           cancel()
         }
