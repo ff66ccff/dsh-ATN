@@ -152,8 +152,8 @@ test('cancels and times out without late success, then resumes without resending
 test('preserves Astra v1 journal fields and zero-usage failed replies', async t => {
   const input = setup(t)
   const options = {
-    ...input, client: { quote: () => bounds, send: async () => ({
-      status: 'failed' as const, usage: { inputTokens: 0, outputTokens: 0 },
+    ...input, price: undefined, client: { quote: () => bounds, send: async () => ({
+      status: 'failed' as const, text: '', usage: { inputTokens: 0, outputTokens: 0 },
     }) },
   }
   const result = await runLive(options)

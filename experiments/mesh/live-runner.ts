@@ -2,20 +2,27 @@ import { createHash } from 'node:crypto'
 import { integer, makePlan } from './plan.ts'
 import { accounting, hardStop, type Cell } from './live-budget.ts'
 import { kindSchema, openJournal, quoteSchema, replySchema, tokenBoundsSchema, type LiveEvent } from './live-journal.ts'
+import { mapDshProviderUsage, type CanonicalUsage, type ReportedUsage } from './provider-usage.ts'
 import type { Run } from './stats.ts'
 
-const route = { model: 'ccs-pirte-copy/gpt-6.3-astra', reasoning: 'max' } as const
+export const ASTRA_ROUTE = Object.freeze({ id: 'ccs-pirte-copy/gpt-6.3-astra', reasoning: 'max' } as const)
+export const FLASH_ROUTE = Object.freeze({ id: 'dsh-opencode-go/deepseek-v4.1-flash', reasoning: 'max' } as const)
+type RouteProfile = typeof ASTRA_ROUTE | typeof FLASH_ROUTE
+
 type Call = { id: string, kind: 'main' | 'title' | 'auxiliary', prompt: string }
-type Request = typeof route & Omit<Call, 'id'> & { idempotencyKey: string, attempt: number }
+type LiveRequest<R extends RouteProfile = RouteProfile> = Omit<Call, 'id'> & {
+  model: R['id'], reasoning: R['reasoning'], idempotencyKey: string, attempt: number
+}
 type TokenBounds = { maxInputTokens: number, maxOutputTokens: number }
 
-export interface ModelClient {
+export interface ModelClient<R extends RouteProfile = typeof ASTRA_ROUTE> {
+  readonly routeId?: string
   // Pure, local upper bound for ONE physical attempt, including all fixed charges.
-  quote(request: Readonly<Request>): (TokenBounds & { maxCostMicroUsd?: number | null }) | null
-  send(request: Readonly<Request & TokenBounds & { maxCostMicroUsd: number | null, signal: AbortSignal }>): Promise<{
+  quote(request: Readonly<LiveRequest<R>>): (TokenBounds & { maxCostMicroUsd?: number | null }) | null
+  send(request: Readonly<LiveRequest<R> & TokenBounds & { maxCostMicroUsd: number | null, signal: AbortSignal }>): Promise<{
     status: 'ok' | 'retryable' | 'failed'
     text?: string
-    usage?: { inputTokens: number, outputTokens: number }
+    usage?: R extends typeof FLASH_ROUTE ? ReportedUsage : { inputTokens: number, outputTokens: number }
     costMicroUsd?: number | null
   }>
 }
@@ -27,21 +34,22 @@ export interface LiveHost extends Cell {
   read(bytes: number): void
 }
 
-interface Schedule {
+interface Schedule<R extends RouteProfile> {
   manifest: unknown
   registeredSha256: string
   journalPath: string
   mode: 'create' | 'resume'
-  client: ModelClient
+  client: ModelClient<R>
   runCell(host: LiveHost): Promise<'success' | 'failure' | 'missing'>
   priorCostMicroUsd?: number
   concurrency?: number
   signal?: AbortSignal
   onWarning?(exposureMicroUsd: number): void
+  price?(usage: CanonicalUsage, request: Readonly<LiveRequest<R>>): number | null
 }
 
 // Waive money only. The registered tree limits and usage receipts remain mandatory.
-export type LiveOptions = Schedule & (
+export type LiveOptions<R extends RouteProfile = typeof ASTRA_ROUTE> = Schedule<R> & (
   | { waiver?: never, maxCellCostMicroUsd: number }
   | { waiver: 'unpriced-unlimited', maxCellCostMicroUsd?: number }
 )
@@ -118,22 +126,25 @@ function interruptible<T>(work: Promise<T>, signal: AbortSignal) {
   })
 }
 
-function configure(options: LiveOptions) {
+type RoutedOptions = LiveOptions<RouteProfile> & { route?: RouteProfile }
+
+function configure(options: RoutedOptions) {
   try {
-    const { manifest, registeredSha256, mode, waiver } = options
+    const { manifest, registeredSha256, mode, waiver, route = ASTRA_ROUTE } = options
     if (waiver !== undefined && waiver !== 'unpriced-unlimited') throw new Error()
+    if (route !== ASTRA_ROUTE && route !== FLASH_ROUTE) throw new Error()
     if (typeof registeredSha256 !== 'string' || !['create', 'resume'].includes(mode)) throw new Error()
     const plan = makePlan(manifest, registeredSha256)
     integer(plan.manifest.limits.elapsedMs, 1, 2_147_483_647)
     const header = {
-      version: 1, planSha256: plan.sha256, ...route,
+      version: 1, planSha256: plan.sha256, model: route.id, reasoning: route.reasoning,
       ...(waiver ? { waiver, priorCostMicroUsd: null, maxCellCostMicroUsd: null } : {
         priorCostMicroUsd: integer(options.priorCostMicroUsd === undefined ? 0 : options.priorCostMicroUsd),
         maxCellCostMicroUsd: integer(options.maxCellCostMicroUsd),
       }),
       concurrency: integer(options.concurrency === undefined ? 8 : options.concurrency, 1, 8),
     }
-    return { plan, header }
+    return { plan, header, route }
   } catch {
     throw new Error('invalid-live-config')
   }
@@ -142,9 +153,12 @@ function configure(options: LiveOptions) {
 export function runLive(options: LiveOptions & { waiver?: never }): Promise<LiveResult<number>>
 export function runLive(options: LiveOptions & { waiver: 'unpriced-unlimited' }): Promise<LiveResult<null>>
 export function runLive(options: LiveOptions): Promise<LiveResult<number | null>>
-export async function runLive(options: LiveOptions): Promise<LiveResult<number | null>> {
-  const { plan, header } = configure(options)
-  const { client, runCell, signal: external, onWarning } = options
+export function runLive(options: LiveOptions<typeof FLASH_ROUTE> & { route: typeof FLASH_ROUTE }): Promise<LiveResult<number | null>>
+export async function runLive(options: RoutedOptions): Promise<LiveResult<number | null>> {
+  const { plan, header, route } = configure(options)
+  const { client, runCell, signal: external, onWarning, price } = options
+  const flash = route === FLASH_ROUTE
+  if (client.routeId !== undefined && client.routeId !== route.id) throw new Error('route-mismatch')
   const { limits, maxMicroUsdPerToken } = plan.manifest
   const waived = header.maxCellCostMicroUsd === null
   const cellLimit = waived ? null : Math.min(header.maxCellCostMicroUsd, limits.tokens * (maxMicroUsdPerToken ?? 0))
@@ -203,7 +217,7 @@ export async function runLive(options: LiveOptions): Promise<LiveResult<number |
       record({ type: 'meter', index, metric, amount })
     }
 
-    async function dispatch(request: Readonly<Request>) {
+    async function dispatch(request: Readonly<LiveRequest>) {
       const releases: Array<() => void> = []
       const key = request.idempotencyKey
       try {
@@ -238,25 +252,35 @@ export async function runLive(options: LiveOptions): Promise<LiveResult<number |
 
         // Never assume a thrown request was free, or that abort cancelled billing.
         const send = Object.freeze({ ...request, ...quote, signal })
-        let reply
+        let reply: ReturnType<typeof replySchema.parse>
+        let usage: ReturnType<typeof replySchema.parse>['usage']
+        let costMicroUsd: number | null
         try {
           const work = Promise.resolve(client.send(send))
           const release = releases.pop()!
           work.then(release, release)
-          reply = replySchema.parse(await interruptible(work, signal))
-          const tokens = integer(reply.usage.inputTokens + reply.usage.outputTokens)
+          const raw = await interruptible(work, signal)
+          const mapped = flash ? mapDshProviderUsage(raw.usage) : undefined
+          reply = replySchema.parse(mapped ? { ...raw, usage: mapped } : raw)
+          usage = mapped ?? reply.usage
+          const tokens = integer(usage.inputTokens + usage.outputTokens)
           integer(tree.usage.tokens + tokens)
           if (!tokens && reply.status === 'ok') throw stopped
-          if (!waived && (reply.costMicroUsd < 0 || !Number.isSafeInteger(total.spentMicroUsd + reply.costMicroUsd))) {
-            record({ type: 'unpriced', index, key, ...reply.usage })
+          costMicroUsd = waived ? null : reply.costMicroUsd
+          if (!waived && mapped) {
+            // Keep the measured tokens and the reservation even if the tariff fails.
+            try { costMicroUsd = price?.(mapped, request) ?? null } catch { costMicroUsd = null }
+          }
+          if (!waived && (costMicroUsd === null || costMicroUsd < 0 || !Number.isSafeInteger(costMicroUsd) ||
+              !Number.isSafeInteger(total.spentMicroUsd + costMicroUsd))) {
+            record({ type: 'unpriced', index, key, ...usage })
             throw stopped
           }
         } catch {
           stop('unknown-usage')
           throw stopped
         }
-        const { status, usage } = reply
-        const costMicroUsd = waived ? null : reply.costMicroUsd
+        const { status } = reply
         record({ type: 'settle', index, key, status, ...usage, costMicroUsd })
         if (tree.breached) {
           halt('over-budget')
@@ -284,7 +308,7 @@ export async function runLive(options: LiveOptions): Promise<LiveResult<number |
       }
       if (prior) return prior.result
       const idempotencyKey = createHash('sha256').update(JSON.stringify([plan.sha256, index, id])).digest('hex')
-      const base = { ...route, idempotencyKey, kind, prompt }
+      const base = { model: route.id, reasoning: route.reasoning, idempotencyKey, kind, prompt }
       const result = (async () => {
         const first = await dispatch(Object.freeze({ ...base, attempt: 1 }))
         if (first !== undefined) return first
@@ -324,9 +348,14 @@ export async function runLive(options: LiveOptions): Promise<LiveResult<number |
     if (total.warned && options.mode === 'create') warn()
     if (total.stop) cancel()
     if (total.spentMicroUsd >= hardStop) stop('hard-stop')
-    if (!waived && maxMicroUsdPerToken === null) stop('unknown-price')
+    if (!waived && (maxMicroUsdPerToken === null || flash && !price)) stop('unknown-price')
     for (const [index, tree] of trees) {
-      if (tree.pending.size) stop('unknown-usage')
+      if (tree.pending.size) {
+        stop('unknown-usage')
+        // A timed-out Flash dispatch can still be in flight. Keep its durable
+        // timeout and hold, but do not grade an unsettled call on recovery.
+        if (flash && tree.outcome) tree.outcome = 'missing'
+      }
       if (!tree.outcome) record({ type: 'finish', index, outcome: 'missing', elapsedMs: tree.usage.elapsedMs })
     }
 

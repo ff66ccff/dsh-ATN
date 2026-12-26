@@ -20,6 +20,10 @@ export const replySchema = z.object({
   costMicroUsd: count.catch(-1),
 })
 export const kindSchema = z.enum(['main', 'title', 'auxiliary'])
+// Optional in v1 so old Astra frames replay byte-for-byte.
+const breakdown = {
+  cacheReadTokens: count.optional(), cacheWriteTokens: count.optional(), reasoningTokens: count.optional(),
+}
 const eventSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('start'), index }),
   z.strictObject({ type: z.literal('meter'), index, metric: z.enum(['spawns', 'readBytes']), amount: count }),
@@ -28,10 +32,11 @@ const eventSchema = z.discriminatedUnion('type', [
     ...tokenBoundsSchema.shape, maxCostMicroUsd: count.nullable(),
   }),
   z.strictObject({ type: z.literal('release'), index, key }),
-  z.strictObject({ type: z.literal('unpriced'), index, key, inputTokens: count, outputTokens: count }),
+  z.strictObject({ type: z.literal('unpriced'), index, key,
+    inputTokens: count, outputTokens: count, ...breakdown }),
   z.strictObject({
     type: z.literal('settle'), index, key, status: z.enum(['ok', 'retryable', 'failed']),
-    inputTokens: count, outputTokens: count, costMicroUsd: count.nullable(),
+    inputTokens: count, outputTokens: count, ...breakdown, costMicroUsd: count.nullable(),
   }),
   z.strictObject({
     type: z.literal('finish'), index, elapsedMs: count,
