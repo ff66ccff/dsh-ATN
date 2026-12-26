@@ -95,3 +95,22 @@ test('results bind every ordered cell and trace to the registered schedule, with
   })))
   assert.doesNotThrow(() => verify(alter(1, { outcome: 'timeout', reason: 'deadline', elapsedMs: 600_000 })))
 })
+
+test('unpriced results require null costs even with a stale quote and ledger', async () => {
+  const { freezePilot, preview } = await import('../../../experiments/mesh/astra-pilot/protocol.ts')
+  const { checkResults } = await import('../../../experiments/mesh/astra-pilot/results.ts')
+  const c = JSON.parse(readFileSync(root + 'pilot.json', 'utf8'))
+  c.pricingMode = 'unlimited-unpriced'
+  c.budget.spentMicroUsd = 30_000_000
+  c.price = { ...c.price, costKnown: true, perRequestMicroUsd: 1,
+    usdPerMillion: { input: '2', output: '3', cacheRead: '1', cacheWrite: '2' } }
+  assert.equal(preview(c).maxCostMicroUsd, null)
+  assert.equal(preview(c).pricingAllowed, true)
+  const plan = freezePilot(c, ['a', 'b', 'c', 'd'].map(s => s.repeat(64)))
+  const data = { planSha256: plan.sha256, bindingSha256: hash('synthetic'), rows: rows(plan.manifest.waves.flat()) }
+  assert.doesNotThrow(() => checkResults(plan, data))
+  for (const costMicroUsd of [0, 1]) {
+    Object.assign(data.rows[0].calls[0], { costMicroUsd })
+    assert.throws(() => checkResults(plan, data))
+  }
+})

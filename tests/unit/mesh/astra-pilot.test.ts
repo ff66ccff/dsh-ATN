@@ -169,3 +169,41 @@ test('offline freeze uses a new directory, verifies external registration and re
   writeFileSync(bad, JSON.stringify({ ...config(), credential: 'never-echo' }))
   cli(2, '--dry-run', '--config', bad)
 })
+
+test('explicit unpriced pilot removes only monetary gates and freezes equal limits', async t => {
+  const { preview, freezePilot } = await subject()
+  const c = config()
+  const pricingMode = 'unlimited-unpriced'
+  const input = { ...c, pricingMode }
+  const report = preview(input)
+  assert.equal(report.pricingMode, pricingMode)
+  assert.equal(report.pricingAllowed, true)
+  assert.equal(report.costClaimsAllowed, false)
+  assert.equal(report.retentionEligible, false)
+  assert.deepEqual(report.blockers, ['live-adapter-unverified'])
+  assert.equal(report.maxCostMicroUsd, null)
+  assert.equal(report.exposureMicroUsd, null)
+  assert.equal(report.priceStatus, 'unknown')
+  assert.equal(report.budgetStatus, 'unpriced')
+  assert.equal(preview(c).pricingAllowed, false)
+  assert.throws(() => preview({ ...input, pricingMode: 'other' }))
+  for (const patch of [{ concurrency: 7 }, { reasoning: 'high' }, { model: 'other' },
+    ...['requests', 'maxInputTokens', 'maxOutputTokens', 'requestMs', 'elapsedMs'].map(key => ({
+      limits: { ...c.limits, [key]: c.limits[key] + 1 },
+    }))]) assert.throws(() => preview({ ...input, ...patch }))
+  const frozen = freezePilot(input, seeds)
+  assert.notEqual(frozen.sha256, freezePilot(c, seeds).sha256)
+  assert.deepEqual(frozen.manifest.config.limits, c.limits)
+  const dir = mkdtempSync(join(tmpdir(), 'astra-unpriced-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const out = join(dir, 'registration')
+  const args = ['--dry-run', '--pricing-mode', pricingMode]
+  const reg = cli(0, ...args, '--out', out)
+  assert.equal(reg.issuedRequests, 0)
+  assert.equal(reg.executable, false)
+  assert.equal(reg.pricingAllowed, true)
+  assert.equal(JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8')).config.pricingMode, pricingMode)
+  cli(0, ...args, '--verify', out, '--sha256', reg.sha256)
+  cli(2, '--dry-run', '--verify', out, '--sha256', reg.sha256)
+  cli(2, '--dry-run', '--pricing-mode', 'typo')
+})
