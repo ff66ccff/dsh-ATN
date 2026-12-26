@@ -172,3 +172,22 @@ test('verified taskbank binds the first serial, parallel and two distinct counte
   await assert.rejects(runPilot({ ...opts, out: out + '-again' }))
   assert.equal(count, 12)
 })
+
+test('explicit unlimited unpriced policy accepts 8438+ measured input tokens, still stops after eight requests', async t => {
+  const opts = setup(t)
+  const send: PilotSend = async req => {
+    const { index } = JSON.parse(req.prompt.split('\n')[1])
+    const op = req.prompt.includes('current') ? { action: 'read', refs: [index[0]] } : { action: 'submit', answer: {} }
+    return { ...ok(op), usage: { inputTokens: 8438, outputTokens: 5000, cacheReadTokens: 30, reasoningTokens: 4000 } }
+  }
+  const report = await runPilot({ ...opts, send, clock, waiver: 'unpriced-unlimited' })
+  const data = JSON.parse(readFileSync(join(opts.out, 'rows.json'), 'utf8'))
+  assert.equal(report.waiver, 'unpriced-unlimited')
+  assert.equal(report.tokens, (3 * 8 + 3 + 6 * 2) * 13438)
+  assert.equal(report.costMicroUsd, null)
+  assert.equal(data.rows.filter((r: any) => r.outcome === 'over-budget' && r.calls.length === 8).length, 3)
+  assert.equal(data.rows.filter((r: any) => r.outcome === 'failure').length, 9)
+  assert.equal(data.rows.filter((r: any) => r.reason === 'not-run').length, 12)
+  assert.throws(() => checkResults(frozen, data))
+  assert.deepEqual(checkResults(frozen, data, 'unpriced-unlimited'), { missing: 12, overruns: 0 })
+})
