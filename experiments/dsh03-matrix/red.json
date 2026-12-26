@@ -1,0 +1,52 @@
+{
+  "date": "2026-12-26",
+  "node": "v24.22.3",
+  "npm": "11.17.0",
+  "atnCommit": "c354f187453e1e5792b16aafa186b7fe2608a01d",
+  "dshTag": "dsh-v0.3.0-rc.5",
+  "dshCommit": "42235f1263a2e7bd2e07617d27f498dcbb77a261",
+  "integrity": {
+    "@deepseek-ai/dsh": "sha512-EhmlJGikusfAdsk1JNXL6xZB56KL534ABYAzPFAX+/iRoiJuWrFE1ODtIp3goasOMCK6bVOShf0CNhHvO3K85g==",
+    "dsh-better-sidebar": "sha512-/AQvbWJmKMkCLJuyw7N1m8hpq9SOz1tL/P1a0ExYrHFkllcwJZ8DhLMOLDfqFLx57/4EzUoiZnQoALV6F33enQ==",
+    "dsh-atn": "sha512-vs4UsWoj5VXxxlFMSYg6kw2k5ZmXte3u/owwBHat7BO6f2tj6bVwzClONxXGUpvYd91MYkiOQk/aA38CIY2vug=="
+  },
+  "install": {
+    "pair": "added 667 packages",
+    "trio": "ERESOLVE",
+    "sdk": "ETARGET @deepseek-ai/dsh-session-search@0.3.0-rc.5",
+    "legacy": "added 648 packages",
+    "complete": "added 670 packages",
+    "force": "added 728 packages"
+  },
+  "legacyMissing": {
+    "appBoot": "@deepseek-ai/cordis-plugin-group",
+    "atn": "@deepseek-ai/dsh-scope"
+  },
+  "pair": {
+    "startedBundles": ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app", "dsh-better-sidebar"],
+    "skipped": [],
+    "states": { "better-sidebar": 2 },
+    "atn": false
+  },
+  "trio": {
+    "startedBundles": ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app", "dsh-better-sidebar"],
+    "skipped": ["dsh-atn"],
+    "states": { "better-sidebar": 2 },
+    "atn": false
+  },
+  "temporaryGrant": {
+    "startedBundles": ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app", "dsh-better-sidebar", "dsh-atn"],
+    "skipped": [],
+    "states": { "better-sidebar": 2, "atn": 2, "preset-atn": 2, "preset-cce": 2, "preset-vaf": 2 },
+    "atn": true
+  },
+  "delegation": {
+    "threeArgumentEvents": [],
+    "twoArgumentEvents": ["sandbox/mode", "approval/policy", "permission/preset"],
+    "typecheck": [
+      "src/runtime.ts(1172,38): error TS2339: Property 'execHosts' does not exist on type 'DelegatedPolicyOverrides'.",
+      "src/runtime.ts(1175,67): error TS2554: Expected 2 arguments, but got 3."
+    ],
+    "agentTests": ["actual: undefined", "Missing expected rejection."]
+  }
+}
