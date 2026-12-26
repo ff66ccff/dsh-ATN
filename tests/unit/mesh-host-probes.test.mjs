@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -32,6 +32,23 @@ test('missing fixture never falls back to the parent DSH or counts as a behavior
     assert.ok(row.reason)
     assert.deepEqual(row.events, [])
   }
+})
+
+test('a linked fixture module tree is rejected before resolving any package through it', t => {
+  const cwd = mkdtempSync(join(tmpdir(), 'mesh-host-link-'))
+  t.after(() => rmSync(cwd, { force: true, recursive: true }))
+  const fixture = 'tests/integration/mesh'
+  mkdirSync(join(cwd, 'scripts'))
+  copyFileSync(join(root, script), join(cwd, script))
+  mkdirSync(join(cwd, fixture), { recursive: true })
+  copyFileSync(join(root, fixture, 'package-lock.json'), join(cwd, fixture, 'package-lock.json'))
+  const outside = join(cwd, 'outside')
+  mkdirSync(outside)
+  symlinkSync(outside, join(cwd, fixture, 'node_modules'), 'junction')
+  const { report, exit } = run(cwd, '--id', 'H03')
+  assert.equal(exit, 2)
+  assert.equal(report.results[0].status, 'blocked')
+  assert.match(report.results[0].reason, /outside isolated fixture/i)
 })
 
 test('locked offline matrix keeps native counterexamples, partial controls and real sequence numbers', async () => {
@@ -86,6 +103,14 @@ test('locked offline matrix keeps native counterexamples, partial controls and r
   assert.doesNotMatch(JSON.stringify(report), /T2-ORIGINAL|T4-BOARD-BODY|PRIVATE-MESSAGE|PRIVATE-BODY/)
 
   for (const mutate of [
+    r => {
+      const row = r.results[1]
+      Object.assign(row.evidence, { rawChunks: 0, frames: 0, dispatches: 0, deliveries: 0 })
+      Object.assign(row, { status: 'unverified', probeStatus: 'pass', reason: r.results[2].reason })
+    },
+    r => { r.results[9].evidence.notifications = 0 },
+    r => { r.results[9].evidence.receiptsMatch = false },
+    r => { r.results[5].evidence.servedChildren = 1 },
     ...[3, 9].map(i => r => {
       const { events, evidence } = r.results[i]
       evidence.acceptedSeq = events.find(e => e.session === evidence.recipientSession &&
@@ -140,6 +165,7 @@ test('locked offline matrix keeps native counterexamples, partial controls and r
   }
 
   assert.equal(report.upstreamPrototype, 'unverified')
+  for (const id of ['H01', 'H02']) assert.match(rows[id].limits, /without a custody policy/)
   for (const row of report.results) {
     const adapter = ['H04', 'H05', 'H06', 'H07', 'H10'].includes(row.id)
     assert.equal(row.layer, adapter ? 'mesh-adapter' : row.id === 'H08' ? 'fixture-rpc' : 'dsh')
@@ -151,12 +177,15 @@ test('locked offline matrix keeps native counterexamples, partial controls and r
     const insert = events.find(e => e.session === evidence.recipientSession && e.seq === evidence.acceptedSeq)
     assert.notEqual(insert.acceptedFrom, evidence.recipientSession)
     assert.ok(events.some(e => e.session === insert.acceptedFrom && e.type === 'tool/call'))
+    assert.equal(evidence.notifications, 1)
+    assert.equal(evidence.receiptsMatch, true)
   }
   const replay = rows.H05.evidence
   assert.ok(rows.H05.events.some(e => e.seq === replay.readSeq && e.type === 'tool/result'))
   assert.equal(replay.blockedAttempts, replay.attempts)
   assert.equal(replay.providerRequests, 0)
   assert.equal(rows.H06.evidence.completed, 2)
+  assert.equal(rows.H06.evidence.servedChildren, 2)
   assert.equal(rows.H10.evidence.sameReceipt, true)
 })
 
