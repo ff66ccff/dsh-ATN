@@ -2,7 +2,7 @@ import { setHostKnowledge } from '../fixtures/host-custody.ts'
 /** Experiment accounting is observed through real Harness events; no provider calls. */
 import { strict as assert } from 'node:assert'
 import test from 'node:test'
-import { installTeamDirectory, installNativeTeamBirthLimit, NATIVE_TEAM_PROTOCOL } from '../../experiments/native-team-runtime.ts'
+import { installTeamDirectory, installNativeTeamBirthLimit, NATIVE_TEAM_BASELINE, NATIVE_TEAM_PROTOCOL } from '../../experiments/native-team-runtime.ts'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -355,6 +355,48 @@ test('TELEMETRY-05: native task board and continuable inbox export distinct stru
     await kernel.ctx.fiber.dispose()
     await rm(scratch, { recursive: true, force: true })
   }
+})
+
+test('the native baseline identifies the DSH version used for new runs', () => {
+  assert.equal(NATIVE_TEAM_BASELINE, 'harness-0.4.0-alpha.2-native-team-v1')
+})
+
+test('TELEMETRY-TEAM-RACE: only one concurrent child may reach storage and a failed startup keeps its slot', async t => {
+  const scratch = await mkdtemp(join(tmpdir(), 'atn-experiment-team-race-'))
+  const kernel = await bootKernel(scratch)
+  t.after(async () => {
+    try { await kernel.ctx.fiber.dispose() } finally { await rm(scratch, { recursive: true, force: true }) }
+  })
+  const { ctx } = kernel
+  await installTeamDirectory(ctx, scratch)
+  await ctx.plugin(SubagentRuntime, { maxActiveSubagents: 2, maxDepth: 1 })
+  await ctx.plugin(Spawn, { providerName: 'spawn' })
+  await ctx.plugin(Fork, { providerName: 'fork' })
+  let rejections = 0
+  const births = installNativeTeamBirthLimit(ctx, 2, () => { rejections++ })
+  const parent = await createHostAgent(kernel, 'race-root')
+  ctx.on('agent/created', ({ agent }) => {
+    if (agent !== parent) throw new Error('deliberate child startup failure')
+  }, { global: true })
+  const start = (provider: string, id: string, signal = new AbortController().signal) =>
+    ctx.subagents.startActivation({
+      parent, provider, signal, childId: SessionId(id), label: id, delivery: 'parent',
+      prompt: [{ type: 'text', text: 'No model call should run.' }],
+    })
+  await assert.rejects(start(births.providers.spawn, 'cancelled', AbortSignal.abort()))
+  assert.equal(births.snapshot().admittedChildIdentities, 0)
+  const outcomes = await Promise.allSettled([
+    start(births.providers.spawn, 'one'), start(births.providers.fork, 'two'),
+  ])
+  const reasons = outcomes.flatMap(result => result.status === 'rejected' ? [String(result.reason)] : [])
+  assert.equal(reasons.filter(reason => reason.includes('deliberate child startup failure')).length, 1)
+  assert.equal(reasons.filter(reason => reason.includes('pilot-native-team-total-agent-cap')).length, 1)
+  await assert.rejects(start(births.providers.spawn, 'extra'), /pilot-native-team-total-agent-cap/)
+  assert.equal(births.snapshot().admittedChildIdentities, 1)
+  assert.equal(rejections, 2)
+  const stored = await Promise.all(['one', 'two', 'extra'].map(id => ctx.sessionPersistence.stat(SessionId(id))))
+  assert.equal(stored.filter(Boolean).length, 1)
+  assert.equal(kernel.model.requests.length, 0)
 })
 
 test('TELEMETRY-TEAM-BOUND: native spawn/fork tools share a cumulative birth cap after children settle', async () => {
