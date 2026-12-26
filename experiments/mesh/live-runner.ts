@@ -1,0 +1,310 @@
+import { createHash } from 'node:crypto'
+import { integer, makePlan } from './plan.ts'
+import { accounting, hardStop, type Cell } from './live-budget.ts'
+import { billSchema, kindSchema, openJournal, quoteSchema, type LiveEvent } from './live-journal.ts'
+import type { Run } from './stats.ts'
+
+const route = { model: 'ccs-pirte-copy/gpt-6.3-astra', reasoning: 'max' } as const
+type Call = { id: string, kind: 'main' | 'title' | 'auxiliary', prompt: string }
+type Request = typeof route & Omit<Call, 'id'> & { idempotencyKey: string, attempt: number }
+type Quote = { maxInputTokens: number, maxOutputTokens: number, maxCostMicroUsd: number | null }
+
+export interface ModelClient {
+  // Pure, local upper bound for ONE physical attempt, including all fixed charges.
+  quote(request: Readonly<Request>): Quote | null
+  send(request: Readonly<Request & Required<Quote> & { signal: AbortSignal }>): Promise<{
+    status: 'ok' | 'retryable' | 'failed'
+    text?: string
+    usage?: { inputTokens: number, outputTokens: number }
+    costMicroUsd?: number | null
+  }>
+}
+
+export interface LiveHost extends Cell {
+  readonly signal: AbortSignal
+  request(call: Call): Promise<string>
+  spawn(count: number): void
+  read(bytes: number): void
+}
+
+export interface LiveOptions {
+  manifest: unknown
+  registeredSha256: string
+  journalPath: string
+  mode: 'create' | 'resume'
+  client: ModelClient
+  runCell(host: LiveHost): Promise<'success' | 'failure' | 'missing'>
+  maxCellCostMicroUsd: number
+  priorCostMicroUsd?: number
+  concurrency?: number
+  signal?: AbortSignal
+  onWarning?(exposureMicroUsd: number): void
+}
+
+const stopped = new Error('cell-stopped')
+
+// FIFO permits are handed directly to the next waiter. A cancelled transport
+// retains its physical slot until its promise settles, even after the run exits.
+class Semaphore {
+  private available: number
+  private readonly queue = new Set<() => void>()
+
+  constructor(width: number) { this.available = width }
+
+  acquire(signal: AbortSignal) {
+    return new Promise<() => void>((resolve, reject) => {
+      const cancel = () => {
+        this.queue.delete(grant)
+        reject(stopped)
+      }
+      const grant = () => {
+        this.queue.delete(grant)
+        signal.removeEventListener('abort', cancel)
+        resolve(() => {
+          const next = this.queue.values().next().value
+          if (next) next()
+          else this.available++
+        })
+      }
+      if (signal.aborted) cancel()
+      else if (this.available) {
+        this.available--
+        grant()
+      } else {
+        this.queue.add(grant)
+        signal.addEventListener('abort', cancel, { once: true })
+      }
+    })
+  }
+}
+const physical = new Semaphore(8)
+
+function interruptible<T>(work: Promise<T>, signal: AbortSignal) {
+  // Allow an abort-aware client to supply its final usage before giving up.
+  return new Promise<T>((resolve, reject) => {
+    const cancel = () => setImmediate(() => reject(stopped))
+    if (signal.aborted) cancel()
+    else signal.addEventListener('abort', cancel, { once: true })
+    work.then(resolve, reject).finally(() => signal.removeEventListener('abort', cancel))
+  })
+}
+
+function configure(options: LiveOptions) {
+  try {
+    const { manifest, registeredSha256, mode } = options
+    if (typeof registeredSha256 !== 'string' || !['create', 'resume'].includes(mode)) throw new Error()
+    const plan = makePlan(manifest, registeredSha256)
+    integer(plan.manifest.limits.elapsedMs, 1, 2_147_483_647)
+    const header = {
+      version: 1, planSha256: plan.sha256, ...route,
+      priorCostMicroUsd: integer(options.priorCostMicroUsd ?? 0),
+      maxCellCostMicroUsd: integer(options.maxCellCostMicroUsd),
+      concurrency: integer(options.concurrency ?? 8, 1, 8),
+    }
+    return { plan, header }
+  } catch {
+    throw new Error('invalid-live-config')
+  }
+}
+
+export async function runLive(options: LiveOptions) {
+  const { plan, header } = configure(options)
+  const { client, runCell, signal: external, onWarning } = options
+  const { limits, maxMicroUsdPerToken } = plan.manifest
+  const cellLimit = Math.min(header.maxCellCostMicroUsd, limits.tokens * (maxMicroUsdPerToken ?? 0))
+  const book = accounting(plan, cellLimit, header.priorCostMicroUsd)
+  const { total, cells, trees } = book
+  const journal = openJournal(options.journalPath, options.mode, header, book.apply)
+  const controller = new AbortController()
+  const cancel = () => controller.abort()
+  const slots = new Semaphore(header.concurrency)
+  let failed = false
+  function record(event: LiveEvent) {
+    if (failed) throw stopped
+    try {
+      journal.append(event)
+      book.apply(event)
+    } catch {
+      failed = true
+      cancel()
+      throw stopped
+    }
+  }
+  function stop(reason: NonNullable<typeof total.stop>) {
+    if (!total.stop) record({ type: 'stop', reason })
+    cancel()
+  }
+  function warn() {
+    try { onWarning?.(total.spentMicroUsd + total.heldMicroUsd) } catch { cancel() }
+  }
+
+  async function runTree(index: number) {
+    const start = performance.now()
+    record({ type: 'start', index })
+    const tree = trees.get(index)!
+    const local = new Semaphore(Math.min(limits.concurrency, header.concurrency))
+    const calls = new Map<string, { prompt: string, kind: string, result: Promise<string> }>()
+    const root = new AbortController()
+    const signal = AbortSignal.any([root.signal, controller.signal])
+    let outcome: Run['outcome'] | undefined
+    let closed = false
+    function halt(reason: Run['outcome']) {
+      outcome ??= reason
+      root.abort()
+    }
+    function active() {
+      if (performance.now() - start >= limits.elapsedMs) halt('timeout')
+      if (closed || signal.aborted) throw stopped
+    }
+    const timer = setTimeout(() => halt('timeout'), limits.elapsedMs)
+    function meter(metric: 'readBytes' | 'spawns', amount: number) {
+      active()
+      if (!Number.isSafeInteger(amount) || amount < 0 || amount > limits[metric] - tree.usage[metric]) {
+        halt('over-budget')
+        throw stopped
+      }
+      record({ type: 'meter', index, metric, amount })
+    }
+
+    async function dispatch(request: Readonly<Request>) {
+      const releases: Array<() => void> = []
+      const key = request.idempotencyKey
+      try {
+        for (const pool of [local, slots, physical]) releases.push(await pool.acquire(signal))
+        active()
+        let quote
+        try {
+          quote = quoteSchema.parse(client.quote(request))
+        } catch {
+          stop('unknown-price')
+          throw stopped
+        }
+        active()
+        const reservation = {
+          type: 'reserve', index, key, kind: request.kind, attempt: request.attempt, ...quote,
+        } as const
+        const refusal = book.check(reservation)
+        if (refusal) {
+          halt('over-budget')
+          if (refusal === 'hard-stop') stop(refusal)
+          throw stopped
+        }
+
+        const warned = total.warned
+        record(reservation)
+        if (!warned && total.warned) warn()
+        try { active() } catch {
+          record({ type: 'release', index, key })
+          throw stopped
+        }
+
+        // Never assume a thrown request was free, or that abort cancelled billing.
+        const send = Object.freeze({ ...request, ...quote, signal })
+        let reply, bill
+        try {
+          const work = Promise.resolve(client.send(send))
+          const release = releases.pop()!
+          work.then(release, release)
+          reply = await interruptible(work, signal)
+          bill = billSchema.parse(reply)
+          integer(tree.usage.tokens + bill.usage.inputTokens + bill.usage.outputTokens)
+          integer(total.spentMicroUsd + bill.costMicroUsd)
+        } catch {
+          stop('unknown-usage')
+          throw stopped
+        }
+        const status = reply.status === 'ok' || reply.status === 'retryable' ? reply.status : 'failed'
+        record({ type: 'settle', index, key, status, ...bill.usage, costMicroUsd: bill.costMicroUsd })
+        if (total.stop === 'bound-exceeded') {
+          halt('over-budget')
+          cancel()
+        }
+        active()
+        if (status === 'retryable' && request.attempt === 1) return
+        if (status !== 'ok' || typeof reply.text !== 'string') {
+          halt('failure')
+          throw stopped
+        }
+        return reply.text
+      } finally {
+        for (const release of releases.reverse()) release()
+      }
+    }
+
+    async function request({ id, prompt, kind }: Call): Promise<string> {
+      active()
+      const prior = calls.get(id)
+      if (typeof id !== 'string' || !id || typeof prompt !== 'string' || !kindSchema.safeParse(kind).success ||
+          prior && (prior.prompt !== prompt || prior.kind !== kind)) {
+        halt('failure')
+        throw stopped
+      }
+      if (prior) return prior.result
+      const idempotencyKey = createHash('sha256').update(JSON.stringify([plan.sha256, index, id])).digest('hex')
+      const base = { ...route, idempotencyKey, kind, prompt }
+      const result = (async () => {
+        const first = await dispatch(Object.freeze({ ...base, attempt: 1 }))
+        if (first !== undefined) return first
+        active()
+        return (await dispatch(Object.freeze({ ...base, attempt: 2 })))!
+      })()
+      calls.set(id, { prompt, kind, result })
+      return result
+    }
+
+    const host: LiveHost = Object.freeze({
+      ...cells[index], signal, request,
+      spawn: (n: number) => meter('spawns', n),
+      read: (n: number) => meter('readBytes', n),
+    })
+    let grade: Run['outcome'] = 'missing'
+    try {
+      active()
+      const value = await interruptible(runCell(host), signal)
+      if (value === 'success' || value === 'failure') grade = value
+    } catch {
+      if (!signal.aborted) halt('failure')
+    } finally {
+      closed = true
+      await Promise.allSettled([...calls.values()].map(call => call.result))
+      clearTimeout(timer)
+    }
+    const elapsedMs = Math.min(limits.elapsedMs, Math.floor(performance.now() - start))
+    if (elapsedMs >= limits.elapsedMs) halt('timeout')
+    if (signal.aborted || !tree.usage.requests || tree.pending.size) grade = 'missing'
+    record({ type: 'finish', index, outcome: outcome ?? grade, elapsedMs })
+  }
+
+  try {
+    if (external?.aborted) cancel()
+    else external?.addEventListener('abort', cancel, { once: true })
+    if (total.warned && options.mode === 'create') warn()
+    if (total.stop) cancel()
+    if (total.spentMicroUsd >= hardStop) stop('hard-stop')
+    if (maxMicroUsdPerToken === null) stop('unknown-price')
+    for (const [index, tree] of trees) {
+      if (tree.pending.size) stop('unknown-usage')
+      if (!tree.outcome) record({ type: 'finish', index, outcome: 'missing', elapsedMs: tree.usage.elapsedMs })
+    }
+
+    let next = 0
+    async function worker() {
+      while (!controller.signal.aborted && next < cells.length) {
+        const index = next++
+        if (!trees.has(index)) await runTree(index)
+      }
+    }
+    const workers = await Promise.allSettled(Array.from({ length: header.concurrency }, worker))
+    if (failed || workers.some(w => w.status === 'rejected')) throw stopped
+    const reason = total.stop ?? (controller.signal.aborted ? 'cancelled' : 'complete')
+    return {
+      reason, warned: total.warned, spentMicroUsd: total.spentMicroUsd,
+      heldMicroUsd: total.heldMicroUsd, rows: book.rows(),
+    }
+  } catch {
+    throw new Error('journal-unavailable')
+  } finally {
+    external?.removeEventListener('abort', cancel)
+    journal.close()
+  }
+}
