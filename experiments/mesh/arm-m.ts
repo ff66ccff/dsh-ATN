@@ -11,7 +11,7 @@ const { prompt } = surface('C3')
 type Message = { role: 'system' | 'user' | 'assistant', content: string }
 type Bounds = { maxInputTokens: number, maxOutputTokens: number, maxCostMicroUsd: number, maxResponseBytes: number }
 type Meter = {
-  inputTokens: number, outputTokens: number, costMicroUsd: number,
+  inputTokens: number, outputTokens: number, costMicroUsd: number | null,
   cacheReadTokens?: number, cacheWriteTokens?: number, reasoningTokens?: number,
 }
 export type ModelOutput = { type: 'text', text: string } | { type: 'tool-call', name: string, arguments: string }
@@ -29,14 +29,16 @@ export interface ModelRequest {
 
 export interface ModelClient {
   /** One physical dispatch. No implicit retries, tool execution or auxiliary calls. */
-  complete(request: ModelRequest, signal: AbortSignal, id: string): Promise<{ output: ModelOutput, usage: Meter }>
+  complete(request: ModelRequest, signal: AbortSignal, id: string): Promise<{
+    output: ModelOutput | null, usage: Meter, responseBytes?: number,
+  }>
 }
 
 type Decision = Command | { command: 'finish', text: string }
 type Remaining = Pick<Usage, 'readBytes' | 'spawns'>
 type Receipt =
   | { ok: false, code: RefusalCode }
-  | { ok: true, resultBytes: number, readBytes?: number, peer?: string }
+  | { ok: true, resultBytes: number, readBytes?: number, peer?: string, resumeRoot?: () => Promise<void> }
 
 export interface MeshHost {
   readonly root: HostActor
@@ -177,6 +179,7 @@ export async function runMeshArm(input: MeshArmInput) {
     const resultBytes = integer(receipt.resultBytes)
     if (!tool) {
       row.result = 'finish'
+      if (id === root.id && receipt.resumeRoot) return receipt.resumeRoot
       if (id === root.id) stop('submitted')
       return
     }
@@ -243,13 +246,14 @@ export async function runMeshArm(input: MeshArmInput) {
       requestBytes: Buffer.byteLength(data), responseBytes: 0, usage: null, result: 'unknown',
     }
     trace.push(row)
-    let output: ModelOutput
+    let output: ModelOutput | null
+    let responseBytes: number | undefined
     try {
       const id = createHash('sha256').update(ticket.key).digest('hex')
       const result = await client.complete(request, signal, id)
       const inputTokens = integer(result.usage.inputTokens)
       const outputTokens = integer(result.usage.outputTokens)
-      const cost = integer(result.usage.costMicroUsd)
+      const cost = result.usage.costMicroUsd === null ? null : integer(result.usage.costMicroUsd)
       const tokens = integer(inputTokens + outputTokens)
       const meter: Meter = { inputTokens, outputTokens, costMicroUsd: cost }
       const { cacheReadTokens, cacheWriteTokens, reasoningTokens } = result.usage
@@ -257,12 +261,15 @@ export async function runMeshArm(input: MeshArmInput) {
       if (cacheWriteTokens !== undefined) meter.cacheWriteTokens = integer(cacheWriteTokens, 0, inputTokens - (cacheReadTokens ?? 0))
       if (reasoningTokens !== undefined) meter.reasoningTokens = integer(reasoningTokens, 0, outputTokens)
       row.usage = meter
-      if (inputTokens > maxInputTokens || outputTokens > maxOutputTokens || cost > upperBound.externalCost) {
+      if (inputTokens > maxInputTokens || outputTokens > maxOutputTokens || (cost !== null && cost > upperBound.externalCost)) {
         host.ledger.settle(ticket.key, { outcome: 'unknown' })
         return refuse('budget-exceeded')
       }
       output = result.output
-      host.ledger.settle(ticket.key, { outcome: 'success', usage: { ...upperBound, tokens, externalCost: cost } })
+      responseBytes = result.responseBytes
+      // A measured token count does not establish the price. Keep the entire monetary reservation.
+      const externalCost = cost ?? upperBound.externalCost
+      host.ledger.settle(ticket.key, { outcome: 'success', usage: { ...upperBound, tokens, externalCost } })
     } catch {
       host.ledger.settle(ticket.key, { outcome: 'unknown' })
       return stop('unknown')
@@ -271,7 +278,8 @@ export async function runMeshArm(input: MeshArmInput) {
       active--
       row.elapsedMs = elapsed() - row.startedAtMs
       usage.tokens += row.usage ? row.usage.inputTokens + row.usage.outputTokens : upperBound.tokens
-      costMicroUsd = row.usage && costMicroUsd !== null ? integer(costMicroUsd + row.usage.costMicroUsd) : null
+      costMicroUsd = row.usage && row.usage.costMicroUsd !== null && costMicroUsd !== null
+        ? integer(costMicroUsd + row.usage.costMicroUsd) : null
     }
     if (stopped()) {
       row.result = 'late'
@@ -280,23 +288,29 @@ export async function runMeshArm(input: MeshArmInput) {
     row.result = 'refused'
     let decision
     try {
-      row.responseBytes = Buffer.byteLength(JSON.stringify(output))
+      row.responseBytes = responseBytes === undefined ? Buffer.byteLength(JSON.stringify(output)) : integer(responseBytes)
       if (row.responseBytes > maxResponseBytes) return refuse('budget-exceeded')
+      if (!output || Buffer.byteLength(JSON.stringify(output)) > maxResponseBytes) return refuse('invalid-input')
       decision = decode(output)
     } catch {
       return refuse('invalid-input')
     }
-    commit(bound, decision, row)
+    return commit(bound, decision, row)
   }
 
   async function step(member: string) {
     try {
       await acquire(signal)
+      let resume
       try {
-        await dispatch(member)
+        resume = await dispatch(member)
       } finally {
         occupied--
         waiters.values().next().value?.()
+      }
+      if (resume && !stopped()) {
+        await resume()
+        ready.add(member)
       }
     } catch (error) {
       if (error instanceof LedgerError && error.code === 'operation-conflict') refuse(error.code)
