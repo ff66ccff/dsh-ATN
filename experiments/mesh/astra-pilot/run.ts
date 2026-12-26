@@ -10,6 +10,7 @@ import { loadTaskbank } from '../corpus/taskbank.ts'
 import { runPilotAttempt } from '../live-runner.ts'
 import { freezePilot, freezeQuestions, protocol } from './protocol.ts'
 import { checkResults, resultsSchema } from './results.ts'
+import { v2Profile } from './v2-profile.ts'
 
 const route = { model: 'ccs-pirte-copy/gpt-6.3-astra', reasoning: 'max' } as const
 const sha = (s: string) => createHash('sha256').update(s).digest('hex')
@@ -17,9 +18,12 @@ const json = (data: unknown) => JSON.stringify(data) + '\n'
 const save = (file: string, data: unknown) => writeFileSync(file, json(data), { flag: 'wx', mode: 0o600, flush: true })
 const unlimited = 'unpriced-unlimited'
 const transportFile = new URL('../codex-astra-transport.ts', import.meta.url)
+const v2ProfileFile = new URL('./v2-profile.ts', import.meta.url)
 type Row = z.infer<typeof resultsSchema>['rows'][number]
+type PilotPlan = Parameters<typeof checkResults>[0]
 type Input = {
-  pilot?: string, bank?: string, sha256: string, arm: Row['arm'] | 'both', waiver?: typeof unlimited
+  pilot?: string, bank?: string, sha256: string, arm: Row['arm'] | 'both', waiver?: typeof unlimited,
+  profile?: typeof v2Profile.name
 }
 type Request = typeof route & {
   kind: 'main', attempt: 1, idempotencyKey: string, prompt: string, signal: AbortSignal,
@@ -36,10 +40,12 @@ export type PilotSend = (request: Request) => Promise<{
 
 function prepare(input: Input) {
   if (!!input.pilot === !!input.bank || !['solo-one', 'solo-batch', 'both'].includes(input.arm) ||
-      (input.waiver !== undefined && input.waiver !== unlimited)) throw new Error('invalid-pilot')
+      (input.waiver !== undefined && input.waiver !== unlimited) ||
+      (input.profile !== undefined && input.profile !== v2Profile.name) ||
+      (input.profile === v2Profile.name && input.waiver !== unlimited)) throw new Error('invalid-pilot')
   const dir = realpathSync(input.pilot ?? input.bank!)
   const config = protocol.parse(parseJson(readFileSync(new URL('pilot.json', import.meta.url), 'utf8')))
-  const { limits } = config
+  const limits = input.profile === v2Profile.name ? { ...config.limits, ...v2Profile.limits } : config.limits
   const registration = (() => {
     if (input.bank) {
       if (input.waiver) config.pricingMode = 'unlimited-unpriced'
@@ -63,8 +69,13 @@ function prepare(input: Input) {
     arm: input.arm, waiver: input.waiver ?? null, runs, concurrency: config.concurrency,
     maxRequests, maxTokens: input.waiver ? null : maxRequests * (limits.maxInputTokens + limits.maxOutputTokens),
     requestMs: limits.requestMs, cellMs: limits.elapsedMs, costMicroUsd: null, retentionEligible: false,
+    ...(input.profile ? { profile: input.profile } : {}),
   }
-  return { ...registration, summary, dir }
+  const validationPlan: PilotPlan = input.profile === v2Profile.name
+    ? ({ ...registration.plan, manifest: { ...registration.plan.manifest,
+      config: { ...registration.plan.manifest.config, limits: { ...registration.plan.manifest.config.limits, ...v2Profile.limits } } } } as unknown as PilotPlan)
+    : registration.plan
+  return { ...registration, summary, dir, limits, validationPlan }
 }
 
 type Source = ReturnType<typeof prepare>
@@ -72,7 +83,8 @@ type Options = Input & { out: string, send: PilotSend, clock?: () => Clock }
 
 async function runCell(source: Source, i: number, options: Options, mode: string) {
   const { plan, fixtures } = source
-  const { questions, waves, prompts, config: { limits, injection } } = plan.manifest
+  const { questions, waves, prompts, config: { injection } } = plan.manifest
+  const { limits } = source
   const slot = waves.flat()[i]
   const q = questions.findIndex(question => question.id === slot.questionId)
   const fixture = fixtures[q]
@@ -170,6 +182,7 @@ async function execute(source: Source, options: Options, mode: 'offline-fake' | 
   const { plan, summary, dir } = source
   const files = [import.meta.url, '../astra-arm-s.ts', '../live-runner.ts', '../corpus/taskbank.ts']
   if (mode === 'live') files.push(transportFile.href)
+  if (options.profile) files.push(v2ProfileFile.href)
   const binding = {
     ...summary, mode, node: process.version,
     sources: files.map(file => sha(readFileSync(new URL(file, import.meta.url), 'utf8').replaceAll('\r\n', '\n'))),
@@ -184,7 +197,7 @@ async function execute(source: Source, options: Options, mode: 'offline-fake' | 
   writeFileSync(join(options.out, 'traces.jsonl'), '', { flag: 'wx', mode: 0o600 })
   const rows = await runRegisteredCells(source, options, mode)
   const data = { planSha256: plan.sha256, bindingSha256, rows }
-  const checked = checkResults(plan, data, options.waiver)
+  const checked = checkResults(source.validationPlan, data, options.waiver)
   save(join(options.out, 'rows.json'), data)
   const calls = rows.flatMap(r => r.calls)
   const groups = (subset: Row[]) => ({
@@ -218,15 +231,17 @@ async function main() {
   const { values: v, tokens } = parseArgs({ tokens: true, options: {
     'dry-run': { type: 'boolean' }, live: { type: 'boolean' }, pilot: { type: 'string' },
     bank: { type: 'string' }, sha256: { type: 'string' }, arm: { type: 'string' },
-    waiver: { type: 'string' }, out: { type: 'string' },
+    waiver: { type: 'string' }, profile: { type: 'string' }, out: { type: 'string' },
   } })
   const arm = v.arm ?? 'solo-one'
   if (tokens.length !== Object.keys(v).length || Object.values(v).includes('') ||
       !!v.live === !!v['dry-run'] || !!v.out !== !!v.live || !v.sha256 ||
       arm !== 'solo-one' && arm !== 'solo-batch' || v.waiver && v.waiver !== unlimited ||
-      v.live && v.waiver !== unlimited) throw new Error()
+      v.live && v.waiver !== unlimited || v.profile && v.profile !== v2Profile.name ||
+      v.profile && v.waiver !== unlimited) throw new Error()
   const input: Input = {
     pilot: v.pilot, bank: v.bank, sha256: v.sha256, arm, waiver: v.waiver ? unlimited : undefined,
+    profile: v.profile === v2Profile.name ? v2Profile.name : undefined,
   }
   const source = prepare(input)
   if (!v.live) {
