@@ -9,13 +9,19 @@ test('mesh public entry exposes the ledger required by host adapters', () => {
   assert.equal(entry.operationKey, operationKey)
 })
 
+function barrier() {
+  let resolve!: () => void
+  const promise = new Promise<void>(release => { resolve = release })
+  return { promise, resolve }
+}
+
 function runtime(messageId = 'accepted', bindLedger = true) {
   const ledger = new entry.ResourceLedger({
     limits: { tokens: 0, requests: 3, derivations: 1, childSlots: 1, externalCost: 0 },
   })
   const actor = (id: string) => ({ id, rootId: 'root', runId: 'run', generation: '1', workspaceId: 'w', grantEpoch: 1 })
-  const activation = Promise.withResolvers<void>()
-  const child = Promise.withResolvers<void>()
+  const activation = barrier()
+  const child = barrier()
   const refusal = new Error('not admitted')
   let sends = 0
   let allowed = true
@@ -29,7 +35,8 @@ function runtime(messageId = 'accepted', bindLedger = true) {
   }, {
     resources: {
       root: 'root', runId: 'run', stopSignal: new AbortController().signal,
-      ...(bindLedger ? { ledger } : { maxStarts: 1, maxActiveChildren: 1 }),
+      // Exercise a legacy JavaScript host that supplies only invitation limits.
+      ...(bindLedger ? { ledger } : { maxStarts: 1, maxActiveChildren: 1, ledger: undefined! }),
       rootOf: () => 'root', capacityOf: () => ({ running: 0, limit: 1 }),
       isStartRefusal: error => error === refusal, async drain() {},
     },
