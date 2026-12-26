@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import test from 'node:test'
@@ -12,6 +12,7 @@ test('all server exports import and both plugins activate without version exempt
   const target = process.env.DSH_BACKPORT_TARGET
   assert.ok(target === 'rc5' || target === 'alpha', 'BLOCKED: specify rc5 or alpha')
   assert.equal(process.version, 'v24.22.3')
+  assert.ok(existsSync(join(prefix, 'node_modules/dsh-atn/package.json')), 'BLOCKED: missing installed ATN tarball')
   const home = mkdtempSync(join(tmpdir(), 'atn-backport-'))
   try {
     const env = {
