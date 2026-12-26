@@ -12,6 +12,7 @@ export const quoteSchema = z.object({
   maxOutputTokens: z.int().positive(),
   maxCostMicroUsd: count,
 })
+export const tokenBoundsSchema = quoteSchema.omit({ maxCostMicroUsd: true })
 export const replySchema = z.object({
   status: z.enum(['ok', 'retryable', 'failed']),
   text: z.unknown(),
@@ -24,13 +25,13 @@ const eventSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('meter'), index, metric: z.enum(['spawns', 'readBytes']), amount: count }),
   z.strictObject({
     type: z.literal('reserve'), index, key, kind: kindSchema, attempt: z.int().min(1).max(2),
-    ...quoteSchema.shape,
+    ...tokenBoundsSchema.shape, maxCostMicroUsd: count.nullable(),
   }),
   z.strictObject({ type: z.literal('release'), index, key }),
   z.strictObject({ type: z.literal('unpriced'), index, key, inputTokens: count, outputTokens: count }),
   z.strictObject({
     type: z.literal('settle'), index, key, status: z.enum(['ok', 'retryable', 'failed']),
-    inputTokens: count, outputTokens: count, costMicroUsd: count,
+    inputTokens: count, outputTokens: count, costMicroUsd: count.nullable(),
   }),
   z.strictObject({
     type: z.literal('finish'), index, elapsedMs: count,
