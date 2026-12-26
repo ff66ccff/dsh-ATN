@@ -23,28 +23,24 @@ const ids = {
   actorEpoch: 3,
 }
 
-function event(kind: MeshEvent['kind'], data: MeshEvent['data']): MeshEvent {
-  return createMeshEvent({
-    ...ids,
-    kind,
-    visibility: 'user',
-    data,
-    at: '2026-12-26T00:00:00.000Z',
-  })
-}
+const envelope = {
+  ...ids,
+  visibility: 'user',
+  at: '2026-12-26T00:00:00.000Z',
+} as const
 
 test('accepts the minimal observable vocabulary for every event kind', () => {
   const events: MeshEvent[] = [
-    event('network', { state: 'open', memberCount: 2, activeCount: 1 }),
-    event('actor', { state: 'active', subjectActorId: 'actor_02' }),
-    event('query', { operationId: 'operation_01', capability: 'granted', target: 'materials', resultCount: 1 }),
-    event('contact', { operationId: 'operation_02', action: 'send', capability: 'granted', state: 'accepted', recipientActorId: 'actor_02', messageId: 'message_01' }),
-    event('record', { operationId: 'operation_03', action: 'update', capability: 'granted', state: 'accepted', recordId: 'record_01', revision: 2 }),
-    event('receipt', { operationId: 'operation_04', state: 'accepted', receiptId: 'receipt_01', messageId: 'message_01' }),
-    event('budget', { dimension: 'requests', limit: 10, spent: 2, reserved: 1, remaining: 7 }),
-    event('stop', { state: 'requested', reason: 'user', inFlight: 1, activeChildren: 0 }),
-    event('error', { code: 'evidence-not-owned', phase: 'admission', retryable: false, diagnostic: 'redacted' }),
-    event('projection', { projectionId: 'projection_01', revision: 4, capability: 'granted', result: 'ready', rowCount: 2, changedCount: 1 }),
+    createMeshEvent({ ...envelope, kind: 'network', data: { state: 'open', memberCount: 2, activeCount: 1 } }),
+    createMeshEvent({ ...envelope, kind: 'actor', data: { state: 'active', subjectActorId: 'actor_02' } }),
+    createMeshEvent({ ...envelope, kind: 'query', data: { operationId: 'operation_01', capability: 'granted', target: 'materials', resultCount: 1 } }),
+    createMeshEvent({ ...envelope, kind: 'contact', data: { operationId: 'operation_02', action: 'send', capability: 'granted', state: 'accepted', recipientActorId: 'actor_02', messageId: 'message_01' } }),
+    createMeshEvent({ ...envelope, kind: 'record', data: { operationId: 'operation_03', action: 'update', capability: 'granted', state: 'accepted', recordId: 'record_01', revision: 2 } }),
+    createMeshEvent({ ...envelope, kind: 'receipt', data: { operationId: 'operation_04', state: 'accepted', receiptId: 'receipt_01', messageId: 'message_01' } }),
+    createMeshEvent({ ...envelope, kind: 'budget', data: { dimension: 'requests', limit: 10, spent: 2, reserved: 1, remaining: 7 } }),
+    createMeshEvent({ ...envelope, kind: 'stop', data: { state: 'requested', reason: 'user', inFlight: 1, activeChildren: 0 } }),
+    createMeshEvent({ ...envelope, kind: 'error', data: { code: 'evidence-not-owned', phase: 'admission', retryable: false, diagnostic: 'redacted' } }),
+    createMeshEvent({ ...envelope, kind: 'projection', data: { projectionId: 'projection_01', revision: 4, capability: 'granted', result: 'ready', rowCount: 2, changedCount: 1 } }),
   ]
 
   assert.deepEqual(events.map(value => value.kind), MESH_EVENT_KINDS)
@@ -59,7 +55,7 @@ test('accepts the minimal observable vocabulary for every event kind', () => {
 })
 
 test('rejects bodies, credentials, causes, free text, and sensitive error codes', () => {
-  const base = event('error', { code: 'evidence-not-owned', phase: 'admission', retryable: false, diagnostic: 'redacted' })
+  const base = createMeshEvent({ ...envelope, kind: 'error', data: { code: 'evidence-not-owned', phase: 'admission', retryable: false, diagnostic: 'redacted' } })
   for (const field of ['body', 'credential', 'cause', 'message', 'details', 'stack']) {
     const candidate = { ...base, data: { ...base.data, [field]: 'PRIVATE' } }
     assert.throws(() => meshEventSchema.parse(candidate), /Unrecognized key|Invalid input/)
@@ -72,7 +68,7 @@ test('rejects bodies, credentials, causes, free text, and sensitive error codes'
 })
 
 test('rejects invalid states, unknown fields, old actor epochs, and cross-workspace events', () => {
-  const base = event('stop', { state: 'requested', reason: 'user', inFlight: 1, activeChildren: 0 })
+  const base = createMeshEvent({ ...envelope, kind: 'stop', data: { state: 'requested', reason: 'user', inFlight: 1, activeChildren: 0 } })
   assert.throws(() => meshEventSchema.parse({ ...base, data: { ...base.data, state: 'finished' } }))
   assert.throws(() => meshEventSchema.parse({ ...base, unexpected: true }))
   assert.throws(() => parseMeshEventStream([base], { workspaceId: 'workspace_02', actorEpoch: 3 }))
@@ -80,7 +76,7 @@ test('rejects invalid states, unknown fields, old actor epochs, and cross-worksp
 })
 
 test('validates replay sequence and deterministic serialization', () => {
-  const first = event('network', { state: 'open', memberCount: 2, activeCount: 1 })
+  const first = createMeshEvent({ ...envelope, kind: 'network', data: { state: 'open', memberCount: 2, activeCount: 1 } })
   const second = createMeshEvent({
     ...ids,
     eventId: 'event_02',
@@ -115,8 +111,9 @@ test('ties the event kind to its data in both TypeScript and the runtime', () =>
   assert.throws(() => createMeshEvent(mismatched))
 })
 
+const first = createMeshEvent({ ...envelope, kind: 'network', data: { state: 'open', memberCount: 1, activeCount: 1 } })
+
 test('rejects unsupported versions, invalid timestamps and impossible single-event links', () => {
-  const first = event('network', { state: 'open', memberCount: 1, activeCount: 1 })
   for (const changes of [
     { schemaVersion: 2 }, { at: '2026-02-30T00:00:00Z' }, { seq: 0 }, { seq: null },
     { seq: 2 }, { previousEventId: 'event_02' }, { seq: 2, previousEventId: first.eventId },
@@ -128,7 +125,7 @@ test('rejects unsupported versions, invalid timestamps and impossible single-eve
 })
 
 test('rejects credential-like strings, prose and paths in ID slots', () => {
-  const query = event('query', { operationId: 'operation_01', capability: 'granted', target: 'materials' })
+  const query = createMeshEvent({ ...envelope, kind: 'query', data: { operationId: 'operation_01', capability: 'granted', target: 'materials' } })
   for (const id of ['PRIVATE_REASONING', 'sk-demo_PRIVATE', 'foo.txt', '../x', 'event_01\n', 'x'.repeat(129)]) {
     assert.throws(() => serializeMeshEvent({ ...query, eventId: id }))
     assert.throws(() => serializeMeshEvent({ ...query, data: { ...query.data, materialId: id } }))
@@ -137,14 +134,14 @@ test('rejects credential-like strings, prose and paths in ID slots', () => {
 })
 
 test('validation failures do not echo untrusted keys through public parsers or serialization', () => {
-  const bad = { ...event('network', { state: 'open', memberCount: 1, activeCount: 1 }), PRIVATE_REASONING: 'PRIVATE' }
+  const bad = { ...first, PRIVATE_REASONING: 'PRIVATE' }
   for (const attempt of [() => parseMeshEvent(bad, ids), () => parseMeshEventStream([bad], ids), () => serializeMeshEvent(bad)]) {
     assert.throws(attempt, { message: 'invalid-event' })
   }
 })
 
 test('denied and unknown operations cannot report object IDs, results or successful effects', () => {
-  const base = { ...event('network', { state: 'open', memberCount: 1, activeCount: 1 }), visibility: 'model' }
+  const base = { ...first, visibility: 'model' }
   for (const capability of ['denied', 'unknown']) {
     const operation = { operationId: 'operation_01', capability }
     const state = capability === 'denied' ? 'rejected' : 'unknown'
@@ -163,8 +160,7 @@ test('denied and unknown operations cannot report object IDs, results or success
   }
 })
 
-test('enforces safe integers and count invariants at the schema and parser entrances', () => {
-  const first = event('network', { state: 'open', memberCount: 1, activeCount: 1 })
+test('enforces safe integers and count invariants in the schema and parser', () => {
   for (const candidate of [
     ...[-1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1].map(memberCount => ({
       ...first, data: { ...first.data, memberCount },
@@ -179,14 +175,13 @@ test('enforces safe integers and count invariants at the schema and parser entra
 })
 
 test('requires trusted workspace and epoch for ingestion, including a uniformly stale stream', () => {
-  const first = event('network', { state: 'open', memberCount: 1, activeCount: 1 })
   assert.throws(() => Reflect.apply(parseMeshEvent, undefined, [first]))
   assert.throws(() => Reflect.apply(parseMeshEventStream, undefined, [[first]]))
-  assert.throws(() => Reflect.apply(parseMeshEventStream, undefined, [{ events: [first] }, ids]))
+  assert.throws(() => parseMeshEventStream({ events: [first] }, ids))
   for (const changes of [
     { workspaceId: 'workspace_02' }, { actorEpoch: 4 }, { actorId: 'actor_02' },
     { streamId: 'stream_02' }, { runId: 'run_02' }, { visibility: 'host' },
-  ]) {
+  ] as const) {
     const expected = { ...ids, ...changes }
     assert.throws(() => parseMeshEvent(first, expected))
     assert.throws(() => parseMeshEventStream([first], expected))
@@ -194,7 +189,6 @@ test('requires trusted workspace and epoch for ingestion, including a uniformly 
 })
 
 test('rejects mixed scopes, repeated IDs, gaps and broken links even with a minimal context', () => {
-  const first = event('network', { state: 'open', memberCount: 1, activeCount: 1 })
   const second = { ...first, seq: 2, previousEventId: first.eventId, eventId: 'event_02' }
   const context = { workspaceId: ids.workspaceId, actorEpoch: ids.actorEpoch }
   assert.deepEqual(parseMeshEventStream([first, second], context), [first, second])
