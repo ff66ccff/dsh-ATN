@@ -87,15 +87,16 @@ async function mount(t: TestContext, sidebar: Registry | null = offlineRegistry(
     snapshot: (target: { sessionId: string }) => new Promise<View>(resolve => requests.push({ target, resolve })),
   } : bound)
 
+  function setPreset(agentPreset: string) {
+    list.byId.A = { projectionValues: { agentPreset } }
+    for (const listener of [...sessionListeners]) listener()
+  }
   const install = () => ctx.plugin(client)
   const fiber = await install()
   const tab = () => sidebar?.getTab(id)
   return {
     ctx, tab, fiber, install, main, requests, calls, listeners,
-    leaveMesh: () => act(async () => {
-      list.byId.A = { projectionValues: { agentPreset: 'atn' } }
-      for (const listener of [...sessionListeners]) listener()
-    }),
+    setPreset,
     async notify(notice: Notice) {
       assert.equal(listeners.size, 1, 'visible tab must subscribe to observer invalidations')
       await act(async () => { for (const listener of [...listeners]) listener(notice) })
@@ -552,12 +553,28 @@ test('an open tab releases the source if the current session changes preset in p
   const h = await mountRemote(t)
   await h.reply(0, { rows: facts })
   await h.refresh()
-  await h.leaveMesh()
+  await act(async () => h.setPreset('atn'))
   assert.ok(h.read(1).signal.aborted)
   assert.equal(h.listeners.size, 0)
   await h.reply(1, { rows: facts })
   assert.equal(h.main.innerHTML, '')
   assert.equal(h.tab()?.available?.(h.ctx, { sessionId: 'A' }, {}), false)
+})
+
+test('leaving and re-entering Mesh in one update invalidates both old rows and pending reads', async t => {
+  const h = await mountRemote(t)
+  await h.reply(0, { revision: 30, rows: facts })
+  await h.refresh()
+  await act(async () => {
+    h.setPreset('atn')
+    h.setPreset('autonomous-mesh')
+  })
+  assert.ok(h.read(1).signal.aborted)
+  assert.doesNotMatch(h.main.innerHTML, /方案|已采纳/)
+  await h.reply(2, { revision: 1, sessionName: '重新加入' })
+  await h.reply(1, { revision: 31, rows: facts })
+  assert.match(h.main.textContent!, /重新加入/)
+  assert.doesNotMatch(h.main.innerHTML, /方案|已采纳|版本过旧/)
 })
 
 test('registered MeshSource rejects the entire malformed page instead of stripping extra fields', async t => {
