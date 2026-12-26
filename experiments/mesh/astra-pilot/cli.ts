@@ -12,6 +12,7 @@ function main() {
     tokens: true,
     options: {
       'dry-run': { type: 'boolean' }, schema: { type: 'boolean' }, config: { type: 'string' },
+      'pricing-mode': { type: 'string' },
       out: { type: 'string' }, verify: { type: 'string' }, sha256: { type: 'string' },
       'result-schema': { type: 'boolean' }, results: { type: 'string' }, 'result-sha256': { type: 'string' },
     },
@@ -24,7 +25,12 @@ function main() {
   const { config, out, verify, sha256, results, 'result-sha256': expected } = values
   if (!values['dry-run'] || values.schema || values['result-schema'] || (out && verify) ||
       Boolean(verify) !== Boolean(sha256) || (results && !verify) || (expected && !results)) throw new Error()
-  const input = parseJson(readFileSync(config ?? new URL('pilot.json', import.meta.url), 'utf8'))
+  const input = protocol.parse(parseJson(readFileSync(config ?? new URL('pilot.json', import.meta.url), 'utf8')))
+  const mode = values['pricing-mode']
+  if (mode) {
+    if (input.pricingMode && input.pricingMode !== mode) throw new Error()
+    input.pricingMode = protocol.shape.pricingMode.parse(mode)
+  }
   const report = preview(input)
   const dir = out ?? verify
   let digest, archive
@@ -32,7 +38,7 @@ function main() {
     const privateFile = join(dir, 'private-seeds.json')
     const publicFile = join(dir, 'manifest.json')
     const seeds = verify ? parseJson(readFileSync(privateFile, 'utf8'))
-      : protocol.parse(input).families.map(() => randomBytes(32).toString('hex'))
+      : input.families.map(() => randomBytes(32).toString('hex'))
     const frozen = freezePilot(input, seeds)
     const content = JSON.stringify(frozen.manifest) + '\n'
     if (verify) {
@@ -51,7 +57,7 @@ function main() {
     digest = frozen.sha256
   }
   console.log(JSON.stringify({ ...report, sha256: digest, ...archive }))
-  process.exitCode = 1
+  process.exitCode = report.pricingMode === 'unlimited-unpriced' ? 0 : 1
 }
 
 try {
