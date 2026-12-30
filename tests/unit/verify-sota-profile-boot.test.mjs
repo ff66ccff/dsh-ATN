@@ -75,7 +75,7 @@ function boot(enabled) {
   return {
     runtime: '0.4.1-alpha.1',
     started: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', 'dsh-better-sidebar', 'dsh-atn'],
-    skipped: [], fibers: rows.map(id => ({ id, state: 2, disabled: false })),
+    skipped: [], enabledEntries: 7, inactiveEntries: [], outsideWrites: 0, fibers: rows.map(id => ({ id, state: 2, disabled: false })),
     presets, broken: [], offered: presets.filter(id => id !== 'atn-mesh'),
     projections: enabled ? ['dsh-atn:mesh-v2'] : [], endpoints: enabled ? endpoints : [],
     modelCalls: 0, networkAttempts: 0, remaining: [], listening: 0,
@@ -94,6 +94,7 @@ test('requires real active, enabled bundle rows and a clean, quiescent alpha run
   }
   for (const change of [
     { runtime: '0.4.0' }, { skipped: ['dsh-atn'] }, { started: good.started.slice(0, 2) },
+    { inactiveEntries: ['workspace'] }, { enabledEntries: 0 }, { outsideWrites: 1 },
     { remaining: ['TCPServerWrap'] }, { listening: 1 }, { modelCalls: 1 }, { networkAttempts: 1 },
   ]) assert.throws(() => assertBoot({ ...good, ...change }, true))
 })
