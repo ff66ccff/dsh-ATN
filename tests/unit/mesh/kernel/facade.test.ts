@@ -20,6 +20,7 @@ test('model tool surface has zero solo overhead and bounded UTF-8 schemas plus g
       { actor: 'a', op: 'dispatch', seq: 2, kind: 'prompt', text: guidance },
     ] })
     assert.equal(report.total.contextBytes, bytes + rules)
+    assert.deepEqual([bytes, rules], [team ? write ? 2036 : 1709 : 1270, 127])
     assert.ok(bytes <= 4096 && rules <= 256 && bytes + rules <= 4352 && bytes + rules < 7956)
   }
 })
