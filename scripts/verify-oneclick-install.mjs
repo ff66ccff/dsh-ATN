@@ -30,7 +30,7 @@ let stage = 'setup'
 async function serve(dir, packs) {
   const routes = new Map()
   const server = createServer((request, response) => {
-    const key = decodeURIComponent(request.url.split('?')[0].slice(1))
+    const key = request.url.split('?')[0].slice(1)
     const payload = routes.get(key)
     if (!payload) return response.writeHead(404).end('{}')
     response.setHeader('Content-Type', Buffer.isBuffer(payload) ? 'application/octet-stream' : 'application/json')
@@ -73,6 +73,7 @@ async function add(manager, spec, registry) {
   }
   assert.equal(result.bundle, spec)
   assert.equal(result.version, inspection.version)
+  if (spec === sidebar) assert.equal(result.version, '0.37.0')
   stage = 'enable ' + spec
   const enabled = await manager.setBundleEnabled(spec, true)
   assert.ok(!enabled.error && ['applied', 'restart-required'].includes(enabled.application))
@@ -103,14 +104,15 @@ async function worker(action, version, scenario, registry, digest) {
   const packages = withSidebar ? [sidebar, plugin] : [plugin]
   const installed = join(dir, 'node_modules')
   const atn = join(installed, plugin)
-  if (action === 'install') initProfile(dir, base)
+  if (action === 'sidebar' || (action === 'install' && !withSidebar)) initProfile(dir, base)
   if (action === 'client') {
     const result = await registerClient(counters, pathToFileURL(join(atn, 'lib/client.js')).href)
     assertSidebar({ ...result, ...counters })
     return result.tabIds
   }
   const profile = loadProfile('dsh', name, INSTALL_ANCHOR)
-  assert.deepEqual(profile.layers.map(row => row.packageName), action === 'install' ? base : [...base, ...packages])
+  const expected = action === 'restart' ? packages : action === 'install' && withSidebar ? [sidebar] : []
+  assert.deepEqual(profile.layers.map(row => row.packageName), [...base, ...expected])
   assert.deepEqual(profile.skippedBundles, [])
   const patch = resolve('offline.patch.yml')
   const disabled = ['web-runtime', 'harness-dev-context', 'remote-connection', 'modules', 'client-hmr',
@@ -125,15 +127,20 @@ async function worker(action, version, scenario, registry, digest) {
   let result
   try {
     assert.equal(ctx.profileContext.runtimeVersion, version)
-    if (action === 'install') {
-      result = []
-      for (const spec of packages) result.push(await add(ctx.pluginManager, spec, registry))
+    if (action === 'sidebar') {
+      result = await add(ctx.pluginManager, sidebar, registry)
+    } else if (action === 'install') {
+      if (withSidebar) {
+        const row = [...ctx.loader.entries()].find(entry => entry.options.id === 'better-sidebar')
+        assert.equal(row?.fiber?.state, 2, 'Sidebar must already be active')
+      }
+      result = await add(ctx.pluginManager, plugin, registry)
       stage = 'check installed bytes'
       assert.deepEqual((await readJson(join(dir, 'package.json'))).dsh.profile.bundles, [...base, ...packages])
       assert.equal(await realpath(atn), atn)
       assert.equal(createHash('sha256').update(await readFile(join(atn, 'lib/index.js'))).digest('hex'), digest)
       assert.equal(existsSync(join(installed, sidebar)), withSidebar)
-      assert.equal(existsSync(join(installed, '@deepseek-ai/cordis')), false)
+      assert.equal(existsSync(join(installed, '@deepseek-ai')), false, 'Profile must use the host peers')
     } else {
       stage = 'check runtime'
       for (const row of profile.layers.slice(base.length)) {
@@ -177,8 +184,7 @@ async function main(dir) {
   assertPacked(pack, await readJson('package.json'))
   const digest = createHash('sha256').update(await readFile('lib/index.js')).digest('hex')
   const lock = (await readJson('package-lock.json')).packages
-  const dependencies = ['ws', 'zod', '@deepseek-ai/schemastery', '@deepseek-ai/cosmokit', '@standard-schema/spec']
-  const specs = dependencies.map(name => name + '@' + lock['node_modules/' + name].version)
+  const specs = ['ws', 'zod'].map(name => lock['node_modules/' + name].resolved)
   stage = 'fixture packages'
   const packs = JSON.parse(await npm(dir, 'pack', '--json', sidebar + '@0.37.0', ...specs))
   const { registry, server } = await serve(dir, [pack, ...packs])
@@ -199,7 +205,7 @@ async function main(dir) {
         const cwd = join(host, scenario)
         const workerEnv = isolatedEnv(cwd)
         await mkdir(workerEnv.HOME, { recursive: true })
-        for (const action of scenario === 'A' ? ['install', 'restart'] : ['install', 'restart', 'client']) {
+        for (const action of scenario === 'A' ? ['install', 'restart'] : ['sidebar', 'install', 'restart', 'client']) {
           stage = [version, scenario, action].join(' ')
           if (action === 'client') {
             await bundleRegistry(host, join(workerEnv.DSH_HOME, 'profiles/oneclick/node_modules', sidebar))
