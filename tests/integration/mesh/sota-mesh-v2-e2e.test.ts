@@ -1,0 +1,296 @@
+import assert from 'node:assert/strict'
+import test, { type TestContext } from 'node:test'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { createRequire } from 'node:module'
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import TeamService from '@deepseek-ai/dsh-agent-team'
+import * as Connection from '@deepseek-ai/dsh-client-connection'
+import LocalFileSystem from '@deepseek-ai/dsh-fs-local'
+import { ToolCallId } from '@deepseek-ai/dsh-llm'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import Subagents from '@deepseek-ai/dsh-subagent'
+import * as Spawn from '@deepseek-ai/dsh-subagent-spawn-in-process'
+import * as Fork from '@deepseek-ai/dsh-subagent-fork-in-process'
+import WorkingDirectory from '@deepseek-ai/dsh-working-directory'
+import { bootKernel, createHostAgent, drive, settle } from '../../fixtures/kernel.ts'
+import { ReceiptWal } from '../../../src/mesh/receipt-wal.ts'
+import { checkMeshV2 } from '../../../conformance/mesh/v2.mjs'
+import { projectionKey, remoteResource, type MeshOptions, type RunOptions } from '../../../src/mesh/preset.ts'
+
+const ref = { id: 'manifest', version: '1' }
+const estimate = {
+  subtasks: ['first', 'second'].map(id => ({ id, ms: 100, paths: [id] })),
+  slots: 3, starts: 3, remainingTokens: 10000, tokensPerWorker: 100, remainingMicros: 500,
+  projectedSoloMicros: 100, projectedMeshMicros: 110, maxCostRatioBps: 15000, overheadMs: 10, remainingMs: 300,
+}
+const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'core.hooksPath=/dev/null', ...args],
+  { cwd, encoding: 'utf8', stdio: 'pipe', windowsHide: true }).trim()
+
+async function setup(t: TestContext, config: MeshOptions = {}, options: RunOptions = {}) {
+  for (const name of ['agent-preset-registry', 'agent-loop', 'tools', 'agent-team', 'subagent', 'session-projection', 'typert-protocol']) {
+    assert.equal(createRequire(import.meta.url)('@deepseek-ai/dsh-' + name + '/package.json').version, '0.4.1-alpha.1')
+  }
+  const home = mkdtempSync(join(tmpdir(), 'native-mesh-'))
+  const repo = join(home, 'repo')
+  mkdirSync(repo)
+  git(repo, 'init', '-q')
+  git(repo, 'config', 'user.name', 'fixture')
+  git(repo, 'config', 'user.email', 'fixture@example.invalid')
+  writeFileSync(join(repo, 'owned.txt'), 'base\n')
+  git(repo, 'add', '.')
+  git(repo, 'commit', '-qm', 'base')
+  const k = await bootKernel(home, { presets: true, config: { enableMeshV2: true, meshV2: config } })
+  const { ctx, model } = k
+  t.after(async () => {
+    await ctx.fiber.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 3 })
+  })
+  await ctx.plugin(LocalFileSystem)
+  await ctx.plugin(WorkingDirectory, { defaultDirectory: repo })
+  await ctx.plugin(Subagents, { maxDepth: 2 })
+  await ctx.plugin(Spawn)
+  await ctx.plugin(Fork)
+  await ctx.plugin(TeamService, { defaultEnabled: false })
+  await ctx.plugin(Connection)
+  const presets = await ctx.agentPresets.list()
+  assert.ok(presets.some(p => p.id === 'mesh-v2' && !p.broken), JSON.stringify(presets))
+  const agent = await createHostAgent({ ...k, scratch: repo }, 'root', 'mesh-v2')
+  await ctx.agentTeams.setEnabled(agent, true)
+  const walPath = join(home, 'receipt.wal')
+  const run = await ctx.meshV2.open(agent, {
+    workspaceId: 'workspace', runId: 'fixture', walPath, directory: join(home, 'trees'), estimate,
+    materials: new Map([['manifest@1', 'verified fixture']]), write: true, ...options,
+  })
+  const owner = ctx.connection.createPeer({ principal: { kind: 'owner' } })
+  const proof = { workspaceId: 'workspace', cwd: repo, rootId: 'root', runId: 'fixture',
+    sessions: new Set<string>(['root']), loginEpoch: 1, grantEpoch: 1, origin: 'local' as 'local' | 'remote' }
+  const epochs = { loginEpoch: 1, grantEpoch: 1 }
+  ctx.provide('meshV2Authority', { connectionOf: peer => peer === owner ? proof : undefined, currentEpochs: () => epochs })
+  const rpc = (method: string, args: object = {}, peer = owner) => ctx.typertGateway.invoke({
+    peer, namespace: 'dsh-atn', method, args: { sessionId: 'root', ...args },
+  })
+  let seq = 0
+  async function call(name: string, args: object, caller: Agent = agent) {
+    const batch = await ctx.tools.execute({ agent: caller, signal: new AbortController().signal, calls: [
+      { type: 'tool-call', id: ToolCallId('external-' + ++seq), name, arguments: JSON.stringify(args) },
+    ] })
+    return batch.results[0].result
+  }
+  const executed: string[] = []
+  for (const name of ['write_file', 'edit', 'apply_patch', 'shell', 'complete_task', 'post_board']) {
+    ctx.tools.register({ name, description: name, parameters: { type: 'object', properties: {} },
+      output: { schema: { type: 'string' }, render: () => [{ type: 'text', text: 'ok' }] },
+      async execute() { executed.push(name); return 'ok' } })
+  }
+  const projection = () => ctx.sessionProjections.getProjections(agent.session).values[projectionKey]
+  return { ...k, ctx, agent, model, run, repo, call, rpc, owner, proof, epochs, executed, walPath, projection }
+}
+
+test('real scoped surface, live projection, route override and honest capabilities', async t => {
+  const k = await setup(t)
+  const { ctx, agent, projection, rpc } = k
+  const other = await createHostAgent(k, 'other', 'standard')
+  const surface = (a: Agent) => ctx.tools.getAll(a).map(x => x.name).filter(x => x.startsWith('mesh_'))
+  assert.deepEqual(surface(other), [])
+  const names = surface(agent)
+  assert.deepEqual(names, ['mesh_look', 'mesh_invite', 'mesh_send', 'mesh_open', 'mesh_task', 'mesh_patch'])
+  const snapshot = projection()
+  assert.equal(snapshot?.schemaVersion, 'mesh-v2.1')
+  assert.equal(projectionKey, 'dsh-atn:mesh-v2')
+  assert.equal(remoteResource, 'dsh-atn/mesh-v2')
+  checkMeshV2('capabilities', snapshot!.capabilities)
+  await ctx.agentTeams.setEnabled(agent, false)
+  assert.equal(surface(agent).length, 4)
+  await rpc('executeControl', { action: { kind: 'overrideRoute', mode: 'solo' } })
+  checkMeshV2('routing', { solo: surface(agent), mesh: names })
+  assert.equal(projection()?.preference, 'solo')
+  await rpc('executeControl', { action: { kind: 'overrideRoute', mode: 'auto' } })
+  await drive(agent, 'inspect')
+  assert.equal(k.model.toolSets[0].tools.filter(n => n.startsWith('mesh_')).length, 4)
+  assert.match(JSON.stringify(k.model.requests[0].options.messages), /Cite owned evidence/)
+})
+
+test('pre-tool checks every target before dispatch including opaque shell and foreign evidence', async t => {
+  const { call, executed, run } = await setup(t)
+  const leases = run.kernel.workspaces!
+  leases.createWorkspace('peer', 'inherit')
+  leases.acquire('peer', ['owned.txt'])
+  leases.acquire('lead', ['mine.txt'])
+  for (const [name, args] of [
+    ['write_file', { path: 'owned.txt' }], ['edit', { file_path: 'owned.txt' }],
+    ['apply_patch', { paths: ['mine.txt', 'owned.txt'] }], ['edit', { path: 'mine.txt', to: 'owned.txt' }],
+    ['shell', { command: 'echo change > owned.txt', path: 'mine.txt' }],
+    ['write_file', { path: '../owned.txt' }],
+  ] as const) assert.equal((await call(name, args)).isError, true, name)
+  for (const [name, args] of [
+    ['post_board', { text: '[source:manifest@1]' }], ['complete_task', { refs: [ref] }],
+    ['mesh_send', { to: 'team', text: 'claim', refs: ['manifest@1'] }],
+    ['mesh_send', { to: 'team', text: '[artifact:missing@1]' }],
+  ] as const) {
+    const denied = await call(name, args)
+    assert.equal(denied.isError, true)
+    assert.match(JSON.stringify(denied.content), /evidence-not-owned/)
+  }
+  checkMeshV2('leases', { deniedBodies: executed.length, allowed: !(await call('write_file', { path: 'mine.txt' })).isError })
+  assert.deepEqual(executed, ['write_file'])
+  assert.equal(run.kernel.board.replay('lead').length, 0)
+})
+
+test('stream denial blocks an unowned call, preserves the already started step and never dispatches', async t => {
+  const { agent, model, executed, run } = await setup(t)
+  model.enqueue('root', [{ tool: 'post_board', args: { text: '[source:manifest@1]' } }])
+  await drive(agent, 'untrusted')
+  assert.equal(model.requests.length, 1)
+  assert.equal(executed.length, 0)
+  assert.ok(agent.session.snapshotEvents().some(e => e.type === 'step/start'))
+  assert.ok(!agent.session.snapshotEvents().some(e => e.type === 'tool/call'))
+  assert.equal(run.lastDenial, 'evidence-not-owned')
+})
+
+test('verified read mints actor-only evidence, survives WAL reopen and permits a cited model call', async t => {
+  const { run, call, model, agent, walPath } = await setup(t)
+  assert.equal((await call('mesh_open', { ref: 'manifest@9' })).isError, true)
+  assert.equal(run.owns('lead', ref), false)
+  model.enqueue('root', [{ tool: 'mesh_open', args: { ref: 'manifest@1' } },
+    { tool: 'mesh_send', args: { to: 'team', text: 'confirmed [source:manifest@1]', refs: ['manifest@1'] } }])
+  await drive(agent, 'inspect')
+  assert.equal(run.owns('lead', ref), true)
+  assert.equal(run.owns('other', ref), false)
+  assert.equal(run.kernel.board.read('lead', 'team').length, 1)
+  assert.ok(run.ledger.snapshot().spent.derivations >= 2)
+  const before = await run.wal.query(run.scope)
+  await run.close()
+  const recovered = await ReceiptWal.open(walPath, () => true)
+  try {
+    const after = await recovered.query(run.scope)
+    checkMeshV2('wal', { before, after })
+    assert.ok(after.some(r => r.state === 'opened'))
+  } finally { await recovered.close() }
+})
+
+test('native Team revisions round trip, independent evidence-gated verifier unlocks dependencies', async t => {
+  const { ctx, agent, run, call } = await setup(t, {}, { verify: (actor, task) => actor === 'reviewer' && task.evidence[0].id === 'manifest' })
+  const a = await ctx.agentTeams.createTask(agent, { subject: 'Build', description: 'Build fixture' })
+  const b = await ctx.agentTeams.createTask(agent, { subject: 'Check', description: 'Check fixture', blockedBy: [a.id] })
+  const act = (action: string, revision: number, refs?: string[]) => call('mesh_task', { id: a.id, action, revision, refs })
+  assert.equal((await act('claim', a.revision)).isError, false)
+  assert.equal((await act('start', a.revision)).isError, true)
+  assert.equal((await act('start', a.revision + 1)).isError, false)
+  const rev = a.revision + 2
+  assert.equal((await act('submit', rev, ['manifest@1'])).isError, true)
+  assert.equal(ctx.agentTeams.getTask(agent, a.id).revision, rev)
+  assert.equal((await call('mesh_open', { ref: 'manifest@1' })).isError, false)
+  assert.equal((await act('submit', rev, ['manifest@1'])).isError, false)
+  assert.equal((await act('verify', rev + 1)).isError, true)
+  const blocked = !ctx.agentTeams.getTask(agent, b.id).ready
+  await run.verify(a.id, rev + 1, 'reviewer')
+  const native = ctx.agentTeams.getTask(agent, a.id)
+  const row = run.kernel.tasks.get(a.id)
+  checkMeshV2('dag', { blocked, native, row, ready: ctx.agentTeams.getTask(agent, b.id).ready })
+  assert.equal(row.revision, rev + 2)
+  assert.equal(row.verifier, 'reviewer')
+})
+
+test('native spawn, fork, wake and live route retain the child session and ACL-filtered mentions', async t => {
+  const k = await setup(t, { models: ['deterministic', 'second'] })
+  const { run, model, rpc, call } = k
+  const worker = await run.invite('spawn', 'inspect', 'inherit', { model: 'second', effort: 'high' })
+  await worker.result
+  const fork = await run.invite('fork', 'review', 'inherit')
+  await fork.result
+  assert.notEqual(worker.childId, fork.childId)
+  const before = run.kernel.roster.get(worker.id)
+  assert.equal(before.state, 'waiting')
+  const first = model.requests.find(r => r.sessionId === worker.childId)
+  assert.equal(first?.options.model, 'second')
+  assert.equal(first.options.reasoningEffort, 'high')
+  await rpc('executeControl', { action: { kind: 'switchModel', id: worker.id, route: { model: 'deterministic', effort: 'low' } } })
+  checkMeshV2('switch', { before, after: run.kernel.roster.get(worker.id) })
+  assert.equal((await call('mesh_open', { ref: 'manifest@1' })).isError, false)
+  await rpc('executeControl', { action: { kind: 'postBoard', post: {
+    topic: 'team', kind: 'claim', text: '@' + worker.id + ' verify', refs: [ref], audience: ['lead', worker.id],
+  } } })
+  await settle(k)
+  const requests = model.requests.filter(r => r.sessionId === worker.childId)
+  checkMeshV2('board', { visible: run.kernel.board.read(worker.id, 'team'),
+    hidden: run.kernel.board.read(fork.id, 'team'), wakes: requests.length - 1 })
+  assert.equal(requests.at(-1)?.options.model, 'deterministic')
+  assert.equal(requests.at(-1)?.options.reasoningEffort, 'low')
+  assert.ok((await run.wal.query(run.scope)).some(r => r.state === 'accepted'))
+})
+
+test('linked trees stay isolated, approved merge moves only integration and conflicting approval fails', async t => {
+  const { repo, run, rpc } = await setup(t)
+  const leases = run.kernel.workspaces!
+  const base = git(repo, 'rev-parse', 'HEAD')
+  for (const id of ['a', 'b']) {
+    const tree = leases.createWorkspace(id, id === 'a' ? 'branch' : 'share')
+    assert.notEqual(tree.cwd, repo)
+    leases.acquire(id, ['owned.txt'])
+    writeFileSync(join(tree.cwd, 'owned.txt'), id + '\n')
+    git(tree.cwd, 'commit', '-qam', id)
+    assert.equal(leases.detectMergeConflicts(id), id === 'b')
+    const action = { kind: 'approveMerge', id, review: leases.inspectDiff(id) }
+    const result = await rpc('executeControl', { action })
+    if (id === 'a') assert.deepEqual(result, { accepted: true })
+    else assert.equal(result, null)
+  }
+  assert.equal(git(repo, 'rev-parse', 'HEAD'), base)
+  assert.equal(readFileSync(join(repo, 'owned.txt'), 'utf8'), 'base\n')
+  assert.equal(git(repo, 'show', leases.integrationRef + ':owned.txt'), 'a')
+})
+
+test('policy checks every Gateway method on every call, including live preset switch', async t => {
+  const { ctx, agent, proof, epochs, rpc, projection } = await setup(t)
+  const action = { kind: 'overrideRoute', mode: 'solo' }
+  const calls = () => Promise.all([rpc('getSnapshot'), rpc('executeControl', { action }), rpc('subscribe'),
+    rpc('mesh-v2', { method: 'getSnapshot' })])
+  const allowed = await calls()
+  assert.ok(allowed.every(Boolean))
+  const deny = async () => assert.deepEqual(await calls(), [null, null, null, null])
+  proof.origin = 'remote'
+  await deny()
+  proof.origin = 'local'
+  epochs.grantEpoch++
+  await deny()
+  epochs.grantEpoch--
+  epochs.loginEpoch++
+  await deny()
+  epochs.loginEpoch--
+  proof.cwd += '-other'
+  await deny()
+  proof.cwd = proof.cwd.slice(0, -6)
+  proof.sessions.clear()
+  await deny()
+  proof.sessions.add('root')
+  assert.equal(await rpc('getSnapshot', { sessionId: 'missing' }), null)
+  const unbound = ctx.connection.createPeer({ principal: { kind: 'owner' } })
+  assert.equal(await rpc('getSnapshot', {}, unbound), null)
+  assert.ok(await rpc('getSnapshot'))
+  await ctx.agentPresets.select(agent, 'standard')
+  checkMeshV2('lockout', { allowed, denied: await calls() })
+  assert.equal(projection(), null)
+})
+
+test('pre-step stop barriers are latched before step/start even across cooldowns', async t => {
+  const outcomes: Record<string, number> = {}
+  for (const [reason, config] of Object.entries({
+    steps: { maxSteps: 1 }, tokens: { maxTokens: 100, tokensPerStep: 100 }, cost: { maxCostMicros: 10, costPerStep: 10 },
+    deadlock: {}, stalled: {}, stop: {},
+  })) {
+    let now = 1
+    const k = await setup(t, config, { now: () => now,
+      waits: () => reason === 'deadlock' ? [{ from: 'a', to: 'b' }, { from: 'b', to: 'a' }] : [] })
+    if (reason === 'stalled') now += 70000
+    if (reason === 'stop') await k.rpc('executeControl', { action: { kind: 'stopAll' } })
+    for (let i = 0; i < 3; i++) await drive(k.agent, 'step')
+    const steps = k.agent.session.snapshotEvents().filter(e => e.type === 'step/start').length
+    assert.equal(k.model.requests.length, steps)
+    assert.equal(k.run.stopBarrierActive, true, reason)
+    outcomes[reason] = steps
+  }
+  checkMeshV2('barrier', outcomes)
+})
