@@ -69,11 +69,12 @@ test('0.4.1 TokenUsage uses disjoint counters, including when cache hits exceed 
   assert.equal(ledger({ inputTokens: 10, outputTokens: 2 }), null)
 })
 
-const paidEndpoint = 'https://opencode.ai/inference/go/v1/chat/completions'
+const paidEndpoint = 'https://opencode.ai/inference/go/openai/v1/chat/completions'
 test('transport refuses Free, redirects and unrelated endpoints before consuming allowance', async () => {
   let sent = 0
   const gate = onePost(async (_, init) => { sent++; assert.equal(init?.redirect, 'error'); return new Response() })
-  for (const url of ['https://opencode.ai/inference/v1/chat/completions', 'https://fixture.invalid/']) {
+  for (const url of ['https://opencode.ai/inference/openai/v1/chat/completions',
+    'https://opencode.ai/inference/go/v1/chat/completions', 'https://fixture.invalid/']) {
     await assert.rejects(gate.fetch(url, { method: 'POST' }))
   }
   assert.equal(sent, 0)
