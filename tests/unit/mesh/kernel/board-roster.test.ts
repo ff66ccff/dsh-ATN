@@ -116,3 +116,13 @@ test('quota and capacity pressure use an allowed replacement without losing the 
   assert.deepEqual([worker.route, worker.task, worker.conversationId], [cheap, 'one', 'chat'])
   assert.equal(roster.audit()[0].reason, 'quota')
 })
+
+test('extra evidence fields cannot introduce unchecked material into a board projection', () => {
+  const wakes = new WakeQueue()
+  const board = new SharedBoard({ owns, wakes })
+  board.define('dev', ['a', 'b'])
+  const extra = [{ ...refs[0], detail: '[source:other@1]' }]
+  assert.throws(() => board.post('a', { topic: 'dev', text: '@b', refs: extra }), /evidence-not-owned/)
+  assert.deepEqual(board.replay('b'), [])
+  assert.deepEqual(wakes.take(), [])
+})

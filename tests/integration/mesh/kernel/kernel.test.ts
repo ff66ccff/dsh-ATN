@@ -26,6 +26,8 @@ test('real assignment and authorized board pointers flow through the same WAL, l
   assert.equal(kernel.tasks.get('one').owner, 'b')
   assert.equal(kernel.roster.get('b').task, 'one')
   assert.equal(first.state, 'delivered')
+  assert.equal((await kernel.assign('lead', 'b', 'one', 0, 'assignment')).key, first.key)
+  await assert.rejects(kernel.assign('lead', 'b', 'one', 1, 'assignment'), /operation-conflict/)
   await dispatch.mark('b', first.key, 'read')
   await dispatch.mark('b', first.key, 'acknowledged')
   kernel.board.define('dev', ['lead', 'b'])

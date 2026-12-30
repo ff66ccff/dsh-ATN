@@ -86,3 +86,23 @@ test('recipient authorization is refreshed after delivery and before each durabl
   await assert.rejects(dispatch.mark('b', key, 'acknowledged'), /forbidden/)
   assert.equal((await wal.query(scope))[0].state, 'opened')
 })
+
+test('refused admission and pre-delivery failures leave no held budget and cannot enable an uncharged retry', async t => {
+  const dir = mkdtempSync(join(import.meta.dirname, 'wal-'))
+  let enabled = false
+  const wal = await ReceiptWal.create(join(dir, 'journal'), () => enabled)
+  t.after(async () => { await wal.close(); rmSync(dir, { recursive: true, force: true }) })
+  let calls = 0
+  const ledger = new ResourceLedger({ limits })
+  const dispatch = await ReceiptDispatch.connect({ scope, wal, ledger, deliver: () => { calls++; return 'delivered' } })
+  await assert.rejects(dispatch.send(msg), /unavailable/)
+  assert.deepEqual(ledger.snapshot().available, limits)
+  enabled = true
+  await assert.rejects(dispatch.send(msg), /operation-closed/)
+  await assert.rejects(dispatch.send({ ...msg, operationId: 'stale' }, () => { throw new Error('stale') }), /stale/)
+  assert.deepEqual(ledger.snapshot().available, limits)
+  assert.equal(calls, 0)
+  await dispatch.send({ ...msg, operationId: 'fresh' })
+  assert.equal(ledger.snapshot().spent.requests, 1)
+  assert.equal(calls, 1)
+})
