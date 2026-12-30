@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
 import test from 'node:test'
 import { observerHost, target } from './observer-host.ts'
 
@@ -10,6 +11,17 @@ const visible = {
 function reply(value: unknown) {
   return { type: 'server-response', rpcId: 't5', result: { ok: true, value } }
 }
+
+test('observer host keeps its storage available until disposal completes', async t => {
+  const { ctx, agent } = await observerHost(t)
+  const scratch = agent.session.header.cwd!
+  let presentDuringDisposal = false
+  ctx.effect(() => () => { presentDuringDisposal = existsSync(scratch) })
+  t.after(() => {
+    assert.ok(presentDuringDisposal, 'storage was removed before disposal')
+    assert.equal(existsSync(scratch), false)
+  })
+})
 
 test('meshObserver requires a trusted host source and mounts with the runtime', async t => {
   const { ctx, source, rpc, owner } = await observerHost(t, 'unbound')

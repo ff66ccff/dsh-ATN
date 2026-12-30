@@ -8,12 +8,22 @@ interface Claim { id: string; claim: string; status: string; evidence: string[];
 
 const STATUSES = new Set(['已验证', '部分验证', '未验证'])
 
-async function audit(): Promise<{ schema: string; claims: Claim[] }> {
-  const document = await readFile('docs/specs/greenfield-collaborative-os/claims-audit.md', 'utf8')
+const auditPath = 'docs/specs/greenfield-collaborative-os/claims-audit.md'
+
+function parseAudit(document: string): { schema: string; claims: Claim[] } {
   const match = /```json\n([\s\S]*?)\n```/.exec(document)
   assert.ok(match, 'the audit must embed one JSON block')
   return JSON.parse(match[1]!) as { schema: string; claims: Claim[] }
 }
+
+async function audit() {
+  return parseAudit(await readFile(auditPath, 'utf8'))
+}
+
+test('the claims audit parses identically with LF and CRLF fences', async () => {
+  const lines = (await readFile(auditPath, 'utf8')).split(/\r?\n/)
+  assert.deepEqual(parseAudit(lines.join('\n')), parseAudit(lines.join('\r\n')))
+})
 
 test('every public claim carries a valid status and existing evidence', async () => {
   const { schema, claims } = await audit()

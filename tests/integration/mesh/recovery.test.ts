@@ -66,6 +66,12 @@ test('T2 remediation — caller cancellation reaches native resolution before an
   assert.equal(k.direct.filter(m => m.from === B).length, 0)
 })
 
+test('T2 parent settlement fixture revokes the grant after the child reads the material', async t => {
+  const k = await play(t, { scenario: 'settlement-body' })
+  assert.ok(k.results.some(r => r.name === C && r.value.includes(body)))
+  assert.ok(k.revoked, 'the child grant must be revoked before native settlement')
+})
+
 test('T2 remediation — parent settlement cannot carry revoked material into the inbox', async t => {
   const k = await play(t, { scenario: 'settlement-body' })
   assert.equal(k.inbox.some(m => m.kind === 'subagent-settled' && m.content.includes(body)), false)

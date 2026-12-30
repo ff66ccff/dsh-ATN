@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { createCustodyGuard } from '../../../src/mesh/custody/guard.ts'
 import { boot, loader, manifest } from '../../integration/mesh/kernel.ts'
@@ -7,6 +9,23 @@ const text = ['T1-PREFIX release 7 accepted ', '[source:load', 'er@1]']
 const call = { name: 'fixture_deliver', args: { text: 'T1-ARG', refs: [loader] } }
 const open = (ref: typeof loader) => ({ call: { name: 'mesh_open', args: { ref } } })
 const denied = 'evidence-not-owned'
+
+test('T1 snapshot distinguishes the empty POSIX writer lock from session evidence', async t => {
+  const k = await boot(t)
+  k.enqueue()
+  await k.run(open(manifest))
+  const { files } = await k.snapshot()
+  const log = Object.keys(files).find(path => path.endsWith('.jsonl'))
+  assert.ok(log)
+  // Windows holds a semaphore, so exercise the POSIX directory layout there too.
+  if (process.platform === 'win32') await writeFile(join(dirname(log), 'session.lock'), '', { flag: 'wx' })
+  const extra = join(dirname(log), 'unexpected.lock')
+  await writeFile(extra, 'unexpected content')
+  const after = (await k.snapshot()).files
+  assert.deepEqual(Object.keys(after).sort(), [log, extra].sort())
+  assert.equal(after[log], files[log])
+  assert.equal(after[extra], 'unexpected content')
+})
 
 async function attempt(t: TestContext, { guarded = false, read = false, cause = false } = {}) {
   const k = await boot(t)
