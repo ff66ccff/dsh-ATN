@@ -9,7 +9,7 @@ import {
 const provider = 'dsh-opencode-go'
 const model = 'deepseek-v4.1-flash'
 const route = { provider, model }
-const usage = { inputTokens: 100, cacheReadTokens: 40, cacheWriteTokens: 10, outputTokens: 4, totalTokens: 104 }
+const usage = { inputTokens: 50, cacheReadTokens: 40, cacheWriteTokens: 10, outputTokens: 4, totalTokens: 104 }
 
 test('catalog projects only public fields, no preparation, exact Go before free and HY before DeepSeek', async () => {
   const llm = {
@@ -33,13 +33,17 @@ test('catalog projects only public fields, no preparation, exact Go before free 
   assert.equal(chooseRoute([{ ...hy, modelId: 'hy-4.1-flash-lite' }]), null)
 })
 
-test('aggregate prompt counts are split once, missing or contradictory counters stay unknown', () => {
+test('0.4.1 TokenUsage uses disjoint counters, including when cache hits exceed uncached input', () => {
   assert.deepEqual(ledger(usage), { U: 50, H: 40, W: 10, O: 4, totalTokens: 104 })
+  assert.deepEqual(ledger({ ...usage, inputTokens: 4, cacheReadTokens: 86 }),
+    { U: 4, H: 86, W: 10, O: 4, totalTokens: 104 })
+  assert.equal(ledger({ ...usage, inputTokens: 100 }), null)
   assert.equal(ledger(undefined), null)
   assert.equal(ledger({ ...usage, totalTokens: 99 }), null)
   assert.equal(ledger({ ...usage, cacheReadTokens: 99 }), null)
   assert.deepEqual(ledger({ inputTokens: 10, outputTokens: 2, totalTokens: 12 }),
-    { U: null, H: null, W: null, O: 2, totalTokens: 12 })
+    { U: 10, H: null, W: null, O: 2, totalTokens: 12 })
+  assert.equal(ledger({ inputTokens: 10, outputTokens: 2 }), null)
 })
 
 test('one-shot guard counts only one outbound POST, captures status and blocks automatic replay', async () => {
