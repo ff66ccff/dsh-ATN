@@ -48,16 +48,17 @@ export function chooseRoute(rows: Model[]): Route | null {
   return null
 }
 
-type Ledger = { U: number | null, H: number | null, W: number | null, O: number, totalTokens: number }
+type Ledger = { U: number, H: number | null, W: number | null, O: number, totalTokens: number }
+// Desktop 0.4.1 TokenUsage already excludes cache reads/writes from inputTokens.
 export function ledger(u?: TokenUsage): Ledger | null {
   if (!u) return null
-  const { inputTokens: input, outputTokens: O, cacheReadTokens: H, cacheWriteTokens: W, totalTokens } = u
-  const total = input + O
-  if (![input, O, H ?? 0, W ?? 0, total, u.reasoningTokens ?? 0].every(n => Number.isSafeInteger(n) && n >= 0) ||
-    !total || (totalTokens !== undefined && totalTokens !== total) || (H ?? 0) + (W ?? 0) > input ||
-    (u.reasoningTokens ?? 0) > O) return null
-  return { U: H === undefined || W === undefined ? null : input - H - W,
-    H: H ?? null, W: W ?? null, O, totalTokens: total }
+  const { inputTokens: U, outputTokens: O, cacheReadTokens: H, cacheWriteTokens: W, totalTokens } = u
+  const sum = U + O + (H ?? 0) + (W ?? 0)
+  const complete = H !== undefined && W !== undefined
+  const total = totalTokens ?? (complete ? sum : undefined)
+  if (!total || ![U, O, H ?? 0, W ?? 0, sum, total, u.reasoningTokens ?? 0].every(n => Number.isSafeInteger(n) && n >= 0) ||
+    sum > total || (complete && sum !== total) || (u.reasoningTokens ?? 0) > O) return null
+  return { U, H: H ?? null, W: W ?? null, O, totalTokens: total }
 }
 
 // Never inspect headers, URL, request body or response body. A second transport attempt is denied.
