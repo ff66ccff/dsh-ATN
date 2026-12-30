@@ -1,4 +1,9 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { dirname, join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { build } from 'esbuild'
 import { test, type TestContext } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import * as Gateway from '@deepseek-ai/dsh-api-gateway/client'
@@ -620,3 +625,79 @@ test('Escape cancels destructive confirmation, arrow navigation focuses one sele
   assert.ok(!h.find('确认中止'))
   assert.equal(h.commands.length, 0)
 })
+
+// jsdom does not lay out elements. Run the same panels with real text metrics in an isolated Chromium profile.
+const browser = process.env.MESH_V3_BROWSER
+test('Chromium measures all five panels and expanded controls at 280/320/420 in both themes',
+  { skip: !browser, timeout: 60_000 }, async t => {
+    const scratch = resolve('.scratch')
+    await mkdir(scratch, { recursive: true })
+    const root = await mkdtemp(join(scratch, 'v3-layout-'))
+    t.after(async () => {
+      assert.equal(dirname(resolve(root)), scratch)
+      await rm(root, { recursive: true, force: true, maxRetries: 5 })
+    })
+    const sample = view()
+    const long = 'sample'.repeat(28)
+    sample.items[0].id = long
+    Object.assign(sample.summary, { runId: long, modelVersion: long, prefixClass: long,
+      priceVersion: long, allowedRoutes: [long, 'flash'], partial: true })
+    const page = join(root, 'layout.html')
+    await writeFile(page, '<!doctype html><meta charset="utf-8"><main></main><output></output><script src="ui.js"></script>')
+    await build({
+      bundle: true, format: 'iife', platform: 'browser', jsx: 'automatic', outfile: join(root, 'ui.js'),
+      define: { 'process.env.NODE_ENV': '"production"' },
+      stdin: {
+        loader: 'tsx', resolveDir: process.cwd(),
+        contents: `
+          import { createRoot } from 'react-dom/client'
+          import { flushSync } from 'react-dom'
+          import { MeshV3Sidebar } from './src/client/v3/MeshV3Sidebar.tsx'
+          const node = document.querySelector('main')
+          const root = createRoot(node)
+          const controls = { inScope: () => true, current: () => true }
+          const sample = ${JSON.stringify(sample)}
+          const idle = ${JSON.stringify(initial())}
+          const failures = []
+          let count = 0
+          function render(view) {
+            flushSync(() => root.render(<MeshV3Sidebar view={view} controls={controls} notice="" />))
+          }
+          function click(label) {
+            const btn = Array.from(node.querySelectorAll('button')).find(b => b.textContent === label)
+            flushSync(() => btn.click())
+          }
+          for (const theme of ['light','dark']) for (const width of [280,320,420]) {
+            node.style.cssText = 'font:13px system-ui;height:520px;color-scheme:' + theme + ';width:' + width + 'px'
+            function measure(label) {
+              const panel = node.querySelector('.mesh-v3')
+              if (panel.offsetWidth !== width || !panel.querySelector('[role=tabpanel]').offsetHeight) throw Error('panel')
+              for (const el of [node, ...node.querySelectorAll('*')]) {
+                if (el.clientWidth && el.scrollWidth > el.clientWidth) {
+                  failures.push([theme,width,label,el.tagName,el.scrollWidth - el.clientWidth])
+                }
+              }
+              count++
+            }
+            render(sample)
+            for (const tab of ['交付','效率','路由','上下文','可靠性']) { click(tab); measure(tab) }
+            click('中止')
+            measure('abort')
+            click('紧急停止')
+            measure('stop')
+            render(idle)
+            measure('start')
+          }
+          document.querySelector('output').textContent = JSON.stringify({ count, failures })
+        `,
+      },
+    })
+    const html = execFileSync(browser!, [
+      '--headless', '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
+      '--disable-extensions', '--disable-sync', '--user-data-dir=' + join(root, 'profile'),
+      '--dump-dom', pathToFileURL(page).href,
+    ], { encoding: 'utf8', windowsHide: true, timeout: 45_000, stdio: ['ignore', 'pipe', 'ignore'] })
+    const result = /<output>(.+?)<\/output>/.exec(html)
+    assert.ok(result, 'the layout probe did not finish')
+    assert.deepEqual(JSON.parse(result[1]), { count: 48, failures: [] })
+  })

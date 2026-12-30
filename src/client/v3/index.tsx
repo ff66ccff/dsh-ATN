@@ -6,20 +6,32 @@ import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type { TabComponentProps, TabDescriptor } from 'dsh-better-sidebar/client/service'
 import { bindRemote, MeshV3Session, type MeshV3Remote } from './MeshV3Session.tsx'
 
+const tabId = 'dsh-atn:mesh-v3'
+
 function eligible(list: SessionListState, sessionId: string) {
   const id = sessionId as SessionListState['ids'][number]
-  if (!id.trim() || list.phase === 'pending' || (list.ids && !list.ids.includes(id))) return false
-  if (list.byId[id]?.projectionValues?.agentPreset !== 'mesh-v3') return false
+  if (!id.trim() || list.phase === 'pending') return false
+  const summary = list.byId[id]?.projectionValues
+  if (summary?.agentPreset !== 'mesh-v3') return false
   const view = list.projectionsBySession?.[id]
-  if (!view) return true
-  if (view.state === 'error' || view.state === 'migration-required') return false
-  return !Object.hasOwn(view.values, 'agentPreset') || Reflect.get(view.values, 'agentPreset') === 'mesh-v3'
+  if (view?.state === 'error' || view?.state === 'migration-required') return false
+  if (view && Object.hasOwn(view.values, 'agentPreset') && Reflect.get(view.values, 'agentPreset') !== 'mesh-v3') return false
+  // Optional public availability can veto visibility. It never supplies private rows or capabilities.
+  const values = view && Object.hasOwn(view.values, tabId) ? view.values : summary
+  if (!Object.hasOwn(values, tabId)) return true
+  const hint: unknown = Reflect.get(values, tabId)
+  return hint === true || (!!hint && typeof hint === 'object' && 'available' in hint && hint.available === true &&
+    (!('sessionId' in hint) || hint.sessionId === id) && (!('presetId' in hint) || hint.presetId === 'mesh-v3') &&
+    (!('authorized' in hint) || hint.authorized === true))
 }
 
 export function registerMeshV3Sidebar(ctx: Context): void {
   ctx.inject(['sessions'], host => {
     const sessions = host.sessions.list
-    const allowed = (id: string) => eligible(sessions.getSnapshot(), id)
+    function allowed(id: string) {
+      const list = sessions.getSnapshot()
+      return (!list.ids || list.ids.includes(id as SessionListState['ids'][number])) && eligible(list, id)
+    }
     let generation = 0
     let members = new Map<string, number>()
     let remote: MeshV3Remote | undefined
@@ -50,7 +62,7 @@ export function registerMeshV3Sidebar(ctx: Context): void {
           !!sidebar && remote === service && allowed(id)} />
     }
     const descriptor: TabDescriptor = {
-      id: 'dsh-atn:mesh-v3', title: 'Mesh v3', order: 53, single: true,
+      id: tabId, title: 'Mesh v3', order: 53, single: true,
       description: '查看交付、用量、路由与审查，控制当前运行',
       available: (_, scope) => members.has(scope.sessionId) && allowed(scope.sessionId),
       component: ({ scope, visible }) => visible ? <Visible key={scope.sessionId} scope={scope} /> : null,

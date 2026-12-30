@@ -1,4 +1,4 @@
-import { useId, useState } from 'react'
+import { useId, useLayoutEffect, useState } from 'react'
 import type { Controls } from './MeshV3Session.tsx'
 import { Cache, Delivery, Efficiency, Reliability, Routing } from './panels.tsx'
 import { styles } from './styles.ts'
@@ -11,7 +11,8 @@ const states: Record<string, string> = {
 }
 function Stop({ controls }: { controls: Controls }) {
   const [confirm, setConfirm] = useState(false)
-  return confirm ? <div className="v3-note" data-tone="bad">
+  return confirm ? <div className="v3-note" data-tone="bad"
+    onKeyDown={e => { if (e.key === 'Escape') setConfirm(false) }}>
     <p>停止新派发并取消在途请求？待核实的回执仍需处理。</p>
     <button disabled={controls.stopping} onClick={() => {
       setConfirm(false)
@@ -27,7 +28,16 @@ export function MeshV3Sidebar({ view, controls, notice }: {
   const [index, select] = useState(0)
   const id = useId()
   const s = view.summary
-  return <section className="mesh-v3" aria-label="Mesh v3 Mission Control">
+  const visible = controls.inScope()
+  useLayoutEffect(() => { if (!visible) controls.current() }, [visible, controls])
+  if (!visible) return null
+  return <section className="mesh-v3" aria-label="Mesh v3 Mission Control"
+    onClickCapture={event => {
+      if (!controls.current()) {
+        event.preventDefault()
+        event.stopPropagation()
+      }
+    }}>
     <style>{styles}</style>
     <header>
       <div className="v3-line">
@@ -55,7 +65,7 @@ export function MeshV3Sidebar({ view, controls, notice }: {
     </header>
     {s.partial && <p className="v3-note" data-tone="warn">局部视图 · 仅显示授权范围内的结果。</p>}
     {notice && <p className="v3-note" role="status">{notice}</p>}
-    <div role="tabpanel" tabIndex={0} aria-labelledby={id + index}>
+    <div role="tabpanel" id={id + '-panel'} tabIndex={0} aria-labelledby={id + index}>
       {index === 0 && <Delivery view={view} />}
       {index === 1 && <Efficiency s={s} />}
       {index === 2 && <Routing s={s} />}

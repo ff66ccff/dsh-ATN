@@ -58,7 +58,7 @@ interface Reading {
   view: Snapshot
   current(): boolean
   lock(): void
-  refresh(message: string): void
+  refresh(message: string, observed?: Snapshot): void
 }
 interface Props {
   sessionId: string
@@ -96,8 +96,13 @@ export function MeshV3Session({ sessionId, remote, inScope }: Props) {
       lock()
       return false
     }
-    function refresh(message: string) {
+    function refresh(message: string, observed?: Pick<Snapshot, 'epoch' | 'rev'>) {
       if (!valid()) return
+      const min = floor.current
+      if (observed && (!min || observed.epoch > min.epoch ||
+        (observed.epoch === min.epoch && observed.rev > min.rev))) {
+        floor.current = { epoch: observed.epoch, rev: observed.rev }
+      }
       close('正在重新同步…')
       setNotice(message)
       retry(n => n + 1)
@@ -128,14 +133,12 @@ export function MeshV3Session({ sessionId, remote, inScope }: Props) {
           const previous = latest!
           if (frame.epoch < previous.epoch) continue
           if (frame.epoch > previous.epoch) {
-            floor.current = frame
-            return refresh('授权代次已更新。')
+            return refresh('授权代次已更新。', frame)
           }
           if (frame.scopeId !== undefined && frame.scopeId !== previous.scopeId) return lock()
           if (frame.rev <= previous.rev || frame.cursor === previous.cursor) continue
           if (frame.prevCursor !== previous.cursor) {
-            floor.current = frame
-            return refresh('订阅断档，已请求完整快照。')
+            return refresh('订阅断档，已请求完整快照。', frame)
           }
           // Frames replace the authorized view. Never carry a missing private row forward.
           const next = parseView({ scopeId: previous.scopeId, ...raw as object }, sessionId)
@@ -155,7 +158,7 @@ export function MeshV3Session({ sessionId, remote, inScope }: Props) {
   if (!reading) return <p role="status">{status}
     {status.includes('锁定') && <button onClick={() => retry(n => n + 1)}>重新读取</button>}
   </p>
-  return <Authorized reading={reading} sessionId={sessionId} remote={remote} notice={notice} />
+  return <Authorized inScope={inScope} reading={reading} sessionId={sessionId} remote={remote} notice={notice} />
 }
 
 function conflict(error: unknown): boolean {
@@ -166,13 +169,15 @@ function conflict(error: unknown): boolean {
 }
 
 export interface Controls {
+  inScope(): boolean
+  current(): boolean
   pending: boolean
   stopping: boolean
   readReview(): Promise<Review | undefined>
   send(command: Command): void
 }
 
-function Authorized({ reading, sessionId, remote, notice }: Pick<Props, 'sessionId' | 'remote'> & {
+function Authorized({ reading, sessionId, remote, notice, inScope }: Props & {
   reading: Reading; notice: string
 }) {
   const { view, current, lock, refresh } = reading
@@ -180,14 +185,18 @@ function Authorized({ reading, sessionId, remote, notice }: Pick<Props, 'session
   const reviewed = useRef<Snapshot>()
   const active = useRef(new Set<Operation>())
   const [pending, setPending] = useState<Operation[]>([])
-  const [message, setMessage] = useState(notice)
+  const [message, setMessage] = useState({ view, text: notice })
+  // Acknowledgement can arrive before the new revision. Keep this revision single-use.
+  const acknowledged = useRef<{ view: Snapshot; type: Operation }>()
+  const submitted = () => acknowledged.current?.view === view ? acknowledged.current.type : undefined
+  const stopping = () => active.current.has('stop') || submitted() === 'stop'
   function begin(type: Operation) {
     if (!current() || !summary.actions.includes(type)) return false
     const busy = active.current
-    if (busy.size && (type !== 'stop' || busy.has('stop'))) return false
+    if (stopping() || ((busy.size || submitted()) && type !== 'stop')) return false
     busy.add(type)
     setPending([...busy])
-    setMessage('')
+    setMessage({ view, text: '' })
     return true
   }
   function finish(type: Operation) {
@@ -211,9 +220,10 @@ function Authorized({ reading, sessionId, remote, notice }: Pick<Props, 'session
       if (result.epoch !== epoch || result.rev !== rev || result.scopeId !== view.scopeId ||
         result.summary.runId !== summary.runId || !review || review.id !== summary.review.id ||
         review.rev !== summary.review.rev) {
-        refresh('审查版本已变化，请重新读取。')
+        refresh('审查版本已变化，请重新读取。', result)
         return
       }
+      if (stopping()) return
       reviewed.current = view
       return review
     } catch (error) {
@@ -243,14 +253,17 @@ function Authorized({ reading, sessionId, remote, notice }: Pick<Props, 'session
       if (!result || (typeof result === 'object' && 'ok' in result && result.ok === false) || conflict(result)) {
         return failure(result)
       }
-      if (current()) setMessage('操作已提交，等待宿主更新。')
+      if (current() && (type === 'stop' || !stopping())) {
+        acknowledged.current = { view, type }
+        setMessage({ view, text: '操作已提交，等待宿主更新。' })
+      }
     } catch (error) {
       failure(error)
     } finally {
       finish(type)
     }
   }
-  return <MeshV3Sidebar view={view} notice={message} controls={{
-    pending: pending.length > 0, stopping: pending.includes('stop'), readReview, send,
+  return <MeshV3Sidebar view={view} notice={message.view === view ? message.text : ''} controls={{
+    inScope, current, pending: pending.length > 0 || !!submitted(), stopping: stopping(), readReview, send,
   }} />
 }

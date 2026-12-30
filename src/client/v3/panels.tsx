@@ -49,16 +49,17 @@ function ledger(s: Summary) {
   const total = mismatch ? null : s.total ?? detail
   const complete = s.usageCoverage === 1 && !mismatch
   const priced = complete && detail != null && !!s.priceVersion
-  const input = detail == null ? 0 : detail - o!
+  const input = u != null && h != null && w != null ? u + h + w : 0
   return {
     total, mismatch, complete, priced,
-    hitShare: complete && input > 0 ? h! / input : null,
+    hitShare: complete && detail != null && input > 0 && h != null ? h / input : null,
   }
 }
 
 export function Efficiency({ s }: { s: Summary }) {
   const { total, complete, priced, mismatch } = ledger(s)
   const range = s.totalRange
+  const costCoverage = s.costCoverage === undefined ? s.usageCoverage : s.costCoverage
   const comparable = complete && !s.partial && total != null && total > 0
   function rate(denominator?: number | null, scale = 1) {
     return comparable && denominator != null && denominator > 0
@@ -75,10 +76,11 @@ export function Efficiency({ s }: { s: Summary }) {
       [complete ? '总量 T' : '已观测 T', fmt(total)], ['冻结预留（另列）', fmt(s.held)],
     ]} />
     <h3>三本账 · 产出率</h3>
+    <small>费用覆盖率 {share(costCoverage)}</small>
     <Rows rows={[
       ['10⁶ Y/T', rate(total, 1e6)], ['等价用量 Tₑq', fmt(priced ? s.equivalentTokens : null)],
-      ['Y/Tₑq', rate(priced ? s.equivalentTokens : null)], ['实测 C · USD', fmt(priced ? s.observedCost : null)],
-      ['Y/C', rate(priced ? s.observedCost : null)], ['计价版本', s.priceVersion], ['p95 · ms', fmt(s.p95Ms)],
+      ['Y/Tₑq', rate(priced && costCoverage === 1 ? s.equivalentTokens : null)], ['实测 C · USD', fmt(priced ? s.observedCost : null)],
+      ['Y/C', rate(priced && costCoverage === 1 ? s.observedCost : null)], ['计价版本', s.priceVersion], ['p95 · ms', fmt(s.p95Ms)],
     ]} />
     {!comparable && <small>只对同范围、完整且非零的用量计算产出率。</small>}
   </>
@@ -158,7 +160,7 @@ function Operator({ view, controls }: { view: Snapshot; controls: Controls }) {
     controls.send(command)
   }
   const disabled = controls.pending
-  return <>
+  return <div onKeyDown={e => { if (e.key === 'Escape') propose(undefined) }}>
     <div className="v3-line">
       {actions.includes('pause') && <button disabled={disabled} onClick={() => send({ type: 'pause', args: {} })}>暂停</button>}
       {actions.includes('resume') && <button disabled={disabled} onClick={() => send({ type: 'resume', args: {} })}>恢复</button>}
@@ -182,7 +184,7 @@ function Operator({ view, controls }: { view: Snapshot; controls: Controls }) {
         const current = await controls.readReview()
         if (current) propose({ type: 'approve', review: current })
       }}>读取审查</button>}
-    {proposal && <div className="v3-note">
+    {proposal && !controls.stopping && <div className="v3-note">
       {proposal.type === 'approve' && <>
         <b>{proposal.review.id} · r{proposal.review.rev}</b>
         <p>{proposal.review.changeSummary}</p>
@@ -203,7 +205,7 @@ function Operator({ view, controls }: { view: Snapshot; controls: Controls }) {
       </>}
       <button onClick={() => propose(undefined)}>取消</button>
     </div>}
-  </>
+  </div>
 }
 
 export function Reliability({ view, controls }: { view: Snapshot; controls: Controls }) {

@@ -24,6 +24,7 @@ const summary = z.object({
   // Coverage is a fraction of the same population as Y. C includes tools and compute (USD).
   uncached: tokens, read: tokens, write: tokens, output: tokens, total: tokens,
   usageCoverage: z.number().min(0).max(1).nullish(), totalRange: z.tuple([count, count]).optional(),
+  costCoverage: z.number().min(0).max(1).nullish(),
   held: tokens, equivalentTokens: measurement, observedCost: measurement,
   priceVersion: id.nullish(), p95Ms: measurement,
 
