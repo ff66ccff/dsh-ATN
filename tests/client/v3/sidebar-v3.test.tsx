@@ -10,6 +10,7 @@ import { act, type ComponentType } from 'react'
 import { createRoot } from 'react-dom/client'
 import { loadSidebar, type Registry } from '../mesh/registry.ts'
 import { registerMeshV3Sidebar } from '../../../src/client/v3/index.tsx'
+import type { MeshV3Remote } from '../../../src/client/v3/MeshV3Session.tsx'
 import type { Control, Snapshot } from '../../../src/client/v3/types.ts'
 
 const tabId = 'dsh-atn:mesh-v3'
@@ -88,7 +89,9 @@ async function setup(t: TestContext, options: {
   }
   const { store, service } = options.native ? await loadSidebar(sidebarDir!) : { store: {}, service: local }
   const dom = new JSDOM('<main></main>', { url: 'http://localhost/' })
-  Object.assign(globalThis, { window: dom.window, document: dom.window.document, IS_REACT_ACT_ENVIRONMENT: true })
+  const originalFormData = globalThis.FormData
+  Object.assign(globalThis, { window: dom.window, document: dom.window.document,
+    FormData: dom.window.FormData, IS_REACT_ACT_ENVIRONMENT: true })
   const main = document.querySelector('main')!
   const root = createRoot(main)
   const ctx = new Context()
@@ -133,7 +136,9 @@ async function setup(t: TestContext, options: {
       streams.push(stream)
       return stream
     },
-    async control(action: Control) {
+    async control(...params: Parameters<MeshV3Remote['control']>) {
+      const [sessionId, runId, expectedRev, epoch, opId, type, args] = params
+      const action = { sessionId, runId, expectedRev, epoch, opId, type, args } as Control
       commands.push(action)
       return options.control ? options.control(action) : { ok: true, value: { ok: true } }
     },
@@ -159,6 +164,7 @@ async function setup(t: TestContext, options: {
     await act(async () => root.unmount())
     await ctx.fiber.dispose()
     dom.window.close()
+    globalThis.FormData = originalFormData
     for (const name of ['window', 'document', 'IS_REACT_ACT_ENVIRONMENT']) Reflect.deleteProperty(globalThis, name)
     assert.equal(listeners.size, 0)
     assert.ok(streams.every(s => s.disposed))
@@ -317,7 +323,7 @@ for (const mutate of ['scope', 'preset']) test('dispatch rechecks live ' + mutat
   if (mutate === 'scope') scope.sessionId = 'B'
   else h.list.byId.A.projectionValues.agentPreset = 'mesh-v2'
   await h.click('确认停止')
-  assert.deepEqual(h.commands, [])
+  assert.equal(h.commands.length, 0)
   assert.doesNotMatch(h.text(), /run-A|确认停止/)
   assert.ok(h.streams[0].disposed)
 })
@@ -424,7 +430,7 @@ test('start freezes a positive criterion with empty run and rev zero', async t =
   await h.show()
   await h.click('可靠性')
   await h.click('启动')
-  assert.deepEqual(h.commands, [])
+  assert.equal(h.commands.length, 0)
   h.field('验收项 ID').value = 'outcome-1'
   h.field('权重').value = '2'
   await h.click('启动')
@@ -454,10 +460,10 @@ test('route can only shrink and abort can be cancelled before committing', async
   await h.click('可靠性')
   await h.click('中止')
   await h.click('取消')
-  assert.deepEqual(h.commands, [])
+  assert.equal(h.commands.length, 0)
   await act(async () => h.field('保留 pro').click())
   await h.click('限制路由')
-  assert.deepEqual(h.commands, [])
+  assert.equal(h.commands.length, 0)
   await h.click('确认限制')
   assert.equal(h.commands[0].type, 'restrictRoute')
   assert.deepEqual(h.commands[0].args, { allowedRoutes: ['flash'] })
@@ -482,7 +488,7 @@ test('approve requires an explicit read and is invalidated by a newer revision',
   await h.push({ ...s, prevCursor: 'end:z' })
   assert.equal(h.find('确认批准'), undefined)
   assert.doesNotMatch(h.text(), /修订验收清单/)
-  assert.deepEqual(h.commands, [])
+  assert.equal(h.commands.length, 0)
 })
 
 test('409 refreshes the exact read revision without replaying approval or rendering host errors', async t => {
