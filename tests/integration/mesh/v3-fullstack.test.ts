@@ -122,6 +122,7 @@ async function setup(t: TestContext, preferPro = false) {
     return result
   }
   const events: string[] = []
+  const owned = new Map([['e1', { artifactId: 'source', version: 'v1', scope: 'sandbox', digest: 'd1' }]])
   const config: MeshV3Options = {
     workspaceId: 'sandbox', directory: home, session, budget: max, deadlineMs: Date.now() + 120000,
     policyVersion: 'policy1', minPass: r(1, 2), maxMissRisk: r(1, 10), calibrationPairs: 30,
@@ -143,7 +144,7 @@ async function setup(t: TestContext, preferPro = false) {
     criteria: criteria.map(c => ({ criterionId: c.id, checkId: 'check', effectId: c.id,
       dependsOn: c.id === 'derived' ? ['base'] : [] })),
     materials: [{ id: 'e1', text: 'synthetic public task', version: 'v1', family: 'deepseek', visibility: 'public' }],
-    owned: () => new Map([['e1', { artifactId: 'source', version: 'v1', scope: 'sandbox', digest: 'd1' }]]),
+    owned: () => owned,
     onEvent: e => events.push(e),
   }
   const run = ctx.meshV3.open(agent, config)
@@ -157,7 +158,7 @@ async function setup(t: TestContext, preferPro = false) {
   const attempts = () => db.prepare('SELECT attemptId,state FROM attempts').all()
   const scalar = (sql: string) => Object.values(db.prepare(sql).get()!)[0]
   return { k, ctx, repo, db, database, model, run, agent, grant, current, listeners, checks: () => checks,
-    owner, other, snapshot, control, rpc, start, scalar, attempts, base, events, config }
+    owner, other, snapshot, control, rpc, start, scalar, attempts, base, events, config, owned }
 }
 type Host = Awaited<ReturnType<typeof setup>>
 type View = ReturnType<typeof MeshV3WireSnapshot.parse>
@@ -532,4 +533,70 @@ test('Sidebar 0.37 → Connection → Typert → D2–D5 → WAL and reviewed Gi
   }
   assert.equal(meshV3Cases.length, 12)
   runMeshV3Conformance(observations)
+})
+
+test('D5 regression: switching presets mid-dispatch freezes the attempt before detaching the writer', async t => {
+  const f = await setup(t)
+  const pending = deferred()
+  const release = deferred()
+  f.model.stream = async function* () {
+    pending.resolve()
+    await release.promise
+    throw new Error('interrupted')
+  }
+  const started = f.rpc('control', f.start)
+  await pending.promise
+  try { await f.ctx.agentPresets.select(f.agent, 'standard') } finally { release.resolve() }
+  await started
+  assert.equal(f.attempts()[0].state, 'unknown')
+  assert.equal(f.scalar('SELECT state FROM holds'), 'held')
+  assert.equal(f.scalar('SELECT state FROM runs'), 'unresolved')
+  assert.equal(f.scalar('SELECT epoch FROM runs'), 2)
+  assert.equal(await f.rpc('snapshot', {}), null)
+})
+
+test('D5 regression: stop invalidates old cursors, including for the same connection', async t => {
+  const f = await setup(t)
+  f.model.lost = true
+  await f.control(f.start)
+  const old = await f.snapshot()
+  const stopped = await f.control(action(old, 'stop'))
+  assert.ok(stopped.ok && stopped.epoch > old.epoch)
+  const controller = new AbortController()
+  const replay = await f.ctx.typertGateway.wireStream.open('meshv3/subscribe',
+    { args: { sessionId: 'root', cursor: old.cursor } }, (async function* () {})(), f.owner, controller.signal)
+  try { assert.equal((await replay[Symbol.asyncIterator]().next()).done, true) }
+  finally { controller.abort() }
+})
+
+test('D5 regression: the canonical D1 shape retains range custody and refuses before any publication', async t => {
+  const f = await setup(t)
+  f.model.answer = { kind: 'finding', criterionId: 'base', factType: 'present',
+    evidence: [{ refId: 'unread', range: { start: 0, end: 1 } }] }
+  const result = await f.control(f.start)
+  assert.ok(!result.ok && result.code === 'evidence-not-owned')
+  assert.equal(f.scalar('SELECT count(*) FROM artifacts'), 0)
+  assert.equal(f.scalar('SELECT state FROM holds'), 'settled')
+  assert.equal(git(f.repo, 'for-each-ref', 'refs/mesh-v3'), '')
+})
+
+test('D5 regression: no stale evidence disclosure after a material is withdrawn during review', async t => {
+  const f = await setup(t)
+  // The host resolves a live view of the same credential collection for every gate.
+  const host = await f.snapshot()
+  assert.equal(host.rev, 0)
+  assert.ok((await f.control(f.start)).ok)
+  const read = await f.snapshot()
+  assert.ok(read.summary.review)
+  f.owned.clear()
+  assert.equal(await f.rpc('snapshot', {}), null)
+  assert.equal(git(f.repo, 'rev-parse', 'refs/mesh-v3/' + read.summary.runId + '/integration'), f.base)
+})
+
+test('D5 regression: incoherent held dimensions or cache share cannot cross the wire', async t => {
+  const f = await setup(t)
+  const view = await f.snapshot()
+  for (const change of [{ held: 1 }, { hitShare: 1 }, { rawInput: 'untrusted' }]) {
+    assert.equal(MeshV3WireSnapshot.safeParse({ ...view, summary: { ...view.summary, ...change } }).success, false)
+  }
 })
