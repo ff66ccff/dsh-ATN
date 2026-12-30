@@ -83,6 +83,8 @@ export interface DriverOptions {
   request: Request
   recheckAuth: (request: Readonly<Request>, phase: 'prepare' | 'stream') => boolean | Promise<boolean>
   signal?: AbortSignal
+  /** Local counter hook, immediately before entering the single model stream. */
+  onDispatch?: () => void
 }
 
 const recordSchema = z.strictObject({
@@ -230,6 +232,7 @@ export async function dispatchReasoning(ctx: Context, options: DriverOptions) {
       throw new AttemptError(code, attemptId, usage)
     }
     try {
+      options.onDispatch?.()
       for await (const chunk of call.stream(optionsForCall)) {
         signal.throwIfAborted()
         if (finished) reject('stream-after-finish')

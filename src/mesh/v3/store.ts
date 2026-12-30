@@ -712,6 +712,14 @@ export class AuthorityStore {
     })
   }
 
+  /** Called only by the single local D5 writer, before any root can open. A reader never takes ownership. */
+  recoverMeshV3Dispatches(): void {
+    const runs = this.rows<Pick<Run, 'runId' | 'rev' | 'epoch'>>(`
+      SELECT runId, rev, epoch FROM runs r WHERE target='refs/mesh-v3/' || runId || '/integration'
+        AND EXISTS (SELECT 1 FROM attempts a WHERE a.runId=r.runId AND a.state IN ('reserved','dispatching'))`)
+    for (const { runId, rev, epoch } of runs) this.recoverInterrupted(runId, rev, epoch)
+  }
+
   /** Only the exclusive startup owner can declare the previous writer lost. Opening a reader cannot. */
   recoverInterrupted(runId: string, rev: number, epoch: number): void {
     this.write(() => {

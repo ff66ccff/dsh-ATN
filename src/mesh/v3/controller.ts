@@ -1,10 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import { Remote, TypertRemoteService, type PeerScope } from '@deepseek-ai/dsh-typert-protocol'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import {
   ArtifactRef, BudgetVector, FrozenChecklist, MeshV3ControlResult, RoutePriceCard, checkBudgetVector,
   computeAcceptedYield, computeThreeLedgers, parseCandidateOutput, type AttemptUsage, type Criterion,
-  type CriterionVerdict, type MeshV3WireCommand, type MeshV3WireSnapshot, type Operation, type Summary,
+  type CriterionVerdict, MESH_V3_REMOTE_NAMESPACE, MeshV3WireCommand, MeshV3WireFrame, MeshV3WireSnapshot, type Operation, type Summary,
 } from './contracts.ts'
 import {
   decide, Rat, solveDinkelbachOptimal, solveOptimalContextChunks,
@@ -46,7 +48,9 @@ export interface MeshV3Options {
   routes: readonly MeshV3Route[]
   targets: CandidateOptions['targets']
   checks: CandidateOptions['checks']
-  criteria: readonly Pick<Criterion, 'criterionId' | 'effectId' | 'checkId' | 'dependsOn'>[]
+  criteria: readonly (Pick<Criterion, 'criterionId' | 'effectId' | 'checkId' | 'dependsOn'> & {
+    mandatory?: boolean
+  })[]
   materials: DriverOptions['request']['materials']
   owned(): ReadonlyMap<string, ArtifactRef>
   onEvent?(event: 'lease' | 'recheck' | 'write' | 'review' | 'cas'): void
@@ -137,6 +141,7 @@ export class MeshV3Controller {
   private failed = false
   private staleRejects = 0
   private leaseConflicts = 0
+  private sleepCalls = 0
   private revision = 0
   private closed = false
 
@@ -263,7 +268,7 @@ export class MeshV3Controller {
       acceptedWeight, eligibleWeight, revertedWeight: reverted.size ? eligibleWeight - acceptedWeight : 0,
       failedCount: items.filter(x => x.status === 'failed').length, blockedCount: items.filter(x => x.status === 'blocked').length,
       attempts: Number(!!this.attempt && this.attempt.state !== 'released'), unknownCount: Number(this.attempt?.state === 'unknown'),
-      readyCount: 0, activeCount: Number(state === 'running'), sleepCalls: 0, staleRejects: this.staleRejects,
+      readyCount: 0, activeCount: Number(state === 'running'), sleepCalls: this.sleepCalls, staleRejects: this.staleRejects,
       leaseConflicts: this.leaseConflicts, boundary: meshV3Boundary,
       reviewOutcome: this.review ? 'pending' : this.failed ? 'failed' : state === 'completed' ? 'passed' : 'none',
       heldBudget, held: heldBudget.tokens, uncached: u?.uncachedInput ?? null, read: u?.cacheRead ?? null,
@@ -294,10 +299,13 @@ export class MeshV3Controller {
     const o = this.options
     this.checkEvidence()
     const { base, repoKey } = this.workspace
+    const selectedIds = new Set(command.args.criteria.map(c => c.id))
+    requireTrue(o.criteria.every(c => !c.mandatory || selectedIds.has(c.criterionId)))
     this.checklist = FrozenChecklist.parse(command.args.criteria.map(({ id, weight }) => {
       const c = o.criteria.find(item => item.criterionId === id)
       requireTrue(c)
-      return { ...c, weight, targetVersion: base, criteriaVersion: o.checks.version,
+      return { criterionId: id, effectId: c.effectId, checkId: c.checkId, dependsOn: c.dependsOn,
+        weight, targetVersion: base, criteriaVersion: o.checks.version,
         deadlineMs: o.deadlineMs, revertWindowMs: 0 }
     }))
     requireTrue(access(), 'forbidden')
@@ -342,10 +350,14 @@ export class MeshV3Controller {
           this.guard()
           requireTrue(this.allowed.includes(selected.tier), 'forbidden')
           if (phase === 'stream') {
+            requireTrue(this.state() === 'running', 'forbidden')
             this.store.markDispatching(attemptId)
             this.attempt = this.store.getAttempt(attemptId)
           }
           return true
+        },
+        onDispatch: () => {
+          if (this.state() === 'waiting') this.sleepCalls++
         },
       })
       this.usage = measuredUsage(response.usage, response.reasoningTokens)
@@ -463,7 +475,7 @@ export class MeshV3Controller {
       disposeCandidateWorktree(tree)
     } catch (error) {
       this.failed = true
-      if (error instanceof Error && ['stale-review', 'integration-cas-failed', 'stale-target'].includes(error.message)) {
+      if (error instanceof Error && ['stale-review', 'integration-cas-failed', 'stale-target', 'merge-conflict', 'empty-merge'].includes(error.message)) {
         throw new Error('conflict')
       }
       throw error
@@ -542,5 +554,134 @@ export class MeshV3Controller {
     const answer = Promise.resolve().then(execute)
     this.operations.set(opId, { binding, answer })
     return answer
+  }
+}
+
+function deferred() {
+  let resolve!: () => void
+  const promise = new Promise<void>(done => { resolve = done })
+  return { promise, resolve }
+}
+
+interface Viewer {
+  run: MeshV3Controller
+  binding: string
+  scopeId: string
+  cursorEpoch: number
+  cursors: Map<number, string>
+  read?: { id: string, rev: number, expectedRev: number, epoch: number }
+}
+
+export class MeshV3Controls extends TypertRemoteService {
+  static inject = ['meshV3', 'sessions', 'remoteAccess']
+  private readonly viewers = new WeakMap<PeerScope, Map<string, Viewer>>()
+  constructor(ctx: Context) { super(ctx, 'meshV3Controls', { namespace: MESH_V3_REMOTE_NAMESPACE }) }
+
+  private access(sessionId: string) {
+    const call = this.ctx.invocation
+    if (!call || call.service !== 'meshV3Controls' || call.signal.aborted || call.peer.signal.aborted ||
+      call.peer.principal.kind !== 'owner') throw new Error('forbidden')
+    const { peer, signal } = call
+    const source = this.ctx.get('meshV3Authority')
+    const grant = source?.connectionOf(peer)
+    const current = source?.currentEpochs(peer)
+    const run = this.ctx.meshV3.find(sessionId)
+    const session = this.ctx.sessions.get(SessionId(sessionId))
+    const map = this.viewers.get(peer) ?? new Map<string, Viewer>()
+    this.viewers.set(peer, map)
+    if (!run || !run.canRead() || !source || !session || run.root.session !== session || !grant?.subjectId || !current ||
+      !this.ctx.remoteAccess.allows({ kind: 'session', id: session.id }) ||
+      grant.origin !== 'local' || !grant.sessions.has(sessionId) || grant.workspaceId !== run.workspaceId ||
+      grant.cwd !== run.cwd || ![grant.loginEpoch, grant.grantEpoch].every(x => Number.isSafeInteger(x) && x >= 0) ||
+      grant.loginEpoch !== current.loginEpoch || grant.grantEpoch !== current.grantEpoch) {
+      map.delete(sessionId)
+      throw new Error('forbidden')
+    }
+    const binding = JSON.stringify([grant.subjectId, grant.loginEpoch, grant.grantEpoch])
+    let viewer = map.get(sessionId)
+    if (viewer?.run !== run || viewer.binding !== binding) {
+      viewer = { run, binding, scopeId: randomUUID(), cursorEpoch: run.epoch, cursors: new Map() }
+      map.set(sessionId, viewer)
+    }
+    const recheck = () => {
+      try { return this.access(sessionId).viewer === viewer }
+      catch { return false }
+    }
+    return { run, viewer, recheck, signal, peer, source }
+  }
+
+  private project(viewer: Viewer) {
+    const { run, scopeId, cursors } = viewer
+    const { rev, epoch } = run
+    if (viewer.cursorEpoch !== epoch) {
+      viewer.cursorEpoch = epoch
+      viewer.read = undefined
+      cursors.clear()
+    }
+    const cursor = cursors.get(rev) ?? randomUUID()
+    cursors.set(rev, cursor)
+    return MeshV3WireSnapshot.parse({ scopeId, cursor, rev, epoch, ...run.view() })
+  }
+
+  @Remote({ resources: { session: sessionId => SessionId(sessionId) } })
+  snapshot(sessionId: string) {
+    try {
+      const { viewer, recheck } = this.access(sessionId)
+      const view = this.project(viewer)
+      if (!recheck()) return null
+      const review = view.summary.review
+      viewer.read = review && view.summary.actions.includes('approve') ?
+        { id: review.id, rev: review.rev, expectedRev: view.rev, epoch: view.epoch } : undefined
+      return view
+    } catch { return null }
+  }
+
+  @Remote({ resources: { session: sessionId => SessionId(sessionId) } })
+  async control(sessionId: string, runId: string, expectedRev: number, epoch: number, opId: string,
+    type: Operation, args: MeshV3WireCommand['args']) {
+    try {
+      const { run, viewer, recheck } = this.access(sessionId)
+      const command = MeshV3WireCommand.safeParse({ sessionId, runId, expectedRev, epoch, opId, type, args })
+      if (!command.success) return MeshV3ControlResult.parse({ ok: false, sessionId, opId,
+        runId: runId || null, rev: run.rev, epoch: run.epoch, code: 'invalid' })
+      const result = await run.control(command.data, recheck, viewer.scopeId, viewer.read)
+      return recheck() ? result : null
+    } catch { return null }
+  }
+
+  @Remote({ mode: 'stream', resources: { session: sessionId => SessionId(sessionId) } })
+  async *subscribe(sessionId: string, cursor: string) {
+    try {
+      const { run, viewer, recheck, signal, peer, source } = this.access(sessionId)
+      const start = [...viewer.cursors].find(([, value]) => value === cursor)
+      if (!start || viewer.cursorEpoch !== run.epoch) return
+      let [last] = start
+      let pending = deferred()
+      const wake = () => pending.resolve()
+      const remove = run.watch(wake)
+      const revoke = source.watch(peer, wake)
+      signal.addEventListener('abort', wake)
+      peer.signal.addEventListener('abort', wake)
+      try {
+        while (recheck()) {
+          if (run.rev !== last) {
+            const view = this.project(viewer)
+            const frame = MeshV3WireFrame.parse({ ...view, prevCursor: cursor })
+            if (!recheck()) return
+            last = view.rev
+            cursor = view.cursor
+            yield frame
+            continue
+          }
+          await pending.promise
+          pending = deferred()
+        }
+      } finally {
+        signal.removeEventListener('abort', wake)
+        peer.signal.removeEventListener('abort', wake)
+        remove()
+        revoke()
+      }
+    } catch { return }
   }
 }
