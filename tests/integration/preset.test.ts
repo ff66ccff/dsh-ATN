@@ -173,3 +173,16 @@ for (const missing of [false, true]) {
     } finally { await kernel.ctx.fiber.dispose(); await rm(scratch, { recursive: true, force: true }) }
   })
 }
+
+test('HOST-START: an embedded host can create an agent immediately after ATN mounts with late session data', async () => {
+  const { referenceKernel } = await import('../../experiments/reference-kernel.ts')
+  const scratch = await mkdtemp(join(tmpdir(), 'atn-late-projections-'))
+  let kernel: Awaited<ReturnType<typeof referenceKernel>> | undefined
+  try {
+    kernel = await referenceKernel(scratch, { task: { agents: 3 }, register: () => 1 })
+    assert.equal(kernel.ctx.agents.get(kernel.entry.id), kernel.entry)
+    assert.equal(kernel.modelCalls(), 0)
+  } finally {
+    try { await kernel?.ctx.fiber.dispose() } finally { await rm(scratch, { recursive: true, force: true }) }
+  }
+})
