@@ -14,13 +14,20 @@ const key = 'dsh-atn:mesh-v2'
 const tabId = 'dsh-atn:mesh'
 const resource = 'remote:dsh-atn/mesh-v2'
 
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (reason: Error) => void
+  const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail })
+  return { promise, resolve, reject }
+}
+
 function feed() {
-  let next = Promise.withResolvers<IteratorResult<unknown>>()
+  let next = deferred<IteratorResult<unknown>>()
   return {
     disposed: false,
     push(value: unknown) {
       next.resolve({ done: false, value })
-      next = Promise.withResolvers()
+      next = deferred<IteratorResult<unknown>>()
     },
     dispose() {
       this.disposed = true
@@ -298,7 +305,7 @@ test('v2 route override and emergency stop need live capability and explicit sto
 })
 
 test('v2 pending commands are single-flight and control failures are sanitized', async t => {
-  const pending = Promise.withResolvers<unknown>()
+  const pending = deferred<unknown>()
   const h = await mount(t, { remote: true, execute: () => pending.promise })
   await h.show()
   await h.click('成员')
@@ -342,7 +349,7 @@ test('v2 projection is rechecked before every action and never leaks wrong-scope
 })
 
 test('v2 live subscription wins over a late initial read and expires on hide, session change and revocation', async t => {
-  const delayed = Promise.withResolvers<unknown>()
+  const delayed = deferred<unknown>()
   const h = await mount(t, { remote: true, read: () => delayed.promise })
   await h.show('A', false)
   assert.deepEqual(h.reads, [])
@@ -370,7 +377,7 @@ test('v2 live subscription wins over a late initial read and expires on hide, se
 })
 
 test('v2 switches away immediately, batches exit/re-entry safely and drops drafts and late control errors', async t => {
-  const pending = Promise.withResolvers<unknown>()
+  const pending = deferred<unknown>()
   const h = await mount(t, { projection: mission(), remote: true, execute: () => pending.promise })
   await h.show()
   await h.click('看板')
