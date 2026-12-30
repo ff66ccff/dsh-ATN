@@ -13,7 +13,7 @@ import {
   dispatchReasoning, normalizeUsage, parseCandidate, readMeshRequest, type DriverOptions,
 } from '../../../../src/mesh/v3/dsh.ts'
 
-const finding = { type: 'finding', criterion: 'c1', fact: 'observed', evidence: ['e1'], scope: ['a'] }
+const finding = { type: 'finding', criterion: 'answer-only', fact: 'observed', evidence: ['e1'], scope: ['a'] }
 const usage = { inputTokens: 10, cacheReadTokens: 6, cacheWriteTokens: 2, outputTokens: 4, reasoningTokens: 3, totalTokens: 22 }
 const complete = { usageCoverage: 'complete', U: 10, H: 6, W: 2, O: 4, totalTokens: 22 }
 const finish: StreamChunk = { type: 'finish', reason: { kind: 'stop' } }
@@ -136,7 +136,8 @@ test('real DSH flushes before preparation and dispatch, cold JSONL replay recons
   assert.deepEqual(row.materials, options.request.materials)
   assert.equal(row.system, sent.system)
   assert.deepEqual(row.messages, sent.messages)
-  assert.doesNotMatch(JSON.stringify(events), /untrusted partial|observed/)
+  assert.deepEqual(events.map(e => e.type), ['turn/start', 'step/start', 'request/header', 'step/end', 'turn/end'])
+  assert.doesNotMatch(JSON.stringify(events), /untrusted partial|answer-only/)
 })
 
 test('no backend, false flush acknowledgement, and failed durability barrier forbid preparation', async t => {
