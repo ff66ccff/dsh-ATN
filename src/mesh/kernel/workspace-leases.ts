@@ -54,6 +54,7 @@ function safeId(id: string) {
 }
 function normalize(path: string, pattern = false) {
   const parts = path.replaceAll('\\', '/').split('/')
+    .filter((part, index, all) => part !== '.' || index === all.length - 1)
   if (parts.some(part => !part || /[. ]$|[\x00-\x1f:"<>|[\]{}!()]/u.test(part) ||
     (!pattern && /[*?]/u.test(part)) || part.normalize('NFKC') !== part ||
     /^(?:\.git(?:~\d+)?|git~\d+|con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/i.test(part))) {
@@ -198,7 +199,9 @@ export class WorkspaceLeases {
   }
   authorizeWrite(actor: string, targetPath: string) {
     const path = normalize(targetPath)
-    if (!this.#active(actor).paths.some(pattern => posix.matchesGlob(path, pattern))) throw new Error('write-denied')
+    const fold = (value: string) => process.platform === 'win32' ? value.toLowerCase() : value
+    const target = fold(path)
+    if (!this.#active(actor).paths.some(pattern => posix.matchesGlob(target, fold(pattern)))) throw new Error('write-denied')
     checkComponents(this.#workspace(actor).cwd, path)
     return true
   }

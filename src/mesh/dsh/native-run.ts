@@ -112,7 +112,7 @@ export class NativeRun {
         return !options.authorize || options.authorize(scope, permission, target) === true
       },
       canRead: (actor, topic) => actor !== 'projection' && this.permitted(actor, 'topic', topic),
-      canWake: actor => this.permitted(actor, 'wake', actor),
+      canWake: actor => !this.stopBarrierActive && this.permitted(actor, 'wake', actor),
     })
     this.kernel.roster.spawn('lead', root.id, this.initial)
     this.kernel.roster.start('lead')
@@ -304,8 +304,13 @@ export class NativeRun {
       await guard.stream(source(), chunks => { batch = chunks }, signal)
     } finally {
       const usage = (batch as readonly StreamChunk[] | undefined)?.findLast(c => c.type === 'usage')?.usage
-      const tokens = usage ? usage.totalTokens ?? usage.inputTokens + usage.outputTokens : tokensPerStep
-      if (!Number.isSafeInteger(tokens) || tokens < 0 || tokens > tokensPerStep) {
+      // DSH reports uncached input and cache reads/writes as disjoint counts.
+      const counts = usage ? [usage.inputTokens, usage.outputTokens, usage.cacheReadTokens ?? 0, usage.cacheWriteTokens ?? 0] : []
+      const measured = counts.reduce((sum, count) => sum + count, 0)
+      const tokens = usage ? usage.totalTokens ?? measured : tokensPerStep
+      // Validate the reasoning breakdown without adding it to output a second time.
+      if ([...counts, usage?.reasoningTokens ?? 0].some(n => !Number.isSafeInteger(n) || n < 0) ||
+        !Number.isSafeInteger(tokens) || tokens < measured || tokens > tokensPerStep) {
         this.stopBarrierActive = true
         this.ledger.settle(permit, { outcome: 'unknown' })
       } else this.ledger.settle(permit, { outcome: batch ? 'success' : 'failed',
@@ -328,9 +333,11 @@ export class NativeRun {
     if (depth > 32) throw new Error(denied)
     if (typeof value === 'string') {
       const decoded = value.replace(/\\u([\da-f]{4})/giu, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
-      for (const [, id, version] of decoded.matchAll(/\[(?:source|artifact|receipt):([^\s@[\]]+)@([^\s@[\]]+)\]/gu)) {
+      const tags = /\[(?:source|artifact|receipt):([^\s@[\]]+)@([^\s@[\]]+)\]/gu
+      for (const [, id, version] of decoded.matchAll(tags)) {
         if (!this.owns(actor, { id, version })) throw new Error(denied)
       }
+      if (/\[(?:source|artifact|receipt):/u.test(decoded.replace(tags, ''))) throw new Error(denied)
       if (/^\s*[[{]/.test(value)) {
         let nested
         try { nested = JSON.parse(value) } catch { return }
@@ -338,6 +345,7 @@ export class NativeRun {
       }
     } else if (value && typeof value === 'object') {
       for (const [key, child] of Object.entries(value)) {
+        this.checkEvidence(actor, key, depth + 1)
         if (key === 'refs' || key === 'evidence') {
           if (!this.refs(child).every(ref => this.owns(actor, ref))) throw new Error(denied)
         }
@@ -432,7 +440,7 @@ export class NativeRun {
           case 'peers': return view.peers
           case 'tasks': return view.tasks.filter(row => !args.key || row.id === args.key)
           case 'topic': return view.board.filter(row => !args.key || row.topic === args.key)
-          case 'receipt': return [...this.receipts.get(actor)?.values() ?? []]
+          case 'receipt': return [...this.receipts.get(actor)?.values() ?? []].filter(ref => this.owns(actor, ref))
           case 'materials': return [...this.options.materials?.keys() ?? []].filter(key =>
             !this.options.readAllowed || this.options.readAllowed(actor, parseAlias(key)) === true)
           default: throw new Error('invalid-view')
