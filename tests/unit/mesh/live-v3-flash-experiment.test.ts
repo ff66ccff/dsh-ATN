@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
 import { join } from 'node:path'
 import {
   canRunPaired, catalog, chooseRoute, ledger, onePost, probe, scoreCell, scratchProfile, type Runtime,
@@ -166,6 +168,12 @@ test('a successful stream still needs a verified 200 and exact OK before admissi
   assert.equal(canRunPaired({ ...confirmed, sane: false }), false)
   assert.equal(canRunPaired({ ...confirmed, code: 'FREE_QUOTA' }), false)
   assert.equal(canRunPaired({ ...confirmed, finish: 'error' }), false)
+  const capped = { ...confirmed, finish: 'max-tokens',
+    usage: ledger({ inputTokens: 26, outputTokens: 64, totalTokens: 90 }) }
+  assert.equal(canRunPaired(capped), true)
+  assert.equal(canRunPaired({ ...capped, characters: 3 }), false)
+  assert.equal(canRunPaired({ ...capped, usage: ledger(usage) }), false)
+  assert.equal(canRunPaired({ ...capped, status: null }), false)
 })
 
 test('frozen host checks alone score a submitted artifact, and missing usage never lowers the denominator', () => {
@@ -191,3 +199,88 @@ test('internal Desktop launch refuses an absent home or an arbitrary directory b
   assert.throws(() => scratchProfile(undefined))
   assert.throws(() => scratchProfile(process.cwd()))
 })
+
+function temp(t: import('node:test').TestContext) {
+  mkdirSync('.artifacts/mesh', { recursive: true })
+  const dir = mkdtempSync(resolve('.artifacts/mesh/unit-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 4 }))
+  return dir
+}
+
+test('frozen corpus checks real TypeScript including dependent imports and rejects unsafe or broken outputs', async t => {
+  const { tasks, checkFile } = await import('../../../experiments/mesh/live-v3-flash-corpus.ts')
+  const dir = temp(t)
+  assert.deepEqual(tasks.map(x => x.length), [1, 4, 3, 1])
+  const [unit, length] = tasks[2]
+  writeFileSync(join(dir, unit.id + '.ts'), 'export function span(s:string){return s.split(":").map(Number)}')
+  writeFileSync(join(dir, length.id + '.ts'),
+    'import {span} from "./span.ts";export function width(s:string){const [a,b]=span(s);return b-a}')
+  assert.deepEqual(checkFile(dir, length), [])
+  writeFileSync(join(dir, unit.id + '.ts'), 'export function span(){return [0,0]}')
+  assert.ok(checkFile(dir, length).length > 0)
+  writeFileSync(join(dir, length.id + '.ts'), 'import process from "node:process"; process.exit(0)')
+  assert.ok(checkFile(dir, length).length > 0)
+  writeFileSync(join(dir, length.id + '.ts'), 'export const width = (')
+  assert.ok(checkFile(dir, length).length > 0)
+})
+
+test('offline paired rehearsal enforces history, worker handoff, D4 slices, one targeted repair and real host scores',
+  { timeout: 180000 }, async t => {
+    const { runPaired } = await import('../../../experiments/mesh/live-v3-flash-paired.ts')
+    const dir = temp(t)
+    const calls: GenerateOptions[] = []
+    const llm = {
+      listModels: async () => [{ provider, id: model, name: 'HY 4.1 Flash' }],
+      resolveModelInfo: async () => ({}),
+      prepareCall: async (config: unknown) => ({ config, async *stream(options: GenerateOptions) {
+        calls.push(options)
+        const input = options.messages.at(-1)!.content[0]
+        if (input.type !== 'text') throw Error('expected text')
+        const prompt = JSON.parse(input.text)
+        const task = Array.isArray(prompt) ? JSON.parse(prompt[0].text) : prompt
+        const text = task.edit.target === 'span'
+          ? 'export function span(s:string){return s.split(":").map(Number)}'
+          : 'export function bad(){return 0}'
+        yield { type: 'block-end', block: { type: 'text', text: JSON.stringify({ ...task.edit, text }) } }
+        yield { type: 'usage', usage }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      } }),
+    } as unknown as Runtime
+    const smoke = await probe({ ...llm, prepareCall: async (config: unknown) => ({ config, async *stream() {
+      yield { type: 'text-delta', text: 'OK' }
+      yield { type: 'usage', usage }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    } }) } as unknown as Runtime, route)
+    const pass = { ...smoke, status: 200, posts: 1 }
+    await assert.rejects(runPaired(llm, smoke, dir), /smoke-required/)
+    await assert.rejects(runPaired(llm, { ...pass, model: 'hy4-flash-free' }, dir), /smoke-required/)
+    assert.equal(calls.length, 0)
+    const result = await runPaired(llm, pass, dir, () => {}, async (ms, run) => {
+      assert.equal(ms, 60000)
+      return { result: await run(AbortSignal.timeout(ms)), status: 200, posts: 1, blocked: 0, code: null, ms: 1 }
+    })
+    assert.equal(result.cells.length, 12)
+    assert.equal(result.complete, true)
+    assert.equal(calls.length, 30)
+    assert.ok(calls.every(c => c.maxTokens === 1024 && c.provider === provider && c.model === model))
+    const solo = calls.filter(c => !c.system && !c.tools?.length)
+    assert.deepEqual(solo.slice(1, 5).map(c => c.messages.length), [1, 3, 5, 7])
+    const team = calls.filter(c => c.tools?.length)
+    assert.equal(team.length, 10)
+    assert.ok(JSON.stringify(team[4].messages).includes('export function bad'))
+    const v3 = calls.filter(c => c.system && !c.tools?.length)
+    assert.equal(v3.length, 10)
+    assert.ok(v3.every(c => c.messages.length === 1))
+    assert.ok(!JSON.stringify(v3.slice(1, 5)).includes('export function bad'))
+    assert.ok(JSON.stringify(v3[7].messages).includes('export function span'))
+    assert.ok(!JSON.stringify(v3[7].messages).includes('export function bad'))
+    assert.ok(JSON.stringify(v3[9].messages).includes('failed'))
+    for (const row of result.totals) {
+      assert.equal(row.Y, 1)
+      assert.equal(row.totalTokens, 1040)
+      assert.equal(row.calls, 10)
+      assert.equal(row.repairs, 1)
+      assert.equal(row.failed, 8)
+      assert.equal(row.hitShare, 0.4)
+    }
+  })
