@@ -367,3 +367,63 @@ test('pre-step uses the configured model policy and no estimate stays solo', asy
   assert.equal(k.model.requests.length, 0)
   assert.ok(!k.agent.session.snapshotEvents().some(e => e.type === 'step/start'))
 })
+
+test('opt-in preset starts the native route before first tool capture without an explicit open', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'mesh-auto-'))
+  const k = await bootKernel(home, { presets: true, config: { enableMeshV2: true, meshV2: { estimate } } })
+  t.after(async () => { await k.ctx.fiber.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 3 }) })
+  const agent = await createHostAgent(k, 'lead', 'atn-mesh')
+  await drive(agent, 'begin')
+  assert.deepEqual(k.model.toolSets[0].tools, ['mesh_invite', 'mesh_look', 'mesh_open', 'mesh_send'])
+  assert.equal(k.ctx.meshV2.forAgent(agent)?.snapshot().presetId, 'atn-mesh')
+})
+
+test('native task write scopes fence claims and release on submit', async t => {
+  const { ctx, agent, run, call } = await setup(t)
+  const leases = run.kernel.workspaces!
+  leases.createWorkspace('other', 'inherit')
+  leases.acquire('other', ['owned.txt'])
+  const task = await ctx.agentTeams.createTask(agent, { subject: 'Write', description: 'Update', writeScopes: ['owned.txt'] })
+  const act = (action: string, offset: number, refs?: string[]) => call('mesh_task', {
+    action, revision: task.revision + offset, id: task.id, refs,
+  })
+  assert.equal((await act('claim', 0)).isError, true)
+  assert.equal(ctx.agentTeams.getTask(agent, task.id).revision, task.revision)
+  leases.release('other')
+  assert.equal((await act('claim', 0)).isError, false)
+  assert.equal((await call('write_file', { path: 'owned.txt' })).isError, false)
+  assert.equal((await act('start', 1)).isError, false)
+  await call('mesh_open', { ref: 'manifest@1' })
+  assert.equal((await act('submit', 2, ['manifest@1'])).isError, false)
+  assert.equal((await call('write_file', { path: 'owned.txt' })).isError, true)
+})
+
+test('replacement of verified output never mints a receipt or strands the ledger reservation', async t => {
+  const { ctx, call, run } = await setup(t)
+  ctx.on('tools/post-execute', async () => ({ kind: 'accept', value: 'different' }))
+  const result = await call('mesh_open', { ref: 'manifest@1' })
+  assert.equal(result.value, 'different')
+  assert.equal(run.owns('lead', ref), false)
+  assert.equal(run.ledger.snapshot().held.derivations, 0)
+})
+
+test('artifact tags in model output are stopped at the same stream boundary as source tags', async t => {
+  const { agent, run, model } = await setup(t)
+  model.enqueue('root', [{ tool: 'post_board', args: { text: '[artifact:manifest@1]' } }])
+  await drive(agent, 'attempt')
+  assert.ok(!agent.session.snapshotEvents().some(e => e.type === 'tool/call'))
+  assert.equal(run.lastDenial, 'evidence-not-owned')
+})
+
+test('non-owner, old workspace, and ACL-denied tool callers cannot act', async t => {
+  const { ctx, rpc, agent, run, call, repo } = await setup(t, {}, { authorize: (_, permission) => permission !== 'pause' })
+  const reader = ctx.connection.createPeer({ principal: { kind: 't5-reader', id: 'denied' } })
+  await assert.rejects(rpc('getSnapshot', {}, reader), { code: 'remote-access/denied' })
+  assert.equal(await rpc('executeControl', { action: { type: 'pause', actorId: 'lead' } }), null)
+  assert.equal(run.kernel.roster.get('lead').state, 'working')
+  const nested = join(repo, 'nested')
+  mkdirSync(nested)
+  await ctx.workingDirectory.set(agent, nested)
+  assert.equal(await rpc('getSnapshot'), null)
+  assert.equal((await call('mesh_open', { ref: 'manifest@1' })).isError, true)
+})
