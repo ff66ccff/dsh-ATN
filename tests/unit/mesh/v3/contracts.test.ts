@@ -110,6 +110,10 @@ test('price versions, retries and stream replacement settle once, with rounding 
   const fractional = { ...card, p_u: 0.04, p_h: 0, p_w: 0, p_o: 0 }
   assert.equal(computeThreeLedgers([{ ...run, attempts: [attempt, { ...attempt, attemptId: 'b' }] }],
     [fractional]).modelMicroUsd, 1)
+  const half = { ...attempt, usage: { uncachedInput: 50, cacheRead: 0, cacheWrite: 0, output: 0 } }
+  const precise = computeThreeLedgers([{ ...run, attempts: [half] }], [{ ...card, p_u: 0.29 }])
+  assert.equal(precise.modelMicroUsd, 15)
+  assert.equal(precise.equivalentTokens, 7.25)
 })
 
 test('missing and stream-only usage suppress unknown totals but retain coverage and independent charges', () => {
@@ -227,6 +231,13 @@ test('only invocation-local evidence within the authorized immutable pointer ran
   }
 })
 
+test('an unvalidated ownership entry cannot confer evidence rights', () => {
+  for (const invalid of [{}, { ...ref, version: '' }, { ...ref, range: { start: 1, end: NaN } }]) {
+    const untrusted = new Map([['e1', invalid as ArtifactRef]])
+    assert.throws(() => parseCandidateOutput(finding, untrusted), /evidence-not-owned/)
+  }
+})
+
 const delivery = { acceptedWeight: 2, eligibleWeight: 3, revertedWeight: 1, failedCount: 0, blockedCount: 0 }
 const efficiency = {
   uncached: 10, read: 4, write: 2, output: 4, total: 20, usageCoverage: 1, held: part,
@@ -266,6 +277,18 @@ test('meshv3 snapshots and frames enforce five strict, bounded, scope-safe panel
   assert.throws(() => EfficiencySummary.parse({ ...efficiency, usageCoverage: 0.5 }))
   assert.throws(() => ContextCacheSummary.parse({ ...contextCache, hitShare: 1.01 }))
   assert.throws(() => RoutingDecisionView.parse({ ...routing, scoreLCB: NaN }))
+})
+
+test('authoritative totals without details cannot supply cache share or priced ratios', () => {
+  const totalOnly = { ...efficiency, uncached: null, read: null, write: null, output: null,
+    observedCost: null, equivalentTokens: null }
+  const summary = { ...snapshot.summary, efficiency: totalOnly, contextCache: { ...contextCache, hitShare: null } }
+  assert.ok(MeshV3Snapshot.safeParse({ ...snapshot, summary }).success)
+  assert.throws(() => MeshV3Snapshot.parse({ ...snapshot, summary: { ...summary, contextCache } }))
+  assert.throws(() => EfficiencySummary.parse({ ...totalOnly, observedCost: 5, yPerUsd: 2 }))
+  assert.throws(() => MeshV3Frame.parse({
+    ...snapshot, prevCursor: 'prior', summary: { ...snapshot.summary, contextCache: { ...contextCache, hitShare: 0.9 } },
+  }))
 })
 
 test('typed control arguments bind start, approval and route restriction to the operation and revision', () => {
