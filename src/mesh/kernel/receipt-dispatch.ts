@@ -1,3 +1,4 @@
+import { assertSynchronousAdmission } from '../../information-boundary.ts'
 import { canonicalMeshEventJson } from '../events.ts'
 import { LedgerError, type ResourceLedger } from '../ledger/index.ts'
 import type { ReceiptWal } from '../receipt-wal.ts'
@@ -9,6 +10,7 @@ export interface Handoff {
   recipient: string
   operationId: string
   kind: 'assignment' | 'board'
+  revision?: number
   pointer: string
 }
 type Outcome = 'delivered' | 'failed' | 'unknown'
@@ -81,18 +83,30 @@ export class ReceiptDispatch {
     const operation = this.#operation(message)
     const key = operationKey(operation)
     const fingerprint = await payloadFingerprint(message)
-    this.#reserve(key, fingerprint)
-    const { dispatch, receipt } = await this.options.wal.begin(operation, message)
-    this.#charge(receipt)
+    const reservation = this.#reserve(key, fingerprint)
+    if (reservation.record.state === 'released') throw new Error('operation-closed')
+    const claim = await this.options.wal.begin(operation, message).catch(error => {
+      // No transport permit escaped. Never release a different writer's hold.
+      if (!reservation.idempotent) this.ledger.release(reservation.key)
+      throw error
+    })
+    const { receipt } = claim
     const current = this.#record(receipt)
-    if (!dispatch) return current
+    if (!claim.dispatch) {
+      if (receipt.state === 'unknown') this.#charge(receipt)
+      return current
+    }
+    // Re-read the reservation after the WAL fsync, before touching the task or transport.
+    if (this.#reserve(key, fingerprint).record.state !== 'reserved') throw new Error('operation-closed')
     try {
       if (this.options.canReceive && this.options.canReceive(message.recipient, key) !== true) throw new Error('forbidden')
-      prepare?.()
+      assertSynchronousAdmission(prepare?.())
     } catch (error) {
+      this.ledger.release(reservation.key)
       await this.#finish(receipt, message.recipient, 'failed')
       throw error
     }
+    this.#charge(receipt)
     let result: Outcome
     try { result = await this.options.deliver(message) } catch { result = 'unknown' }
     return this.#finish(receipt, message.recipient, result)

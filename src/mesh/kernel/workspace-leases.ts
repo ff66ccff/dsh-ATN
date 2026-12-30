@@ -96,7 +96,7 @@ export class WorkspaceLeases {
   readonly #git: GitRunner
   readonly #trees = new Map<string, Workspace>()
   readonly #leases = new Map<string, Lease>()
-  readonly #shared: Set<Lease>
+  #repositoryId?: string
   #stopped = false
 
   constructor(private readonly options: WorkspaceOptions) {
@@ -107,9 +107,14 @@ export class WorkspaceLeases {
     this.#now = options.now ?? Date.now
     this.#ttl = options.ttlMs ?? 60000
     if (!Number.isSafeInteger(this.#ttl) || this.#ttl <= 0) throw new Error('invalid-ttl')
-    const key = this.#repo.toLowerCase()
-    this.#shared = repositories.get(key) ?? new Set()
-    repositories.set(key, this.#shared)
+  }
+  #identity() {
+    // Linked checkouts have different working directories and one common Git directory.
+    if (!this.#repositoryId) {
+      const common = this.#git(this.#repo, ['rev-parse', '--path-format=absolute', '--git-common-dir'])
+      this.#repositoryId = (this.options.git ? resolve(common) : realpathSync.native(common)).toLowerCase()
+    }
+    return this.#repositoryId
   }
 
   #workspace(actor: string) {
@@ -154,10 +159,12 @@ export class WorkspaceLeases {
     const { cwd } = this.#workspace(actor)
     const requested = [...new Set(paths.map(path => normalize(path, true)))].sort()
     if (!requested.length) throw new Error('empty-lease')
+    const key = this.#identity()
+    const shared = repositories.get(key) ?? new Set<Lease>()
     const now = this.#now()
     for (const path of requested) {
       checkComponents(cwd, path)
-      for (const other of this.#shared) {
+      for (const other of shared) {
         if (other !== this.#leases.get(actor) && other.until > now && other.paths.some(p => overlap(path, p))) {
           throw new Error('lease-conflict')
         }
@@ -166,7 +173,8 @@ export class WorkspaceLeases {
     this.release(actor)
     const lease = { paths: requested, until: now + this.#ttl, fence: randomUUID() }
     this.#leases.set(actor, lease)
-    this.#shared.add(lease)
+    shared.add(lease)
+    repositories.set(key, shared)
     return lease.until
   }
   #active(actor: string) {
@@ -181,7 +189,11 @@ export class WorkspaceLeases {
   }
   release(actor: string) {
     const lease = this.#leases.get(actor)
-    if (lease) this.#shared.delete(lease)
+    if (!lease) return
+    const key = this.#identity()
+    const shared = repositories.get(key)
+    shared?.delete(lease)
+    if (!shared?.size) repositories.delete(key)
     this.#leases.delete(actor)
   }
   authorizeWrite(actor: string, targetPath: string) {

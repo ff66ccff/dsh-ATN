@@ -7,7 +7,8 @@ export function requireEvidence(owns: Owns, actor: string, refs: readonly Claim[
     if (!Array.isArray(refs) || !refs.length || refs.length > 4) throw new Error()
     for (const ref of refs) {
       const { id, version, start, end } = ref
-      if (typeof id !== 'string' || !id.trim() || typeof version !== 'string' || !version.trim()) throw new Error()
+      if (typeof id !== 'string' || !id.trim() || typeof version !== 'string' || !version.trim() ||
+        Object.keys(ref).some(key => !['id', 'version', 'start', 'end'].includes(key))) throw new Error()
       if ((start !== undefined || end !== undefined) && !(Number.isSafeInteger(start) && Number.isSafeInteger(end)
         && start! >= 0 && end! > start!)) throw new Error()
       const allowed = owns(actor, Object.freeze({ ...ref }))

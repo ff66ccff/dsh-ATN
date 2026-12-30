@@ -129,7 +129,7 @@ export class SotaMeshKernel {
     return this.options.dispatch
   }
   async assign(actorId: string, recipient: string, pointer: string, revision: number, operationId: string) {
-    return this.#dispatch().send({ actorId, recipient, pointer, operationId, kind: 'assignment' }, () => {
+    return this.#dispatch().send({ actorId, recipient, pointer, operationId, revision, kind: 'assignment' }, () => {
       if (this.#stopped || !['working', 'waiting'].includes(this.roster.get(recipient).state)) throw new Error('inactive')
       this.tasks.claim(pointer, recipient, revision)
       this.roster.assign(recipient, pointer)
