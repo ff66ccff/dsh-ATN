@@ -97,11 +97,13 @@ export function solveDinkelbachOptimal(fleet: Fleet) {
 
 /** Recheck membership, witnesses, upper bounds and attainment without replaying the solver. */
 export function verifyOptimalityCertificate(fleet: Fleet, cert: OptimalityCertificate): boolean {
-  if (!validFleet(fleet) || fleet.length !== cert.policy.length || fleet.length !== cert.margins.length) return false
+  if (!validFleet(fleet) || !Array.isArray(cert?.policy) || !Array.isArray(cert.margins) ||
+      fleet.length !== cert.policy.length || fleet.length !== cert.margins.length ||
+      !(cert.Y instanceof Rat) || !(cert.T instanceof Rat) || !(cert.shadowPrice instanceof Rat)) return false
   let Y = zero, T = zero
   for (const [i, menu] of fleet.entries()) {
     const selected = menu.find(a => a.id === cert.policy[i])
-    if (!selected) return false
+    if (!selected || !(cert.margins[i] instanceof Rat)) return false
     const bound = margin(selected, cert.shadowPrice)
     if (bound.cmp(cert.margins[i]) !== 0 || menu.some(a => margin(a, cert.shadowPrice).cmp(bound) > 0)) return false
     Y = Y.add(selected.Y)
@@ -246,7 +248,7 @@ export function selectEdgeTransport(edge: EvidenceEdge) {
   if (snippet !== undefined) offer('snippet', l.mul(new Rat(snippet)), snippet, reads * snippet)
   offer('host_deref_ref', ref, r + s + u, B + refs * r + s + u)
   choices.sort((a, b) => a.tokens.cmp(b.tokens))
-  if (!edge.essential && outputReserve <= window &&
+  if (edge.essential === false && outputReserve <= window &&
       (!choices.length || choices[0].tokens.cmp(edge.retainValue ?? zero) >= 0)) {
     choices.unshift({ mode: 'omit', tokens: zero, reserve: 0n })
   }
@@ -467,7 +469,7 @@ function allowed(a: Action, s: DecisionSnapshot, p: DecisionPolicy, cold: boolea
   if (!a.authorized || !a.evidenceReady || !a.id || !a.workKey ||
     !natural(a.deadline) || !natural(a.criticalPath) || s.now + a.criticalPath > Math.min(a.deadline, p.deadline) ||
     s.active?.some(lock => conflicts(a, lock))) return false
-  if (a.tier !== 'host' && (!p.allowedRoutes.includes(a.tier) || s.usageUncertain)) return false
+  if (a.tier !== 'host' && (!p.allowedRoutes?.includes(a.tier) || s.usageUncertain)) return false
   if (cold && (a.speculative || (a.tier !== 'host' && a.tier !== (s.kind === 'public-mechanical' ? 'flash' : 'pro')))) return false
   if (a.stage === 'wait') return a.tier === 'host' && a.wakeAt !== undefined &&
     natural(a.wakeAt) && a.wakeAt > s.now && a.newMax.requests === 0n && a.newMax.tokens === 0n
@@ -492,7 +494,7 @@ function feasible(actions: readonly Action[], f: Forecast, s: DecisionSnapshot, 
   const start = actions[0].stage === 'wait' ? actions[0].wakeAt! : s.now
   return probability(f.pass) && f.pass.cmp(floor) >= 0 && probability(f.missRisk) && f.missRisk.cmp(cap) <= 0 &&
     f.costMicros.n >= 0n && natural(f.criticalPath) && start + f.criticalPath <= p.deadline &&
-    actions.every(a => start + f.criticalPath <= a.deadline) &&
+    actions.every(a => start + Math.max(a.criticalPath, f.criticalPath) <= Math.min(a.deadline, p.deadline)) &&
     withinBudget(p, [s.settled, s.held, ...actions.map(a => a.newMax), f.unheldMandatoryTail])
 }
 
@@ -561,7 +563,7 @@ export function decide(s: DecisionSnapshot, p: DecisionPolicy): Plan {
     }
   }
 
-  const floor = p.minPassByClass[s.taskClass], cap = p.maxMissByRisk[s.risk]
+  const floor = p.minPassByClass?.[s.taskClass], cap = p.maxMissByRisk?.[s.risk]
   if (!(floor instanceof Rat) || !(cap instanceof Rat) || !probability(floor) || !probability(cap) ||
       !natural(limit) || !limit || !natural(minPairs) || !minPairs || !natural(p.maxParallel) ||
       !natural(p.maxRepair ?? 1) || !natural(p.maxExtraReview ?? 0) || !natural(s.availableSlots) ||
