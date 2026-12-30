@@ -11,9 +11,9 @@
 [![License](https://img.shields.io/badge/license-Apache--2.0-green.svg)](LICENSE)
 [![Checks](https://img.shields.io/badge/current%20status-alpha%20WIP-yellow.svg)](docs/README.md)
 [![Audit](https://img.shields.io/badge/current%20audit-recheck%20required-yellow.svg)](AGENTS.md)
-[![Harness Compatibility](https://img.shields.io/badge/dsh-%3E%3D0.2.3--alpha.4-purple.svg)](package.json)
+[![Harness Compatibility](https://img.shields.io/badge/dsh-0.4.0--rc.2%20%7C%200.4.1--alpha.1-purple.svg)](package.json)
 
-**1.0.0-alpha.1：固定 Harness `0.2.3-alpha.4`、Cordis `4.2.0-alpha.3`、Better Sidebar `0.34.0-alpha.3`。旧 ATN preset 保留用于迁移与对照；新能力通过 `cce` preset 与 `dsh-atn/cce` 入口提供。**
+**1.0.0-alpha.1 候选包**支持从 Harness 插件页安装。已测试 DSH `0.4.0-rc.2` 和 `0.4.1-alpha.1`，Better Sidebar `0.37.0` 可选。见[安装步骤与发布条件](#oneclick)。
 
 [CCE Mesh](#cce-mesh) • [实施报告](docs/specs/greenfield-collaborative-os/implementation-report.md) • [性能基线](docs/specs/greenfield-collaborative-os/perf.md) • [快速上手](#-快速上手) • [文档中心](docs/README.md)
 
@@ -49,7 +49,7 @@ CCE 将多智能体协作从“聊天协议”重构为可验证的运行时：
 核心模块包括事件日志、统一 admission broker、静态 DAG/FCFS 市场、预算账本、确定性重放、Typert 只读观察 API 与 Better Sidebar `cce-mesh` 控制面。CCE preset 暴露 `cce_create_mission`、`cce_claim`、`cce_publish`、`cce_submit`、`cce_status` 五个模型工具，并在模型步骤前预留预算。
 
 ```bash
-npm ci --ignore-scripts --force
+npm ci --ignore-scripts
 npm run typecheck
 npm run test:unit
 npm run test:client
@@ -59,11 +59,11 @@ npm run verify:packaged   # 干净项目安装 tarball 并跑 13 条一致性契
 npm run experiment:live-free-cce -- --seed 17   # 需 OPENCODE_API_KEY：零价格真实模型端到端
 ```
 
-安装后选择 **CCE Mesh** preset，或在 Host 插件中挂载 `dsh-atn/cce`。真实 DSH `0.2.3-alpha.4` Profile 已验证安装、合成与启动（见 [Profile 证据](docs/specs/greenfield-collaborative-os/profile-evidence.md)）。当前为 alpha：真实模型端到端质量/成本与 1000×/99% 目标尚未证明，详见 [Phase 1 实施报告](docs/specs/greenfield-collaborative-os/implementation-report.md) 与 [性能基线](docs/specs/greenfield-collaborative-os/perf.md)。
+安装后选择 **CCE Mesh** preset，或在 Host 插件中挂载 `dsh-atn/cce`。早期版本在 DSH `0.2.3-alpha.4` Profile 已验证安装、合成与启动（见 [Profile 证据](docs/specs/greenfield-collaborative-os/profile-evidence.md)）。当前为 alpha：真实模型端到端质量/成本与 1000×/99% 目标尚未证明，详见 [Phase 1 实施报告](docs/specs/greenfield-collaborative-os/implementation-report.md) 与 [性能基线](docs/specs/greenfield-collaborative-os/perf.md)。
 
-> **声明边界**：对外声明的逐条状态与证据见 [声明审计](docs/specs/greenfield-collaborative-os/claims-audit.md)；成本、质量与 Better Sidebar 激活三项**未验证**。
+> 早期版本的[声明审计](docs/specs/greenfield-collaborative-os/claims-audit.md)保留当时的验证条件。当前安装和启动结果见[原生安装实测](docs/specs/sota-mesh-v2/oneclick-install-report.md)。
 >
-> **Better Sidebar 现状**：已验证组合中的 `dsh-better-sidebar@0.34.0-alpha.3` 在 DSH 0.2.3 上因 `@deepseek-ai/dsh-session/surface` 子路径被移除而**无法激活**；这是上游生态缺口。本插件保持可选 peer，无 Sidebar 时使用顶栏回退。
+> 未安装 Better Sidebar 时可从顶栏进入。安装 Sidebar 后，页签仍受会话预设和权限限制。
 
 ---
 
@@ -132,7 +132,7 @@ dsh-ATN 面向对**数据边界可证明性**、**调用经济性**与**系统�
 - **两阶段平滑下线**：节点按 `Draining`（处理在途义务、停收新任务）→ `Retired`（注销资源）两阶段优雅离线，保障复杂链路有序收拢。
 
 ### 6. 📊 原生 Web GUI 全景可视化与舰队态势感知（Observability）
-- **结构化观察入口**：在 DeepSeek Harness Web GUI 中点击顶栏 **「ATN 网络状态」**，即可查看节点拓扑、出边谱系与任务流。插件提供可选的 `dsh-better-sidebar@0.34.0-alpha.3` Tab 适配，但当前 DSH 组合无法完成宿主激活。
+- **结构化观察入口**：在 DeepSeek Harness Web GUI 中点击顶栏 **「ATN 网络状态」**，即可查看节点拓扑、出边谱系与任务流。也可在激活 Better Sidebar `0.37.0` 后使用对应页签。
 - **只读轻量观察**：观察端复用严格 RPC 机制，串行读取、零网络写入、不唤醒模型、不产生额外模型 Token。
 - **多网络舰队观察（Fleet Observation）**：在获得授权的前提下，支持跨网络统一监控各执行网络的健康状态、步数吞吐、容量及有界拒绝遥测。
 
@@ -183,7 +183,7 @@ ATN 深度融合 DeepSeek Harness Web GUI，提供直观的可视化网络拓扑
 
 - **拓扑邻接与谱系分组**：清晰区分实时协作出边与节点出生谱系，联动查看上下文邻居与实时活动流。
 - **节点状态与配额监控**：直观展示节点当前负载、已挂载工具、剩余步数配额与连接额度。
-- **回退入口**：顶栏入口始终作为可用回退。Sidebar 只有在宿主服务实际兼容并完成激活时才会注册右侧 Tab，当前 `0.34.0-alpha.3` 与 DSH `0.2.3-alpha.4` 的组合因缺少 `@deepseek-ai/dsh-session/surface` 导出而未激活。
+- **回退入口**保留在顶栏。只有宿主提供可用的 Better Sidebar 服务时才注册右侧页签。
 
 ---
 
@@ -206,51 +206,27 @@ ATN 提供清晰、紧凑的模型交互工具集（默认启用 8 个核心工�
 
 ## 🚀 快速上手
 
-### 源码环境要求
-- **Node.js** >= 24.9.0
-- **DeepSeek Harness** `>=0.2.3-alpha.4`
-- **Cordis** 4.2.0-alpha.3；schemastery 3.20.0-alpha.3；Zod 4.6.6
-- **可选 Better Sidebar** 0.34.0-alpha.3（见上方兼容性说明：在 DSH 0.2.3 上不可激活）
+<a id="oneclick"></a>
 
-开发依赖固定 Harness `0.2.3-alpha.4`，也是本版验证基准；最低版本声明不代表所有未来版本均已实测。官方 prerelease 包的 peer 范围存在 semver 排除冲突，干净安装使用 `npm ci --ignore-scripts --force`；安装后必须运行 `npm audit`。Sidebar 发布声明与真实 registry 分别检查，完整验证范围见下方工程验证。
+### 1. 从插件页安装 1.0.0-alpha.1
 
-旧版 ATN `0.6.3` 对应 Harness `0.2.1-rc.3` / Cordis `4.0.5` / Sidebar `0.28.0`，旧宿主用户可继续使用该版本，详见 [0.6.3 发布记录](docs/RELEASE_0_6_3.md)。
+在 DSH Web 的「插件 → 添加插件 → 安装第三方插件」中选择以下一种输入，确认版本后安装，点击「启用」。如果宿主提示需要重启，请重启当前 Profile。
 
-### 1. 安装 1.0.0-alpha.1
+- **发布前**使用可信构建生成的 `.tgz` 在运行 DSH 的机器上的绝对路径。远程宿主需要能访问该文件和依赖源。
+- **发布后**在所选 registry 可查到该版本时，输入 `dsh-atn@1.0.0-alpha.1`。只有 `latest` 已指向目标版本时才简写为 `dsh-atn`。此候选包尚未公开发布。
+- 需要侧栏时，用同一入口安装并启用 `dsh-better-sidebar@0.37.0`。默认关闭 Mesh v2 和 v3，安装不会自动开启实验功能。
 
-在兼容的 Harness Web Profile 中安装发布版本：
+已测组合为 DSH `0.4.0-rc.2`（Cordis `4.3.0`、Schemastery `3.21.0`）和 DSH `0.4.1-alpha.1`（Cordis `4.3.1-alpha.1`、Schemastery `3.21.1-alpha.1`）。插件页使用 Profile 的 pnpm，无需手装宿主依赖。把 Sidebar 和固定的 alpha 宿主放到同一个 npm 项目仍可能触发 `ERESOLVE`。详见[安装矩阵](docs/specs/sota-mesh-v2/oneclick-install-report.md)。
 
-```bash
-dsh plugin --profile web add dsh-atn@1.0.0-alpha.1
-```
-
-也可在源码目录中安装、构建并打包：
+从源码打包需要 Node.js `^24.22.3 || >=26.13.1` 和 npm。开发依赖固定在 DSH `0.4.1-alpha.1`。
 
 ```bash
-npm ci --ignore-scripts --force
-```
-
-```bash
+npm ci --ignore-scripts
 npm run build
-```
-
-```bash
 npm run pack:tarball
 ```
 
-将本地 tarball 安装到新版 Harness 的目标 Profile：
-
-```bash
-dsh plugin --profile web add ./.artifacts/dsh-atn-1.0.0-alpha.1.tgz
-```
-
-```bash
-dsh plugin --profile web add dsh-better-sidebar@0.34.0-alpha.3
-```
-
-```bash
-dsh --profile web --dump-config
-```
+本地包位于 `.artifacts/dsh-atn-1.0.0-alpha.1.tgz`。旧宿主的对应版本见 [0.6.3 发布记录](docs/RELEASE_0_6_3.md)。
 
 ### 2. 宿主数据保管策略配置（3 分钟极速接入）
 
@@ -370,10 +346,10 @@ dsh-ATN 恪守极致严苛的工程交付标准，配备全方位的自动化静
 当前验证以主线文档快照 `8183b3b`（2026-12-26）和 custody 基线 `5c87371`（2026-12-26）为准。主线本轮真实验证为 custody 22/22、旧 fixed-context + information-boundary 29/29、typecheck 通过、build 通过。T4 已集成，但完整切片仍有 3 个宿主红灯。真实 Mesh benchmark、未合入主线的其他新分支结果和生产启用条件仍未通过。完整边界见 [AGENTS.md](AGENTS.md)。
 
 ```bash
-npm ci --ignore-scripts --force  # 安装固定 prerelease 依赖
+npm ci --ignore-scripts  # 安装固定 prerelease 依赖
 npm run typecheck        # 主线快照已通过
 npm test                 # 完整套件仍保留 Mesh 宿主红灯，不作为全绿证据
-SIDEBAR_PACKAGE_DIR=/path/to/dsh-better-sidebar npm run verify:sidebar  # 验证 0.34.0-alpha.3 公共声明与 fixture registry 生命周期，不验证宿主激活；本轮未复跑
+SIDEBAR_PACKAGE_DIR=/path/to/dsh-better-sidebar npm run verify:sidebar  # 校验 0.37.0 声明及五页签注册和释放
 npm run build            # 主线快照已通过
 npm run pack:tarball     # 构建生产 tgz 发布包；本轮未复跑
 npm run smoke:profile    # 运行真实 DSH Profile 完整集成烟测；本轮未复跑

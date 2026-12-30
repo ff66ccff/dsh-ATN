@@ -332,6 +332,7 @@ export async function registerClient(counters, client = 'dsh-atn/client') {
     const eligible = [...legacy, 'mesh-v2', 'mesh-v3']
     for (const [index, id] of tabs.entries()) {
       const tab = service.getTab(id)
+      assert.ok(tab, id)
       for (const sessionId of [...eligible, 'missing']) {
         assert.equal(tab.available(ctx, { sessionId }, store.getSnapshot().state), sessionId === eligible[index], id)
       }

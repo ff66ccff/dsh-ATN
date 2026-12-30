@@ -57,12 +57,13 @@ async function serve(dir, packs) {
   return { registry, server }
 }
 
-async function add(manager, spec, registry) {
-  stage = 'inspect ' + spec
+async function add(manager, name, registry, spec = name) {
+  stage = 'inspect ' + name
   const inspection = await manager.inspect(spec, { registry })
   assert.equal(inspection.status, 'accepted', inspection.problem)
-  assert.ok(inspection.bundle)
-  stage = 'install ' + spec
+  if (spec === name) assert.ok(inspection.bundle)
+  else assert.equal(inspection.kind, 'tarball')
+  stage = 'install ' + name
   const result = await manager.installBundle(spec, { registry, requestId: randomUUID(), enabled: false })
   const pkg = result.packageResult
   const code = pkg?.output?.match(/ERR_PNPM_[A-Z_]+|ERESOLVE/)?.[0]
@@ -71,18 +72,18 @@ async function add(manager, spec, registry) {
       incompatible: pkg?.incompatible?.map(row => row.name) }))
     assert.fail('manager rejected package')
   }
-  assert.equal(result.bundle, spec)
-  assert.equal(result.version, inspection.version)
-  if (spec === sidebar) assert.equal(result.version, '0.37.0')
-  stage = 'enable ' + spec
-  const enabled = await manager.setBundleEnabled(spec, true)
+  assert.equal(result.bundle, name)
+  if (spec === name) assert.equal(result.version, inspection.version)
+  if (name === sidebar) assert.equal(result.version, '0.37.0')
+  stage = 'enable ' + name
+  const enabled = await manager.setBundleEnabled(name, true)
   assert.ok(!enabled.error && ['applied', 'restart-required'].includes(enabled.application))
-  return { package: spec, version: result.version, activation: enabled.application }
+  return { package: name, version: result.version, activation: enabled.application }
 }
 
 // Execute from the independently installed CLI directory. Stop module lookups
 // that would otherwise silently fall through to the development checkout.
-async function worker(action, version, scenario, registry, digest) {
+async function worker(action, version, scenario, registry, digest, tarball) {
   const host = import.meta.dirname
   const modules = join(host, 'node_modules')
   assert.equal(process.env.DSH_HOME, resolve('home/dsh'))
@@ -106,6 +107,7 @@ async function worker(action, version, scenario, registry, digest) {
   const atn = join(installed, plugin)
   if (action === 'sidebar' || (action === 'install' && !withSidebar)) initProfile(dir, base)
   if (action === 'client') {
+    stage = 'five sidebar tabs'
     const result = await registerClient(counters, pathToFileURL(join(atn, 'lib/client.js')).href)
     assertSidebar({ ...result, ...counters })
     return result.tabIds
@@ -134,7 +136,7 @@ async function worker(action, version, scenario, registry, digest) {
         const row = [...ctx.loader.entries()].find(entry => entry.options.id === 'better-sidebar')
         assert.equal(row?.fiber?.state, 2, 'Sidebar must already be active')
       }
-      result = await add(ctx.pluginManager, plugin, registry)
+      result = await add(ctx.pluginManager, plugin, registry, scenario === 'file' ? tarball : plugin)
       stage = 'check installed bytes'
       assert.deepEqual((await readJson(join(dir, 'package.json'))).dsh.profile.bundles, [...base, ...packages])
       assert.equal(await realpath(atn), atn)
@@ -201,17 +203,17 @@ async function main(dir) {
       for (const file of ['verify-sota-profile-boot.mjs', 'verify-oneclick-install.mjs']) {
         await copyFile(join('scripts', file), join(host, file))
       }
-      for (const scenario of ['A', 'B']) {
+      for (const scenario of ['A', 'B', 'file']) {
         const cwd = join(host, scenario)
         const workerEnv = isolatedEnv(cwd)
         await mkdir(workerEnv.HOME, { recursive: true })
-        for (const action of scenario === 'A' ? ['install', 'restart'] : ['sidebar', 'install', 'restart', 'client']) {
+        for (const action of scenario === 'B' ? ['sidebar', 'install', 'restart', 'client'] : ['install', 'restart']) {
           stage = [version, scenario, action].join(' ')
           if (action === 'client') {
             await bundleRegistry(host, join(workerEnv.DSH_HOME, 'profiles/oneclick/node_modules', sidebar))
           }
           const { stdout } = await run(process.execPath, ['--no-global-search-paths', join(host, 'verify-oneclick-install.mjs'),
-            '--worker', action, version, scenario, registry, digest], { cwd, env: workerEnv, timeout: 120000,
+            '--worker', action, version, scenario, registry, digest, join(dir, pack.filename)], { cwd, env: workerEnv, timeout: 120000,
             windowsHide: true, maxBuffer: 4 * 1024 * 1024 })
           const line = stdout.split(/\r?\n/).find(row => row.startsWith('INSTALL_RESULT '))
           assert.ok(line, 'worker did not complete')

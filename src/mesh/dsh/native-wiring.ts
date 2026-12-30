@@ -1,5 +1,6 @@
 import { realpathSync } from 'node:fs'
 import type { Context } from '@deepseek-ai/cordis'
+import { fiberIsDisposed } from '../../cordis-lifecycle.ts'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-api-remote-access'
 import { appendPluginRecord } from '@deepseek-ai/dsh-session-store'
@@ -203,7 +204,7 @@ export class NativeMesh {
     const starting = this.starting.get(agent.id)
     if (starting) return starting
     const request = NativeRun.create(this, agent, options).then(async run => {
-      if (!run.live(agent) || this.ctx.fiber.isDisposed) {
+      if (!run.live(agent) || fiberIsDisposed(this.ctx.fiber)) {
         await run.close()
         throw new Error('forbidden')
       }
