@@ -514,3 +514,35 @@ test('v2 stream denial clears the session and late command failures cannot follo
   assert.match(h.text(), /Independent work/)
   assert.doesNotMatch(h.text(), /操作失败|处理中/)
 })
+
+test('v2 checks the live preset again when a remote read settles before the store notifies', async t => {
+  const pending = deferred<unknown>()
+  const h = await mount(t, { remote: true, read: () => pending.promise })
+  await h.show()
+  h.byId.A.projectionValues.agentPreset = 'ptc'
+  await act(async () => pending.resolve({ ok: true, value: mission() }))
+  assert.match(h.text(), /锁定|切换/)
+  assert.doesNotMatch(h.text(), /Independent work|紧急停止/)
+})
+
+test('v2 graph abbreviates wide labels without losing full node and task names in inspection', async t => {
+  const snapshot = mission()
+  const name = '开发者并行执行任务队列'
+  const title = '自动合并分支与回归测试'
+  const id = '关键任务示例第二号'
+  snapshot.topology.nodes[0].label = name
+  snapshot.tasks[1].title = title
+  snapshot.tasks[1].id = id
+  const h = await mount(t, { projection: snapshot })
+  await h.show()
+  const node = h.main.querySelector('g[aria-label="查看节点 w0"]')!
+  const task = h.main.querySelector('g[aria-label="查看任务 ' + id + '"]')!
+  assert.ok(node.querySelector('text')!.textContent!.length <= 5)
+  assert.ok(task.querySelector('text')!.textContent!.length <= 9)
+  assert.ok(task.querySelector('text.mc-sub')!.textContent!.length <= 5)
+  for (const item of [node, task]) {
+    await act(async () => { item.dispatchEvent(new window.MouseEvent('click', { bubbles: true })) })
+  }
+  const details = [...h.main.querySelectorAll('aside')].map(a => a.textContent).join(' ')
+  for (const part of [name, title, id]) assert.ok(details.includes(part))
+})
