@@ -49,9 +49,12 @@ export class Roster {
     if (worker.state === 'retired' || worker.state === 'failed') throw new Error('terminal-worker')
     return worker
   }
+  #allowed(id: string, route: ModelRoute) {
+    return !!route.model.trim() && ['low', 'medium', 'high', 'max'].includes(route.effort) &&
+      this.options.allowRoute(id, Object.freeze({ ...route })) === true
+  }
   #check(id: string, route: ModelRoute) {
-    if (!route.model.trim() || !['low', 'medium', 'high', 'max'].includes(route.effort) ||
-      this.options.allowRoute(id, Object.freeze({ ...route })) !== true) throw new Error('route-denied')
+    if (!this.#allowed(id, route)) throw new Error('route-denied')
   }
   #save(worker: Worker) {
     this.#workers.set(worker.id, worker)
@@ -97,6 +100,13 @@ export class Roster {
     worker.heartbeatMs = this.#now()
     if (progress) worker.lastProgressMs = worker.heartbeatMs
     return this.#save(worker)
+  }
+  /** Host supplies eligible alternatives in cost/capacity preference order. */
+  reroute(id: string, alternatives: readonly ModelRoute[], reason: Exclude<SwitchReason, 'operator'>) {
+    const { route } = this.#live(id)
+    const next = alternatives.find(r => (r.model !== route.model || r.effort !== route.effort) && this.#allowed(id, r))
+    if (!next) throw new Error('route-denied')
+    return this.switchModel(id, next, reason)
   }
   switchModel(id: string, route: ModelRoute, reason: SwitchReason) {
     const worker = this.#live(id)

@@ -17,6 +17,7 @@ export interface DispatchOptions {
   wal: ReceiptWal
   ledger: ResourceLedger
   deliver: (message: Readonly<Handoff>) => Outcome | Promise<Outcome>
+  canReceive?: (actor: string, key: string) => boolean
   now?: () => number
 }
 const stages = {
@@ -85,7 +86,10 @@ export class ReceiptDispatch {
     this.#charge(receipt)
     const current = this.#record(receipt)
     if (!dispatch) return current
-    try { prepare?.() } catch (error) {
+    try {
+      if (this.options.canReceive && this.options.canReceive(message.recipient, key) !== true) throw new Error('forbidden')
+      prepare?.()
+    } catch (error) {
       await this.#finish(receipt, message.recipient, 'failed')
       throw error
     }
@@ -115,7 +119,8 @@ export class ReceiptDispatch {
   }
   async mark(actor: string, key: string, state: 'read' | 'acknowledged') {
     const row = await this.#current(key)
-    if (!actor || this.#rows.get(key)?.recipient !== actor) throw new Error('forbidden')
+    if (!actor || this.#rows.get(key)?.recipient !== actor || !['read', 'acknowledged'].includes(state) ||
+      (this.options.canReceive && this.options.canReceive(actor, key) !== true)) throw new Error('forbidden')
     return this.#record(await this.options.wal.transition(row, { type: state === 'read' ? 'opened' : 'adopted' }))
   }
   pending() {

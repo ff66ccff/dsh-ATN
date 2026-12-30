@@ -1,6 +1,7 @@
 import { degree, routeTask, type Preference, type TaskEstimate } from './auto-router.ts'
 import { MeshMonitor, type MonitorEvent, type MonitorOptions } from './monitor.ts'
-import { type ReceiptDispatch } from './receipt-dispatch.ts'
+import type { ResourceLedger } from '../ledger/index.ts'
+import type { ReceiptDispatch } from './receipt-dispatch.ts'
 import { Roster, type ModelRoute, type RosterOptions } from './roster-routing.ts'
 import { SharedBoard, WakeQueue, type PostInput } from './shared-board.ts'
 import { TaskDag, type TaskPolicy } from './task-dag.ts'
@@ -55,7 +56,7 @@ export type ControlAction =
   | { kind: 'stopAll' }
   | { kind: 'overrideRoute', mode: Preference }
 
-type Permission = ControlAction['kind'] | 'snapshot' | 'member' | 'task' | 'topic' | 'budget' | 'evidence'
+type Permission = ControlAction['kind'] | 'snapshot' | 'member' | 'task' | 'topic' | 'budget' | 'evidence' | 'workspace'
 export interface KernelOptions extends Omit<TaskPolicy, 'onReady'> {
   authorize: (scope: Readonly<ActorScope>, permission: Permission, target?: string) => boolean
   allowRoute: RosterOptions['allowRoute']
@@ -64,6 +65,7 @@ export interface KernelOptions extends Omit<TaskPolicy, 'onReady'> {
   ceiling?: number
   workspace?: WorkspaceOptions
   dispatch?: ReceiptDispatch
+  ledger?: ResourceLedger
   monitor?: MonitorOptions
 }
 
@@ -73,6 +75,7 @@ export class SotaMeshKernel {
   readonly tasks: TaskDag
   readonly monitor: MeshMonitor
   readonly workspaces?: WorkspaceLeases
+  readonly #ledger?: ResourceLedger
   readonly #wakes = new WakeQueue()
   readonly #watchers = new Map<string, Set<string>>()
   readonly #score = new Map<string, number>()
@@ -80,6 +83,8 @@ export class SotaMeshKernel {
   #stopped = false
 
   constructor(private readonly options: KernelOptions) {
+    if (options.ledger && options.dispatch && options.dispatch.ledger !== options.ledger) throw new Error('ledger-mismatch')
+    this.#ledger = options.dispatch?.ledger ?? options.ledger
     if (options.workspace) this.workspaces = new WorkspaceLeases({ now: options.now, ...options.workspace })
     this.roster = new Roster({ ...options, onInactive: id => this.workspaces?.release(id) })
     this.tasks = new TaskDag({ ...options, onReady: id => {
@@ -110,8 +115,9 @@ export class SotaMeshKernel {
     if (this.#stopped) return []
     const sleeping = new Set(this.roster.list().filter(w => w.state === 'waiting').map(w => w.id))
     const activated: string[] = []
-    for (const { actorId, pointer } of this.#wakes.take()) {
-      if (!sleeping.has(actorId) || (this.options.canWake && this.options.canWake(actorId, pointer) !== true)) continue
+    const signals = this.#wakes.take(({ actorId, pointer }) => sleeping.has(actorId) &&
+      (!this.options.canWake || this.options.canWake(actorId, pointer) === true))
+    for (const { actorId } of signals) {
       this.roster.wake(actorId)
       activated.push(actorId)
     }
@@ -141,7 +147,7 @@ export class SotaMeshKernel {
   inspect(change: Pick<MonitorEvent, 'failure' | 'waits'> = {}) {
     const dispatch = this.options.dispatch
     return this.monitor.observe({ ...change, now: (this.options.now ?? Date.now)(), tasks: this.tasks.list(),
-      workers: this.roster.list(), ledger: dispatch?.ledger, pending: dispatch?.pending() })
+      workers: this.roster.list(), ledger: this.#ledger, pending: dispatch?.pending() })
   }
 
   #allowed(scope: ActorScope, permission: Permission, id?: string) {
@@ -160,14 +166,20 @@ export class SotaMeshKernel {
       id, state, revision, owner: owner && members.has(owner) ? owner : null,
       blockedBy: blockedBy.filter(key => ids.has(key)), blocks: blocks.filter(key => ids.has(key)),
     }))
-    const board = this.board.replay(scope.actorId).filter(p => this.#allowed(scope, 'topic', p.topic) &&
-      this.#allowed(scope, 'member', p.author) && p.refs.every(r => this.#allowed(scope, 'evidence', r.id)))
+    const seen = new Set<string>()
+    const board = this.board.replay(scope.actorId).filter(p => {
+      if ((p.parent && !seen.has(p.parent)) || !this.#allowed(scope, 'topic', p.topic) ||
+        !this.#allowed(scope, 'member', p.author) || p.refs.some(r => !this.#allowed(scope, 'evidence', r.id))) return false
+      seen.add(p.id)
+      return true
+    })
+    const workspaces = (this.workspaces?.list() ?? []).filter(row =>
+      this.#allowed(scope, 'workspace', row.id) && this.#allowed(scope, 'member', row.id))
     const peers = roster.filter(w => w.id !== scope.actorId && (w.state === 'working' || w.state === 'waiting'))
       .map(w => w.id).sort((a, b) => (this.#score.get(b) ?? 0) - (this.#score.get(a) ?? 0) ||
         (a < b ? -1 : a > b ? 1 : 0)).slice(0, degree([...members], this.options.ceiling))
-    const ledger = this.options.dispatch?.ledger
-    const budget = ledger && this.#allowed(scope, 'budget') ? ledger.snapshot() : undefined
-    return { v: 2, stopped: this.#stopped, preference: this.#preference, roster, tasks, peers, board,
+    const budget = this.#allowed(scope, 'budget') ? this.#ledger?.snapshot() : undefined
+    return { v: 2, stopped: this.#stopped, preference: this.#preference, roster, tasks, peers, board, workspaces,
       ...(budget && { budget: { limits: budget.limits, spent: budget.spent, held: budget.held } }) }
   }
 
@@ -197,6 +209,7 @@ export class SotaMeshKernel {
         break
       case 'stopAll':
         this.#stopped = true
+        this.workspaces?.stop()
         for (const worker of this.roster.list()) {
           if (!['failed', 'retired'].includes(worker.state)) this.roster.retire(worker.id)
         }

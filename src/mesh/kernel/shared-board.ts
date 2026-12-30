@@ -35,10 +35,10 @@ export class WakeQueue {
     if (this.#queue.size + added.length > this.limit) throw new Error('queue-full')
     for (const [key, intent] of batch) this.#queue.set(key, intent)
   }
-  take(): Wake[] {
+  take(eligible: (wake: Wake) => boolean = () => true): Wake[] {
     const signals = new Map<string, Wake>()
     for (const { allowed, ...wake } of this.#queue.values()) {
-      if (allowed() === true && !signals.has(wake.actorId)) signals.set(wake.actorId, wake)
+      if (allowed() === true && eligible(wake) === true && !signals.has(wake.actorId)) signals.set(wake.actorId, wake)
     }
     this.#queue.clear()
     return [...signals.values()]
@@ -54,10 +54,28 @@ interface BoardOptions {
 
 function extractRefs(text: string, refs: readonly Claim[]) {
   const result = structuredClone([...refs])
+  function collect(value: unknown, depth: number) {
+    if (depth > 32) throw new Error('evidence-not-owned')
+    if (typeof value === 'string') {
+      if (!/^[{[]/.test(value.trimStart())) return
+      let decoded: unknown
+      try { decoded = JSON.parse(value) } catch { return }
+      collect(decoded, depth + 1)
+    } else if (value && typeof value === 'object') {
+      for (const [key, child] of Object.entries(value)) {
+        if (key === 'refs') {
+          if (!Array.isArray(child)) throw new Error('evidence-not-owned')
+          result.push(...child)
+        }
+        collect(child, depth + 1)
+      }
+    }
+  }
+  collect(text, 0)
   const decoded = text.replace(/\\u([\da-f]{4})/giu, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
   const tags = /\[(?:source|artifact|receipt):([^\s@[\]]+)@([^\s@[\]]+)\]/gu
   for (const [, id, version] of decoded.matchAll(tags)) {
-    if (!result.some(r => r.id === id && r.version === version && r.start === undefined)) result.push({ id, version })
+    if (!result.some(r => r?.id === id && r.version === version && r.start === undefined)) result.push({ id, version })
   }
   if (/\[(?:source|artifact|receipt):/u.test(decoded.replace(tags, ''))) throw new Error('evidence-not-owned')
   return result

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { existsSync, lstatSync, realpathSync } from 'node:fs'
 import { join, posix, resolve } from 'node:path'
@@ -21,6 +22,7 @@ interface Workspace {
   merged?: string
 }
 export interface Review {
+  fence?: string
   base: string
   target: string
   head: string
@@ -30,6 +32,7 @@ export interface Review {
   conflicts: boolean
 }
 interface Lease {
+  fence: string
   paths: string[]
   until: number
 }
@@ -37,7 +40,7 @@ interface Lease {
 function runGit(cwd: string, args: readonly string[]): string {
   try {
     return execFileSync('git', ['-c', 'core.hooksPath=/dev/null', ...args], {
-      cwd, windowsHide: true, encoding: 'utf8', stdio: 'pipe',
+      cwd, windowsHide: true, encoding: 'utf8', stdio: 'pipe', timeout: 60000,
     }).trimEnd()
   } catch (error) {
     if (args[0] === 'merge-tree' && (error as { status?: number }).status === 1) return ''
@@ -94,10 +97,11 @@ export class WorkspaceLeases {
   readonly #trees = new Map<string, Workspace>()
   readonly #leases = new Map<string, Lease>()
   readonly #shared: Set<Lease>
+  #stopped = false
 
   constructor(private readonly options: WorkspaceOptions) {
     this.#repo = realpathSync.native(options.repo)
-    this.#run = safeId(options.run ?? 'default')
+    this.#run = safeId(options.run ?? randomUUID())
     this.integrationRef = 'refs/mesh/' + this.#run + '/integration'
     this.#git = options.git ?? runGit
     this.#now = options.now ?? Date.now
@@ -117,6 +121,7 @@ export class WorkspaceLeases {
     return this.#git(this.#repo, ['for-each-ref', '--format=%(objectname)', this.integrationRef])
   }
   createWorkspace(actor: string, mode: WorkspaceMode): Readonly<Workspace> {
+    if (this.#stopped) throw new Error('stopped')
     safeId(actor)
     if (this.#trees.has(actor)) throw new Error('duplicate-workspace')
     if (mode === 'inherit') {
@@ -135,7 +140,17 @@ export class WorkspaceLeases {
     this.#trees.set(actor, tree)
     return { ...tree }
   }
+  list() {
+    return [...this.#trees].map(([id, tree]) => ({
+      id, mode: tree.mode, leaseUntil: this.#leases.get(id)?.until ?? null,
+    }))
+  }
+  stop() {
+    this.#stopped = true
+    for (const id of this.#leases.keys()) this.release(id)
+  }
   acquire(actor: string, paths: readonly string[]) {
+    if (this.#stopped) throw new Error('stopped')
     const { cwd } = this.#workspace(actor)
     const requested = [...new Set(paths.map(path => normalize(path, true)))].sort()
     if (!requested.length) throw new Error('empty-lease')
@@ -149,7 +164,7 @@ export class WorkspaceLeases {
       }
     }
     this.release(actor)
-    const lease = { paths: requested, until: now + this.#ttl }
+    const lease = { paths: requested, until: now + this.#ttl, fence: randomUUID() }
     this.#leases.set(actor, lease)
     this.#shared.add(lease)
     return lease.until
@@ -183,7 +198,7 @@ export class WorkspaceLeases {
     const dirty = !!this.#git(cwd, ['status', '--porcelain=v1', '--untracked-files=all'])
     const paths = this.#git(cwd, ['diff', '--no-renames', '--name-only', '-z', base, head, '--']).split('\0').filter(Boolean)
     const tree = this.#git(cwd, ['merge-tree', '--write-tree', target, head])
-    return { base, head, target, tree, paths, dirty, conflicts: !tree }
+    return { base, head, target, tree, paths, dirty, conflicts: !tree, fence: this.#leases.get(actor)?.fence }
   }
   detectMergeConflicts(actor: string) { return this.inspectDiff(actor).conflicts }
 
@@ -191,9 +206,12 @@ export class WorkspaceLeases {
     const review = this.inspectDiff(actor)
     if (review.conflicts) throw new Error('merge-conflict')
     if (review.dirty || !review.paths.length || !isDeepStrictEqual(review, approval)) throw new Error('stale-review')
-    for (const path of review.paths) this.authorizeWrite(actor, path)
+    const applied = this.#git(this.#repo, ['diff', '--no-renames', '--name-only', '-z', review.target, review.tree, '--'])
+    const changes = new Set([...review.paths, ...applied.split('\0').filter(Boolean)])
+    for (const path of changes) this.authorizeWrite(actor, path)
     const merged = this.#git(this.#repo, ['commit-tree', review.tree, '-p', review.target, '-p', review.head,
       '-m', 'Reviewed mesh integration'])
+    if (this.#active(actor).fence !== review.fence) throw new Error('stale-review')
     this.#git(this.#repo, ['update-ref', this.integrationRef, merged, review.target])
     this.#workspace(actor).merged = review.head
     this.release(actor)

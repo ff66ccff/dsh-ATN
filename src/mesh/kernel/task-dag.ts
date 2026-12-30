@@ -54,6 +54,13 @@ function project(rows: readonly TeamTask[]) {
   for (const row of rows) {
     if (!row.id || tasks.has(row.id) || new Set(row.blockedBy).size !== row.blockedBy.length ||
       !Number.isSafeInteger(row.revision) || row.revision < 0) throw new Error('invalid-task')
+    const active = row.state === 'claimed' || row.state === 'in_progress'
+    const reviewed = row.state === 'done' || row.state === 'rejected'
+    if ((!active && !reviewed && !['pending', 'verifying'].includes(row.state)) ||
+      (row.state === 'pending' ? row.owner !== null : !row.owner) ||
+      (active ? !Number.isSafeInteger(row.leaseUntil) : row.leaseUntil !== null) ||
+      (reviewed ? !row.verifier || row.verifier === row.owner : row.verifier !== null) ||
+      (!reviewed && row.state !== 'verifying' && row.evidence.length)) throw new Error('invalid-task')
     tasks.set(row.id, { ...row, blocks: [], ready: false })
   }
   const pending = new Map<string, number>()
@@ -129,6 +136,8 @@ export class TaskDag {
   }
 
   #commit(row: TeamTask): Task {
+    // A synchronous host predicate can reenter the graph. Fence stale candidates here too.
+    if ((this.#rows.get(row.id)?.revision ?? -1) + 1 !== row.revision) throw new Error('stale-revision')
     const rows = [...new Map(this.#rows).set(row.id, row).values()]
     const next = project(rows)
     const revision = this.#revision + 1
@@ -155,7 +164,9 @@ export class TaskDag {
   claim(id: string, actor: string, expected: number) {
     const task = this.#edit(id, expected)
     const now = this.#now()
-    if (!actor || !(this.#tasks.get(id)!.ready || (task.leaseUntil !== null && task.leaseUntil <= now))) {
+    const expired = (task.state === 'claimed' || task.state === 'in_progress') &&
+      task.leaseUntil !== null && task.leaseUntil <= now
+    if (!actor || !(this.#tasks.get(id)!.ready || expired)) {
       throw new Error('blocked-or-claimed')
     }
     return this.#commit({ ...task, owner: actor, state: 'claimed', leaseUntil: now + this.#ttl,
@@ -163,7 +174,7 @@ export class TaskDag {
   }
   #leased(id: string, actor: string, expected: number) {
     const task = this.#edit(id, expected)
-    if (task.owner !== actor || task.leaseUntil === null) throw new Error('not-owner')
+    if (task.owner !== actor || task.leaseUntil === null || !['claimed', 'in_progress'].includes(task.state)) throw new Error('not-owner')
     if (task.leaseUntil <= this.#now()) throw new Error('lease-expired')
     return task
   }
