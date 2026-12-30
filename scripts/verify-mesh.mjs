@@ -318,6 +318,7 @@ async function runMeshTargeted(context) {
   const integration = await listTestFiles(join(root, 'tests/integration/mesh'), new Set(['team.test.ts']))
   return processCheck(context, 'mesh-targeted', 'Mesh T1-T3 and observer targeted tests', process.execPath,
     ['--import', 'tsx/esm', '--test', ...unit, ...integration], {
+      env: { ...process.env, DSH_HOST_PROBES: '1' },
       validate: result => {
         const failures = failureNames(`${result.stdout}\n${result.stderr}`)
         const expected = new Set(EXPECTED_MESH_HOST_RED_TESTS)
@@ -471,6 +472,7 @@ function failureNames(output) {
 async function runT4(context) {
   return processCheck(context, 't4-host-redlights', 'T4 Team and host red-light verification', process.execPath,
     ['--import', 'tsx/esm', '--test', 'tests/integration/mesh/team.test.ts'], {
+      env: { ...process.env, DSH_HOST_PROBES: '1' },
       validate: result => {
         const output = `${result.stdout}\n${result.stderr}`
         const failures = failureNames(output)
