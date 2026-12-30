@@ -6,7 +6,8 @@
  * preset's `./tools` row injects the `atn` service this class registers.
  * @module dsh-atn
  */
-import type { Context } from '@deepseek-ai/cordis'
+import { Service, type Context } from '@deepseek-ai/cordis'
+import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import { assertConfigRelations, Config, type Config as AtnConfig } from './config.ts'
 import { AtnRuntime } from './runtime.ts'
 import { AtnObserver } from './observer.ts'
@@ -86,7 +87,7 @@ export type {
 /**
  * Cordis service plugin for the ATN runtime.
  *
- * The class only validates the resolved configuration and hands it to
+ * The class coordinates host startup and hands the validated configuration to
  * {@link AtnRuntime}; every durable or model-facing decision lives in the
  * runtime so tests can exercise it with an explicit store and clock.
  */
@@ -102,5 +103,14 @@ export default class AtnRuntimePlugin extends AtnRuntime {
     ctx.inject(['typert', 'remoteAccess', 'meshObserverSource', 'sessions', 'agentPresets'], inner => {
       createHostBridge(inner).mountControls(MeshObserver)
     })
+  }
+
+  protected async [Service.init](): Promise<void> {
+    // Late sessionData can start the loop asynchronously. Embedded hosts create
+    // their first agent as soon as this plugin loads. Only join a live sibling.
+    const { parent } = this.ctx.fiber
+    for (const loop of this.ctx.registry.get(AgentLoop)?.fibers ?? []) {
+      if (loop.parent === parent && loop.isLive) await loop.await()
+    }
   }
 }
