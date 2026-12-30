@@ -10,10 +10,10 @@ import { createRequire, syncBuiltinESMExports } from 'node:module'
 import { homedir } from 'node:os'
 import { basename, dirname, join, relative, resolve } from 'node:path'
 import type LlmRuntime from '@deepseek-ai/dsh-llm'
-import type { GenerateOptions, TokenUsage } from '@deepseek-ai/dsh-llm'
+import type { GenerateOptions, ReasoningEffortId, TokenUsage } from '@deepseek-ai/dsh-llm'
 
 export type Runtime = Pick<LlmRuntime, 'listProviders' | 'listModels' | 'resolveModelInfo' | 'prepareCall'>
-type Route = { provider: string, model: string }
+export type Route = { provider: string, model: string }
 type Model = { providerId: string, modelId: string, displayName: string,
   limits: { contextWindow?: number, defaultMaxTokens?: number } }
 const go = 'dsh-opencode-go'
@@ -45,7 +45,7 @@ export function chooseRoute(rows: Model[]): Route | null {
   return matches.length === 1 ? { provider: go, model: matches[0].modelId } : null
 }
 
-type Ledger = { U: number, H: number | null, W: number | null, O: number, totalTokens: number }
+export type Ledger = { U: number, H: number | null, W: number | null, O: number, totalTokens: number }
 // Desktop 0.4.1 TokenUsage already excludes cache reads/writes from inputTokens.
 export function ledger(u?: TokenUsage): Ledger | null {
   if (!u) return null
@@ -115,9 +115,10 @@ function failure(error: unknown) {
 }
 
 const user = (text: string): GenerateOptions['messages'][number] => ({ role: 'user', content: [{ type: 'text', text }] })
-async function exchange(llm: Runtime, route: Route, maxTokens: number, messages: GenerateOptions['messages'],
-  tools: GenerateOptions['tools'], signal: AbortSignal) {
-  const prepared = await llm.prepareCall({ ...route, maxTokens }, signal)
+export async function exchange(llm: Runtime, route: Route, maxTokens: number, messages: GenerateOptions['messages'],
+  tools: GenerateOptions['tools'], signal: AbortSignal, reasoningEffort?: ReasoningEffortId) {
+  if (!isPaidHY(route) || maxTokens > 1024) throw Error('paid-hy-required')
+  const prepared = await llm.prepareCall({ ...route, maxTokens, ...(reasoningEffort ? { reasoningEffort } : {}) }, signal)
   signal.throwIfAborted()
   const c = prepared.config
   if (c.model !== route.model || c.provider !== route.provider || c.maxTokens !== maxTokens) throw Error('route-drift')
@@ -156,7 +157,7 @@ function restrictTransport() {
   syncBuiltinESMExports()
 }
 
-async function guarded<T>(timeoutMs: number, run: (signal: AbortSignal) => Promise<T>) {
+export async function guarded<T>(timeoutMs: number, run: (signal: AbortSignal) => Promise<T>) {
   const marker = process.argv[2] === '--child' ? join(root, randomUUID() + '.http') : undefined
   const gate = onePost(transport, marker)
   const counts = () => ({ posts: gate.sent, blocked: gate.blocked, status: gate.status })
@@ -186,8 +187,10 @@ export async function probe(llm: Runtime, route: Route) {
 }
 
 export function canRunPaired(smoke: Awaited<ReturnType<typeof probe>>) {
-  return isPaidHY(smoke) && !!smoke.usage && smoke.status === 200 && smoke.posts === 1 && smoke.blocked === 0 && !smoke.code &&
-    smoke.finish === 'stop' && smoke.sane
+  const exact = smoke.reply === 'OK' && smoke.characters === 2 && smoke.sane
+  return isPaidHY(smoke) && !!smoke.usage && smoke.status === 200 && smoke.posts === 1 && smoke.blocked === 0 &&
+    !smoke.code && exact && smoke.maxTokens === 64 && (smoke.finish === 'stop' ||
+      (smoke.finish === 'max-tokens' && smoke.usage.O === smoke.maxTokens))
 }
 
 const desktop = 'D:/DeepSeekDesktop'
@@ -230,7 +233,7 @@ function isolatedEnv(scratch: string) {
   const env: NodeJS.ProcessEnv = {}
   for (const k of ['SystemRoot', 'WINDIR', 'ComSpec', 'PATH', 'PATHEXT', 'SystemDrive']) env[k] = process.env[k]
   return { ...env, DSH_HOME: scratch, ELECTRON_RUN_AS_NODE: '1', HOME: scratch, USERPROFILE: scratch,
-    APPDATA: scratch, LOCALAPPDATA: scratch, TEMP: scratch, TMP: scratch }
+    APPDATA: scratch, LOCALAPPDATA: scratch, TEMP: scratch, TMP: scratch, MESH_NODE: process.execPath }
 }
 
 function mount(scratch: string) {
@@ -259,7 +262,7 @@ const save = (name: string, value: unknown) => writeFileSync(join(root, name + '
 const load = (name: string) => JSON.parse(readFileSync(join(root, name + '.json'), 'utf8'))
 async function child(mode: string) {
   const dir = scratchProfile(process.env.DSH_HOME)
-  if (mode !== 'catalog' && mode !== 'smoke') throw Error('unknown-mode')
+  if (!['catalog', 'smoke', 'run-live'].includes(mode)) throw Error('unknown-mode')
   restrictTransport()
   const req = createRequire(join(desktop, 'resources/app.asar/dsh/package.json'))
   const { runProfile } = req('@deepseek-ai/dsh/lib/profile-boot.js')
@@ -289,16 +292,26 @@ async function child(mode: string) {
       return
     }
     if (!route || JSON.stringify(route) !== JSON.stringify(load('catalog').route)) throw Error('catalog-drift')
-    writeFileSync(join(root, 'smoke.lock'), '', { flag: 'wx' })
-    save(mode, await probe(llm, route))
+    if (mode === 'smoke') {
+      writeFileSync(join(root, 'smoke.lock'), '', { flag: 'wx' })
+      save(mode, await probe(llm, route))
+    } else {
+      const smoke = load('smoke')
+      if (!canRunPaired(smoke) || smoke.provider !== route.provider || smoke.model !== route.model ||
+        !load('smoke-hashes').unchanged) throw Error('smoke-required')
+      const { runPaired } = await import('./live-v3-flash-paired.ts')
+      writeFileSync(join(root, 'run-live.lock'), '', { flag: 'wx' })
+      save(mode, await runPaired(llm, smoke, join(process.env.DSH_HOME!, 'corpus'), cells => save('progress', cells)))
+    }
   } finally { await boot.shutdown.shutdown(0) }
 }
 
 async function main(mode: string) {
-  if (!['catalog', 'smoke'].includes(mode)) throw Error('expected --catalog or --smoke')
+  if (!['catalog', 'smoke', 'run-live'].includes(mode)) throw Error('expected --catalog, --smoke or --run-live')
   mkdirSync(root, { recursive: true })
   if (realpathSync(root) !== root) throw Error('unsafe-artifacts')
-  if (mode === 'smoke' && existsSync(join(root, 'smoke.lock'))) throw Error('smoke-already-attempted')
+  if (existsSync(join(root, mode + '.lock'))) throw Error('already-attempted')
+  if (mode === 'run-live' && !canRunPaired(load('smoke'))) throw Error('smoke-required')
   const before = treeHash()
   save(mode + '-before', before)
   const scratch = mkdtempSync(join(root, 'scratch-'))
@@ -306,26 +319,29 @@ async function main(mode: string) {
     mount(scratch)
     const childProcess = spawnSync(join(desktop, 'DeepSeek Harness.exe'),
       ['--import', 'tsx/esm', import.meta.filename, '--child', mode], {
-        cwd: resolve(import.meta.dirname, '../..'), windowsHide: true, stdio: 'ignore', timeout: 100000,
+        cwd: resolve(import.meta.dirname, '../..'), windowsHide: true, stdio: 'ignore',
+        timeout: mode === 'run-live' ? 2100000 : 120000,
         env: isolatedEnv(scratch),
       })
     console.log({ mode, exit: childProcess.status, signal: childProcess.signal })
     if (childProcess.status !== 0 || !existsSync(join(root, mode + '.json'))) { process.exitCode = 1; return }
     const record = load(mode)
-    console.log(JSON.stringify(record))
-    if (record.error || (mode === 'smoke' && !canRunPaired(record))) process.exitCode = 2
+    console.log(JSON.stringify(mode === 'run-live' ? record.totals : record))
+    if (record.error || record.complete === false || (mode === 'smoke' && !canRunPaired(record))) process.exitCode = 2
   } finally {
     if (dirname(realpathSync(scratch)) === realpathSync(root)) rmSync(scratch, { recursive: true, maxRetries: 5 })
     const after = treeHash()
-    const unchanged = before.sha256 === after.sha256
+    const unchanged = before.sha256 === after.sha256 && before.homeLayout === after.homeLayout
     save(mode + '-hashes', { before, after, unchanged })
     console.log({ before, after, unchanged })
     if (!unchanged) throw Error('profile-changed')
   }
 }
-if (import.meta.main) {
+async function cli() {
   if (process.argv[2] === '--child') {
     try { await child(process.argv[3]); process.exit(0) }
     catch (error) { save('failure', failure(error)); process.exit(1) }
   } else await main(process.argv[2]?.slice(2))
 }
+
+if (import.meta.main) void cli()
