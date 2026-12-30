@@ -195,7 +195,7 @@ async function verifyPackaged({ root = resolve('.'), runCommand = run } = {}) {
 
 async function selfTest() {
   const { test } = await import('node:test')
-  const manifest = { name: 'dsh-atn', version: '1.0.0-alpha.1' }
+  const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
   const tarballName = `${manifest.name}-${manifest.version}.tgz`
   const fullPack = {
     filename: tarballName,

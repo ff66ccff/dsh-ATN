@@ -41,7 +41,7 @@ test('SIDEBAR-037: real service notifies on gated Mesh registration, disposal an
   assert.ok(line, output)
   const report = JSON.parse(line.slice('SIDEBAR_REAL_REGISTRY '.length))
   assert.equal(report.version, '0.37.0')
-  assert.deepEqual(report.tabIds.sort(), ['atn-network', 'cce-mesh', 'dsh-atn:mesh', 'vaf-control-plane'])
+  assert.deepEqual(report.tabIds.sort(), ['atn-network', 'cce-mesh', 'dsh-atn:mesh', 'dsh-atn:mesh-v3', 'vaf-control-plane'])
   for (const flag of ['registered', 'duplicateRejected', 'disposed', 'remounted', 'presetGating', 'mixedSessions', 'registryNotifications']) {
     assert.equal(report[flag], true, flag)
   }

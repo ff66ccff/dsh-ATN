@@ -14,10 +14,11 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version: 24.24.0
           cache: npm
       - run: npm ci --ignore-scripts
       - run: npm run typecheck
+      - run: node --test tests/unit/latest-upstream-compatibility.test.mjs
       - run: npm test
       - run: npm run build
       - run: npm run pack:tarball
@@ -37,17 +38,17 @@ jobs:
         if: matrix.provider == 'upstream'
         with:
           repository: omdsh-dev/DSH-better-sidebar
-          ref: 53e08cec61f1a3cfe32b86e6429876fff1ef0504
+          ref: ede7f7dc2fe9ea822af932f53b7f925e0de3c03d
           path: .scratch/sidebar-source
       - uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version: 24.24.0
           cache: npm
       - run: npm ci --ignore-scripts
-      # Check both the 0.32.0 npm artifact and the pinned upstream source graph.
+      # Check both the 0.37.0 npm artifact and the pinned upstream source graph.
       # This isolated provider install supplies registry code, not the host runtime.
       - if: matrix.provider == 'published'
-        run: npm install --prefix "${{ runner.temp }}/atn-sidebar-provider" --ignore-scripts --package-lock=false --no-audit --no-fund --save=false dsh-better-sidebar@0.32.0
+        run: npm install --prefix "${{ runner.temp }}/atn-sidebar-provider" --ignore-scripts --package-lock=false --no-audit --no-fund --save=false dsh-better-sidebar@0.37.0
       - run: npm run verify:sidebar
         env:
           SIDEBAR_PACKAGE_DIR: ${{ matrix.provider == 'upstream' && format('{0}/.scratch/sidebar-source', github.workspace) || format('{0}/atn-sidebar-provider/node_modules/dsh-better-sidebar', runner.temp) }}

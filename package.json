@@ -1,10 +1,10 @@
 {
   "name": "dsh-atn",
-  "version": "1.0.0-alpha.1",
+  "version": "0.8.0",
   "private": false,
   "type": "module",
   "description": "CCE multi-agent collaboration OS for DeepSeek Harness, with the legacy ATN preset retained during migration.",
-  "license": "Apache-2.0",
+  "license": "LicenseRef-MITNC-1.1",
   "engines": {
     "node": "^24.22.3 || >=26.13.1",
     "dsh": "0.4.0-rc.2 || >=0.4.1-alpha.1 <0.5.0"

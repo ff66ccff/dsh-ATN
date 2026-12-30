@@ -84,7 +84,7 @@ async function profile() {
     const issue = boot.evaluatePluginCompatibility(atn)
     assert.deepEqual(issue.requirements, { 'engines.dsh': '>=0.4.0-alpha.2' })
     assert.equal(issue.exempted, false)
-    if (grant) await boot.setProfileVersionExemption(dir, 'dsh-atn@1.0.0-alpha.1', runtime, true, true)
+    if (grant) await boot.setProfileVersionExemption(dir, 'dsh-atn@' + atn.version, runtime, true, true)
     result.imports = []
     for (const [key, entry] of Object.entries(atn.exports)) {
       if (!entry.import) continue

@@ -4,6 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import test from 'node:test'
+import project from '../../package.json' with { type: 'json' }
 
 const prefix = process.env.DSH_BACKPORT_PROFILE_DIR
 test('all server exports import and both plugins activate without version exemptions', {
@@ -25,7 +26,7 @@ test('all server exports import and both plugins activate without version exempt
       env.SystemRoot = process.env.SystemRoot
       env.PATH += ';' + join(env.SystemRoot, 'System32')
     }
-    const child = spawnSync(process.execPath, ['--input-type=module', '-', target], {
+    const child = spawnSync(process.execPath, ['--input-type=module', '-', target, project.version], {
       cwd: resolve(prefix), env, input: readFileSync(new URL('./profile.mjs', import.meta.url)),
       encoding: 'utf8', timeout: 60_000, windowsHide: true,
     })

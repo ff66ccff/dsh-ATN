@@ -1,6 +1,10 @@
 # Auto detect text files and perform LF normalization
 * text=auto
 
+# Preserve the release license and notice byte-for-byte on Windows.
+/LICENSE text eol=lf
+/NOTICE text eol=lf
+
 # These raw validation artifacts have SHA256 identities in the reports.
 # Preserve bytes on Windows checkouts as well as in Git blobs.
 docs/execution-evidence/residual/** -text

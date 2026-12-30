@@ -43,7 +43,7 @@ const manifest = pkg => JSON.parse(readFileSync(join(modules, pkg, 'package.json
 assert.equal(manifest('dsh-better-sidebar').version, '0.36.0')
 const atn = manifest('dsh-atn')
 assert.equal(boot.evaluatePluginCompatibility(atn), undefined)
-assert.equal(atn.version, rc5 ? '1.0.0-rc5-backport.0' : '1.0.0-alpha.1')
+assert.equal(atn.version, rc5 ? '1.0.0-rc5-backport.0' : process.argv[3])
 const imports = []
 for (const [key, entry] of Object.entries(atn.exports)) {
   if (!entry.import) continue
