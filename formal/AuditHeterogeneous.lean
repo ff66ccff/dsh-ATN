@@ -39,6 +39,8 @@ open Mesh.HeterogeneousTokenOpt
 #print axioms mixed_strict
 #print axioms refute_ratio_partition
 #print axioms cascade_beats_both_iff
+#print axioms cascade_requires_uplift
+#print axioms no_free_cascade
 #print axioms escalation_threshold
 #print axioms strong_optimal_iff
 #print axioms excess_overhead
