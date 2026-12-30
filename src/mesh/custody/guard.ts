@@ -136,7 +136,9 @@ function inspectClaims(value: unknown, channel: CustodyChannel, policy: CustodyP
   }
   function scan(s: string) {
     const decoded = s.replace(/\\u([\da-f]{4})/giu, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
-    for (const match of decoded.matchAll(/\[source:([^\s@[\]]+)@([^\s@[\]]+)\]/gu)) {
+    const tags = policy.resolveAlias ? /\[(?:source|artifact|receipt):([^\s@[\]]+)@([^\s@[\]]+)\]/gu
+      : /\[source:([^\s@[\]]+)@([^\s@[\]]+)\]/gu
+    for (const match of decoded.matchAll(tags)) {
       owns({ id: match[1], version: match[2] })
     }
   }

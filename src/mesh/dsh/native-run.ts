@@ -65,6 +65,7 @@ export class NativeRun {
   readonly wal: ReceiptWal
   readonly dispatch: ReceiptDispatch
   private readonly receipts = new Map<string, Map<string, Claim>>()
+  private readonly taskLeases = new Map<string, string>()
   private readonly permits = new Map<string, string>()
   private readonly tools = new Map<symbol, string>()
   private readonly lifetime = new AbortController()
@@ -95,7 +96,7 @@ export class NativeRun {
     if (!model) throw new Error('model-required')
     this.provider = model.provider
     this.initial = { model: model.model, effort: z.enum(['low', 'medium', 'high', 'max']).catch('medium').parse(model.reasoningEffort) }
-    this.estimate = options.estimate ?? { subtasks: [] }
+    this.estimate = options.estimate ?? this.settings.estimate ?? { subtasks: [] }
     const policy: TaskPolicy = { owns: (actor, ref) => this.owns(actor, ref), now: options.now,
       verify: options.verify ?? (() => false) }
     this.team = new NativeTeam(root, () => host.bridge.agentTeams, id => this.members.get(id)?.id, policy)
@@ -348,6 +349,13 @@ export class NativeRun {
     if (/shell|bash|pwsh|powershell|terminal|exec|command/i.test(name)) throw new Error('write-lease-required')
     if (name === 'mesh_patch' || !/write|edit|patch|rename|move|delete|remove|copy|append|create_file/i.test(name)) return
     if (!this.options.write || !this.permitted(actor, 'workspace', actor)) throw new Error('write-denied')
+    const taskId = this.taskLeases.get(actor)
+    if (taskId) {
+      const service = this.host.bridge.agentTeams
+      const task = service?.isEnabled(this.root) && service.listTasks(this.root).find(t => t.id === taskId)
+      requireLive(task && task.ownerId === this.session(actor) && task.status === 'in_progress'
+        && task.revision === this.kernel.tasks.get(taskId).revision)
+    }
     const paths: string[] = []
     function collect(item: unknown) {
       if (!item || typeof item !== 'object') return
@@ -386,12 +394,12 @@ export class NativeRun {
     const actor = this.checkTool(exec)
     this.tools.set(exec.token, this.reserve(actor, 'tool', { ...empty, derivations: 1 }))
   }
-  async postTool(exec: ToolExecution, result: ToolExecutionResult) {
+  async postTool(exec: ToolExecution, result: ToolExecutionResult, unchanged: boolean) {
     const key = this.tools.get(exec.token)
     if (!key) return
     this.tools.delete(exec.token)
     this.ledger.settle(key, { outcome: result.isError ? 'failed' : 'success', usage: { ...empty, derivations: 1 } })
-    if (result.isError) return
+    if (result.isError || !unchanged || exec.signal.aborted) return
     const actor = this.actor(exec.agent!)
     this.kernel.roster.heartbeat(actor, true)
     let ref: Claim | undefined
@@ -470,7 +478,31 @@ export class NativeRun {
       requireLive(this.permitted(actor, 'task', id))
     }
     check()
-    const row = await this.team.act(agent, actor, action, id, revision, refs, check, signal)
+    const service = this.host.bridge.agentTeams
+    const native = service?.isEnabled(this.root) ? service.listTasks(this.root).find(task => task.id === id) : undefined
+    if (!native || native.revision !== revision) throw new Error('stale-revision')
+    const acquire = action === 'claim' && native.writeScopes.length > 0
+    if (acquire) {
+      requireLive(this.options.write && this.permitted(actor, 'workspace', actor) && !this.taskLeases.has(actor))
+      this.acquire(actor, native.writeScopes)
+      this.taskLeases.set(actor, id)
+    }
+    const release = () => {
+      this.taskLeases.delete(actor)
+      this.leasedPaths.delete(actor)
+      this.kernel.workspaces!.release(actor)
+    }
+    let row
+    try {
+      row = await this.team.act(agent, actor, action, id, revision, refs, check, signal)
+    } catch (error) {
+      if (acquire) release()
+      throw error
+    }
+    if (this.taskLeases.get(actor) === id) {
+      if (action === 'submit') release()
+      if (action === 'renew') this.kernel.workspaces!.renew(actor)
+    }
     this.kernel.tasks.reconcile()
     if (action === 'claim') this.kernel.roster.assign(actor, id)
     if (action === 'verify' && row.owner) this.kernel.roster.assign(row.owner, null)

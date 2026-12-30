@@ -9,7 +9,18 @@ export * from './kernel/index.ts'
 export * from './dsh/native-wiring.ts'
 export type { RunOptions, NativeRun } from './dsh/native-run.ts'
 
+const count = z.int().nonnegative()
+const estimateSchema = z.strictObject({
+  subtasks: z.array(z.strictObject({
+    id: z.string().min(1), ms: z.int().positive(), paths: z.array(z.string()), blockedBy: z.array(z.string()).optional(),
+  })),
+  slots: count.optional(), starts: count.optional(), verification: z.boolean().optional(), ceiling: count.optional(),
+  remainingTokens: count.optional(), tokensPerWorker: count.optional(), remainingMicros: count.optional(),
+  projectedSoloMicros: count.optional(), projectedMeshMicros: count.optional(), maxCostRatioBps: count.optional(),
+  overheadMs: count.optional(), remainingMs: count.optional(),
+})
 const schema = z.strictObject({
+  estimate: estimateSchema.optional(),
   workspaceMode: z.enum(['branch', 'share', 'inherit']).default('branch'),
   degreeCeiling: z.int().min(1).max(8).default(4),
   maxSteps: z.int().nonnegative().default(64),
@@ -73,7 +84,15 @@ export default function meshPreset(ctx: Context) {
   ctx.provide('meshV2Surface', { names: definitions.map(d => d.name) })
   function surface(scope?: object) {
     const agent = ctx.agents.list().find(a => a === scope)
-    return agent && ctx.meshV2.forAgent(agent)?.surface(agent)
+    if (!agent) return
+    const service = ctx.meshV2
+    try {
+      const run = service.forAgent(agent)
+      if (run) return run.surface(agent)
+      if (service.selected(agent) && !service.find(agent.id) && service.settings.estimate) {
+        return selectSurface(service.settings, service.settings.estimate, !!service.bridge.agentTeams?.isEnabled(agent), false)
+      }
+    } catch { return }
   }
   function getAll(scope?: object) { return definitions.slice(0, surface(scope)?.tools.length ?? 0) }
   ctx.tools.include({ getAll, get: (name, scope) => getAll(scope).find(d => d.name === name) })

@@ -269,6 +269,11 @@ export class NativeMesh {
         void run.close()
       }
     })
+    ctx.on('agent/created', async ({ agent }) => {
+      if (this.settings.estimate && agent.session.header.origin !== 'subagent' && this.selected(agent)) {
+        await this.open(agent)
+      }
+    })
     ctx.on('agent/status', ({ agent, status }) => { if (status === 'idle') this.find(agent.id)?.idle(agent.id) })
     ctx.on('agent/disposed', ({ agent }) => {
       const run = this.runs.get(agent.id)
@@ -315,7 +320,12 @@ export class NativeMesh {
     }
     const reason = (e: unknown) => e instanceof Error && e.message === 'evidence-not-owned' ? e.message : 'mesh-denied'
     bridge.onPreTool(async (exec, next) => {
-      try { bound(exec.agent)?.preTool(exec) } catch (error) { return { kind: 'deny', reason: reason(error) } }
+      try { bound(exec.agent)?.preTool(exec) } catch (error) {
+        const run = exec.agent && this.find(exec.agent.id)
+        const actor = exec.agent && run?.members.get(exec.agent.id)
+        if (actor) run?.refusal(actor.id, 'preTool', reason(error))
+        return { kind: 'deny', reason: reason(error) }
+      }
       return next()
     })
     ctx.tools.guard(exec => {
@@ -324,12 +334,11 @@ export class NativeMesh {
     bridge.onPostTool(async (exec, result, next) => {
       const decision = await next()
       try {
-        if (decision.kind === 'accept' && decision.value === undefined && decision.content === undefined) {
-          const run = bound(exec.agent)
-          if (run) {
-            await run.postTool(exec, result)
-            this.publish(run)
-          }
+        const run = bound(exec.agent)
+        if (run) {
+          const unchanged = decision.kind === 'accept' && decision.value === undefined && decision.content === undefined
+          await run.postTool(exec, result, unchanged)
+          this.publish(run)
         }
         return decision
       } catch (error) {
