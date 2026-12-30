@@ -3,7 +3,7 @@ import test from 'node:test'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import {
-  catalog, chooseRoute, ledger, onePost, probe, type Runtime,
+  canRunPaired, catalog, chooseRoute, ledger, onePost, probe, scoreCell, scratchProfile, type Runtime,
 } from '../../../experiments/mesh/live-v3-flash-experiment.ts'
 
 const provider = 'dsh-opencode-go'
@@ -85,5 +85,49 @@ test('bounded smoke runs once, drops raw failure text and does not retry or chan
   assert.equal(result.code, 'FREE_QUOTA')
   assert.equal(result.usage, null)
   assert.equal(result.sane, false)
+  assert.equal(canRunPaired(result), false)
   assert.ok(!JSON.stringify(result).includes('omit'))
+})
+
+test('a successful stream still needs a verified 200 and exact OK before admission', async () => {
+  const llm = { async prepareCall(config: unknown) {
+    return { config, async *stream() {
+      yield { type: 'text-delta', text: 'OK' }
+      yield { type: 'usage', usage }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    } }
+  } } as unknown as Runtime
+  const ok = await probe(llm, route)
+  assert.equal(ok.status, null)
+  assert.equal(canRunPaired(ok), false)
+  assert.deepEqual(ok.usage, ledger(usage))
+  const confirmed = { ...ok, status: 200, posts: 1 }
+  assert.equal(canRunPaired(confirmed), true)
+  assert.equal(canRunPaired({ ...confirmed, sane: false }), false)
+  assert.equal(canRunPaired({ ...confirmed, code: 'FREE_QUOTA' }), false)
+  assert.equal(canRunPaired({ ...confirmed, finish: 'error' }), false)
+})
+
+test('frozen host checks alone score a submitted artifact, and missing usage never lowers the denominator', () => {
+  // A two-state parity machine. Each row gives the next state on a zero or a one.
+  const checks = ['000', '1101', '11'].map(bits => (table: number[][]) =>
+    [...bits].reduce((state, bit) => table[state][Number(bit)], 0) === (bits.split('1').length - 1) % 2)
+  const calls = [ledger(usage), ledger({ ...usage, inputTokens: 150, totalTokens: 204 })]
+  const score = scoreCell([[0, 1], [1, 0]], checks, calls)!
+  assert.equal(score.Y, 3)
+  assert.equal(score.totalTokens, 308)
+  assert.equal(score.yPerMillion, 3e6 / 308)
+  assert.equal(score.hitShare, 80 / 300)
+  assert.equal(scoreCell([[0, 0], [0, 0]], checks, calls)?.Y, 2)
+  assert.equal(scoreCell([], checks, calls)?.Y, 0)
+  assert.equal(scoreCell([], checks, []), null)
+  const partial = scoreCell([[0, 1], [1, 0]], checks, [...calls, null])!
+  assert.equal(partial.totalTokens, null)
+  assert.equal(partial.hitShare, null)
+  assert.equal(partial.yPerMillion, null)
+})
+
+test('internal Desktop launch refuses an absent home or an arbitrary directory before boot', () => {
+  assert.throws(() => scratchProfile(undefined))
+  assert.throws(() => scratchProfile(process.cwd()))
 })
