@@ -1,23 +1,23 @@
 # dsh-ATN 项目协作指南
 
-DeepSeek Harness 的 ATN Agent preset 插件：TypeScript ESM（Node >= 24.9，npm），拓扑层 + 宿主强制保管层。包名 `dsh-atn`，当前 `package.json` 版本为 1.0.0-alpha.1。该版本仍是 legacy WIP 线，CCE/VAF 与旧 ATN 保留用于迁移和对照，autonomous-mesh 另属 draft/实验规格线。
+DeepSeek Harness 的 ATN Agent preset 插件，包名 `dsh-atn`，版本 `0.8.0`，许可证 `LicenseRef-MITNC-1.1`。使用 TypeScript ESM、npm 和 Node `^24.22.3 || >=26.13.1`。Clean-Slate v3 与 Mesh v2 均需显式启用，默认保留 ATN、CCE 和 VAF。DSH `0.4.0-rc.2` 与 `0.4.1-alpha.1` 已验证原生插件管理器安装。Better Sidebar `0.37.0` 是可选 peer，5 个标签按会话条件显示。历史 `autonomous-mesh` 仍属实验规格线。
 
-## 验证快照（主线文档快照 `8183b3b`，2026-12-26；custody 基线 `5c87371`，2026-12-26）
+## 验证快照（0.8.0，2026-12-30）
 
-| 目的 | 命令 | 实测结果 |
+Windows x64，Node `24.24.0`，npm `11.17.0`。详见[发布验证记录](docs/specs/sota-mesh-v2/release-080-verify.md)，含完整命令、安装限制和宿主失败明细。
+
+| 目的 | 命令或范围 | 实测结果 |
 |---|---|---|
-| Custody guard 定向测试 | 主线快照定向 custody tests | ✅ 22/22 通过 |
-| 旧固定/信息边界 | `fixed-context` + `information-boundary` | ✅ 29/29 通过 |
-| 类型检查 | `npm run typecheck` | ✅ 通过 |
-| 生产构建 | `npm run build` | ✅ 通过 |
-| T4 完整切片 | 主线已集成的 Team/任务交接切片 | ⚠️ 15/18 通过，仍有 3 个宿主红灯 |
-| autonomous-mesh 真实模型 benchmark | T6 验收 | 未运行 |
-| 安装依赖 | `npm ci --ignore-scripts` | 本快照未复跑 |
-| 打包发布 tarball | `npm run pack:tarball` | 未复跑 |
-| Sidebar 契约 | `npm run verify:sidebar` | 需 `SIDEBAR_PACKAGE_DIR` 提供精确依赖；本轮未复跑 |
-| 真实 Profile 烟测 | `npm run smoke:profile` | 需可用 DSH Profile；本轮未复跑 |
+| 安装、类型与构建 | `npm ci --ignore-scripts --loglevel=error`、`npm run typecheck`、`npm run build` | 全部退出 0，npm 报告 3 项高危漏洞 |
+| Sidebar | `npm run verify:sidebar`，上游源码及 npm 发布包 | 0.37.0 两路各 5 个标签，含 `dsh-atn:mesh-v3` |
+| 客户端与 Clean-Slate v3 | `npm run test:client`、v3 单元与集成测试 | 234/234、116/116 |
+| 兼容与边界 | Sidebar、v2、固定上下文、信息边界、custody、conformance、适配器与 Flash 回归 | 219/219 |
+| 安装与 Profile | 安装及启动测试、两个 `--offline` 验证脚本 | 13/13，原生管理器 6/6，alpha 离线 Profile 3/3 |
+| Lean 4 | `lake build`、`leanchecker --fresh`、`Audit.lean` | 214 条显式定理（含 12 条私有），审计 1,758 项声明 |
+| 打包 | `npm run pack:tarball` | `dsh-atn-0.8.0.tgz` 共 438 个文件，许可证及 NOTICE 字节一致 |
+| 宿主探针 | HostBridge 与 T1–T4 独立复跑 | HostBridge 8/8，T1 1/4、T2 21/24、T3 12/13、T4 15/18 |
 
-该快照替代基于 `3918dfe` 的旧 typecheck 失败快照。T4 已集成，但完整切片仍保留 3 个宿主红灯，不能据此启用生产 Mesh。未合入该主线快照的其他新分支、benchmark 或 Profile 结果不在本次通过结论内。不得通过改写历史报告、实验归档或期望值来制造通过。
+**Tier B 仍为 `wholeTurnAtomicRollback: false`。** T1–T4 合计 49/59，10 项失败。局部拒绝无法撤回已公开的流、工具副作用或持久记录。不得据此启用生产 Mesh 或宣称全仓 CI 全绿。alpha 宿主与 Sidebar 组合在普通 npm 解析下触发 `ERESOLVE`，离线 Profile 使用既有的固定 peer 回退路径。未运行用户 Profile、T6 真实模型 benchmark 或付费实验。不得通过改写历史报告、实验归档或期望值来制造通过。
 
 ## 目录与规格索引
 
