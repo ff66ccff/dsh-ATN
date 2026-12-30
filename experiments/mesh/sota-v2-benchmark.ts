@@ -21,7 +21,7 @@ const estimate = (size: number) => Math.ceil(size / 4)
 const usage = (tokens: number, requests = 1) => ({ tokens, requests, derivations: 0, childSlots: 0, externalCost: 0 })
 
 // Each job adds one integer translation rule to a single-line JSON registry.
-// Fit from the first example. Acceptance checks the actual result at unseen inputs.
+// Fit all examples. Acceptance checks the actual result at unseen inputs.
 function corpus(scenario: Scenario, seed: number, samples: number) {
   let state = seed
   function next() {
@@ -305,6 +305,7 @@ function cell(row: Row, jobs: Job[], workspace?: ReturnType<typeof initialize>) 
 
   const history: string[] = []
   const files = new Map<string, Registry>()
+  const mergedAt = new Map<string, number>()
   const busy = new Map<string, number>()
   const ready = new Map<string, number>()
   for (const [index, job] of jobs.entries()) {
@@ -339,8 +340,10 @@ function cell(row: Row, jobs: Job[], workspace?: ReturnType<typeof initialize>) 
     let response = 'done: missing@v1'
     if (!injected || kernel) {
       const inherited = blockedBy.length ? results[blockedBy[0]] ?? 0 : 0
-      const { examples: [[x, y]] } = JSON.parse(input)
-      const offset = y - x + inherited
+      const { examples }: { examples: [number, number][] } = JSON.parse(input)
+      const shifts = new Set(examples.map(([x, y]) => y - x))
+      assert.equal(shifts.size, 1)
+      const offset = [...shifts][0] + inherited
       const current: Registry = lane
         ? JSON.parse(readFileSync(join(lane.cwd, path), 'utf8'))
         : files.get(path) ?? {}
@@ -360,7 +363,8 @@ function cell(row: Row, jobs: Job[], workspace?: ReturnType<typeof initialize>) 
       let patch = attempt(base, false)
       if (JSON.stringify(base) !== JSON.stringify(current)) {
         row.conflicts++
-        duration += job.ms
+        // A retry consumes the previous merge, even if its initial attempt finished earlier.
+        duration = Math.max(start + duration, mergedAt.get(path)!) - start + job.ms
         patch = attempt(current, true)
       }
       if (ws && lane) {
@@ -369,6 +373,7 @@ function cell(row: Row, jobs: Job[], workspace?: ReturnType<typeof initialize>) 
         patch = JSON.parse(readFileSync(join(lane.cwd, path), 'utf8'))
       }
       files.set(path, patch)
+      mergedAt.set(path, start + duration)
       results[id] = patch[id]
       if (blockedBy.length && !passes(job, results[id], jobs)) row.corrupt++
     } else if (single) history.push(response)
