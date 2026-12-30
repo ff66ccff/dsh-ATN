@@ -8,12 +8,15 @@
  * @module dsh-atn/config
  */
 import z from '@deepseek-ai/schemastery'
+import type { MeshOptions } from './mesh/preset.ts'
 import { ATN_DOMAIN_NAME, type NetworkLimits } from './schema.ts'
 import { MAX_COLLABORATION_PEERS } from './topology.ts'
 import { SUBSTRATE_DEFAULTS, type SubstrateOptions } from './substrate-options.ts'
 
 /** Plugin configuration of the ATN runtime service. */
 export interface Config extends Partial<SubstrateOptions> {
+  enableMeshV2?: boolean
+  meshV2?: MeshOptions
   /** Host-only incidental collaborator disclosure, frozen per network; defaults to full. */
   peerDisclosure?: NonNullable<NetworkLimits['peerDisclosure']>
   /** Outgoing degree ceiling, 1–8; defaults to eight, above the default 32-node curve value six. */
@@ -58,6 +61,8 @@ export const Config: z<Config> = z.intersect([
     return {}
   }),
   z.object({
+    enableMeshV2: z.boolean().default(false),
+    meshV2: z.any<MeshOptions>(),
     peerDisclosure: z.union(['full', 'coarse', 'minimal']).default('full'),
     substrateEnabled: z.boolean().default(SUBSTRATE_DEFAULTS.substrateEnabled),
     maxSubstrateMessages: z.natural().default(SUBSTRATE_DEFAULTS.maxSubstrateMessages),

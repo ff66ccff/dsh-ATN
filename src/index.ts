@@ -12,6 +12,9 @@ import { assertConfigRelations, Config, type Config as AtnConfig } from './confi
 import { AtnRuntime } from './runtime.ts'
 import { AtnObserver } from './observer.ts'
 import { createHostBridge } from './mesh/dsh/host-bridge.ts'
+import { installMeshV2, meshSettings } from './mesh/preset.ts'
+export { installMeshV2, meshSettings }
+export type { MeshOptions } from './mesh/preset.ts'
 import { MeshObserver } from './mesh/observer.ts'
 
 export { default as CcePlugin } from './cce/index.ts'
@@ -99,6 +102,10 @@ export default class AtnRuntimePlugin extends AtnRuntime {
   constructor(ctx: Context, config: AtnConfig) {
     assertConfigRelations(config)
     super(ctx, config)
+    if (config.enableMeshV2) {
+      const settings = meshSettings(config.meshV2)
+      ctx.inject(['agentPresets', 'sessionProjections', 'systemPrompt'], inner => installMeshV2(inner, settings))
+    }
     ctx.inject(['typert'], inner => { inner.plugin(AtnObserver) })
     ctx.inject(['typert', 'remoteAccess', 'meshObserverSource', 'sessions', 'agentPresets'], inner => {
       createHostBridge(inner).mountControls(MeshObserver)

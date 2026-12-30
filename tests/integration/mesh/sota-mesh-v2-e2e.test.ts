@@ -10,7 +10,7 @@ import TeamService from '@deepseek-ai/dsh-agent-team'
 import * as Connection from '@deepseek-ai/dsh-client-connection'
 import LocalFileSystem from '@deepseek-ai/dsh-fs-local'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
-import { SessionId } from '@deepseek-ai/dsh-session'
+import { PointReads } from './peer-kernel.ts'
 import Subagents from '@deepseek-ai/dsh-subagent'
 import * as Spawn from '@deepseek-ai/dsh-subagent-spawn-in-process'
 import * as Fork from '@deepseek-ai/dsh-subagent-fork-in-process'
@@ -50,6 +50,7 @@ async function setup(t: TestContext, config: MeshOptions = {}, options: RunOptio
   })
   await ctx.plugin(LocalFileSystem)
   await ctx.plugin(WorkingDirectory, { defaultDirectory: repo })
+  await ctx.plugin(PointReads)
   await ctx.plugin(Subagents, { maxDepth: 2 })
   await ctx.plugin(Spawn)
   await ctx.plugin(Fork)

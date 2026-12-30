@@ -16,6 +16,14 @@
       "types": "./lib/index.d.ts",
       "import": "./lib/index.js"
     },
+    "./mesh": {
+      "types": "./lib/mesh/preset.d.ts",
+      "import": "./lib/mesh/preset.js"
+    },
+    "./conformance/mesh/v2": {
+      "types": "./conformance/mesh/v2.d.mts",
+      "import": "./conformance/mesh/v2.mjs"
+    },
     "./cce": {
       "types": "./lib/cce/index.d.ts",
       "import": "./lib/cce/index.js"

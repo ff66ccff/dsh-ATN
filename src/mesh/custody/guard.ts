@@ -16,6 +16,8 @@ export interface CustodyPolicy {
   /** Recheck the live route, grant epoch and audience for all previously read material. */
   current(channel: CustodyChannel): boolean
   owns(claim: Claim, channel: CustodyChannel): boolean
+  /** Only the compact Mesh v2 tools use versioned string aliases in refs. */
+  resolveAlias?(value: string): Claim
 }
 
 const denied = 'evidence-not-owned'
@@ -159,7 +161,11 @@ function inspectClaims(value: unknown, channel: CustodyChannel, policy: CustodyP
         scan(name)
         if (name === 'refs' && !(declarations?.has(item) && record(child) && child.type === 'array')) {
           check(Array.isArray(child))
-          for (const ref of child) owns(reference(ref))
+          for (const ref of child) {
+            if (typeof ref === 'string' && policy.resolveAlias) {
+              try { owns(reference(policy.resolveAlias(ref))) } catch { throw new CustodyRejection() }
+            } else owns(reference(ref))
+          }
         }
         visit(child, name, depth + 1)
       }

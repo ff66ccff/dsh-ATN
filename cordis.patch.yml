@@ -6,6 +6,19 @@
 - insert:
     - id: atn
       name: dsh-atn
+      config:
+        enableMeshV2: false
+        meshV2:
+          workspaceMode: branch
+          degreeCeiling: 4
+          maxSteps: 64
+          maxTokens: 262144
+          tokensPerStep: 4096
+          maxCostMicros: 640000
+          costPerStep: 10000
+          models: []
+          maxCostRatioBps: 15000
+          overheadMs: 0
 - insert:
     - id: preset-atn
       name: '@deepseek-ai/dsh-agent-preset'
