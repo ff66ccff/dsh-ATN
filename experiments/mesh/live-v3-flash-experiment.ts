@@ -1,0 +1,228 @@
+/** Desktop-only opt-in adapter. Invocations are separate so discovery can never spend quota. */
+import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import {
+  copyFileSync, createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync,
+  readdirSync, realpathSync, rmSync, writeFileSync,
+} from 'node:fs'
+import { createRequire } from 'node:module'
+import { homedir } from 'node:os'
+import { dirname, join, relative, resolve } from 'node:path'
+import { finished } from 'node:stream/promises'
+import type LlmRuntime from '@deepseek-ai/dsh-llm'
+import type { GenerateOptions, TokenUsage } from '@deepseek-ai/dsh-llm'
+
+export type Runtime = Pick<LlmRuntime, 'listProviders' | 'listModels' | 'resolveModelInfo' | 'prepareCall'>
+type Route = { provider: string, model: string }
+type Model = { providerId: string, modelId: string, displayName: string,
+  limits: { contextWindow?: number, defaultMaxTokens?: number } }
+const go = 'dsh-opencode-go'
+const free = 'dsh-opencode-free'
+const positive = (x?: number) => Number.isSafeInteger(x) && x! > 0 ? x : undefined
+
+export async function catalog(llm: Runtime) {
+  const rows: Model[] = []
+  for (const { id } of llm.listProviders()) {
+    if (id !== go && id !== free) continue
+    for (const m of await llm.listModels(id)) {
+      if (m.provider !== id || !/^[\w./:-]{1,100}$/.test(m.id)) throw Error('unexpected-model')
+      const info = await llm.resolveModelInfo(id, m.id, AbortSignal.timeout(5000)).catch(() => undefined)
+      rows.push({ providerId: id, modelId: m.id, displayName: m.name, limits: {
+        contextWindow: positive(info?.context?.contextWindow), defaultMaxTokens: positive(info?.defaultMaxTokens),
+      } })
+    }
+  }
+  return rows
+}
+
+export function chooseRoute(rows: Model[]): Route | null {
+  for (const provider of [go, free]) {
+    for (const name of ['hy', 'hunyuan', 'deepseek', '']) {
+      const match = rows.filter(m => m.providerId === provider &&
+        m.modelId.toLowerCase().replace(/-free$/, '').replace(/[-_ .]/g, '').replace('v41', '41') === name + '41flash')
+      if (match.length === 1) return { provider, model: match[0].modelId }
+      if (match.length > 1) return null
+    }
+  }
+  return null
+}
+
+type Ledger = { U: number | null, H: number | null, W: number | null, O: number, totalTokens: number }
+export function ledger(u?: TokenUsage): Ledger | null {
+  if (!u) return null
+  const { inputTokens: input, outputTokens: O, cacheReadTokens: H, cacheWriteTokens: W, totalTokens } = u
+  const total = input + O
+  if (![input, O, H ?? 0, W ?? 0, total, u.reasoningTokens ?? 0].every(n => Number.isSafeInteger(n) && n >= 0) ||
+    !total || (totalTokens !== undefined && totalTokens !== total) || (H ?? 0) + (W ?? 0) > input ||
+    (u.reasoningTokens ?? 0) > O) return null
+  return { U: H === undefined || W === undefined ? null : input - H - W,
+    H: H ?? null, W: W ?? null, O, totalTokens: total }
+}
+
+// Never inspect headers, URL, request body or response body. A second transport attempt is denied.
+export function onePost(send: typeof fetch) {
+  const gate = {
+    status: null as number | null, sent: 0, blocked: 0,
+    fetch: (async (input, init) => {
+      const method = init?.method ?? (input instanceof Request ? input.method : 'GET')
+      if (method.toUpperCase() !== 'POST') return send(input, init)
+      if (gate.sent) { gate.blocked++; throw Error('replay-blocked') }
+      gate.sent++
+      const response = await send(input, { ...init, redirect: 'error' })
+      gate.status = response.status
+      return response
+    }) as typeof fetch,
+  }
+  return gate
+}
+
+function failure(error: unknown) {
+  const f = error as { code?: string, status?: number }
+  return { code: typeof f?.code === 'string' && /^[A-Z][A-Z0-9_]{1,39}$/.test(f.code) ? f.code : 'ERROR',
+    status: positive(f?.status) ?? null }
+}
+
+const user = (text: string): GenerateOptions['messages'][number] => ({ role: 'user', content: [{ type: 'text', text }] })
+async function exchange(llm: Runtime, route: Route, maxTokens: number, messages: GenerateOptions['messages'],
+  tools: GenerateOptions['tools'], signal: AbortSignal) {
+  const prepared = await llm.prepareCall({ ...route, maxTokens }, signal)
+  const c = prepared.config
+  if (c.model !== route.model || c.provider !== route.provider || c.maxTokens !== maxTokens) throw Error('route-drift')
+  let text = '', delta = '', finish = '', code: string | null = null, status: number | null = null
+  let usage: Ledger | null = null
+  for await (const chunk of prepared.stream({ ...c, messages, tools, signal })) {
+    signal.throwIfAborted()
+    if (finish) throw Error('after-finish')
+    if (chunk.type === 'text-delta') delta += chunk.text
+    if (chunk.type === 'block-end' && chunk.block.type === 'text') text += chunk.block.text
+    if (chunk.type === 'usage') usage = ledger(chunk.usage)
+    if (chunk.type === 'finish') {
+      finish = chunk.reason.kind
+      if (chunk.reason.kind === 'error') ({ code, status } = failure(chunk.reason.failure))
+    }
+  }
+  return { text: text || delta, finish: finish || 'missing', usage, code, status,
+    effort: c.reasoningEffort ?? null }
+}
+
+async function guarded<T>(timeoutMs: number, run: (signal: AbortSignal) => Promise<T>) {
+  const original = globalThis.fetch
+  const gate = onePost(original)
+  globalThis.fetch = gate.fetch
+  const signal = AbortSignal.timeout(timeoutMs)
+  const started = performance.now()
+  try {
+    const result = await Promise.race([run(signal), new Promise<never>((_, reject) =>
+      signal.addEventListener('abort', () => reject(Error('timeout')), { once: true }))])
+    return { result, status: gate.status, posts: gate.sent, blocked: gate.blocked, ms: Math.round(performance.now() - started) }
+  } catch (error) {
+    const f = failure(error)
+    return { result: null, status: gate.status ?? f.status, code: signal.aborted ? 'TIMEOUT' : f.code,
+      posts: gate.sent, blocked: gate.blocked, ms: Math.round(performance.now() - started) }
+  } finally { globalThis.fetch = original }
+}
+
+export async function probe(llm: Runtime, route: Route) {
+  const { result, status, code, ...counts } = await guarded(45000, signal =>
+    exchange(llm, route, 64, [user('Reply with OK only.')], [], signal))
+  return { ...route, ...counts, maxTokens: 64, timeoutMs: 45000, status: status ?? result?.status ?? null,
+    code: code ?? result?.code ?? null, finish: result?.finish ?? 'error', usage: result?.usage ?? null,
+    sane: result?.text.trim() === 'OK', characters: result?.text.length ?? 0, effort: result?.effort ?? null }
+}
+
+const desktop = 'D:/DeepSeekDesktop'
+const root = resolve(import.meta.dirname, '../../.artifacts/mesh/live-v3-flash')
+const source = join(homedir(), '.dsh/profiles/desktop')
+
+// Same sort, path separators, framing and exclusions as desktop-flash-runtime-validation.mjs.
+// Opaque file streams go straight to SHA-256. No file content is parsed or returned.
+async function treeHash() {
+  const hash = createHash('sha256')
+  const paths: string[] = []
+  function walk(dir: string) {
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      if (e.name === 'node_modules' || e.name === '.plugin-manager' || e.name.startsWith('.backup-')) continue
+      const file = join(dir, e.name)
+      if (e.isDirectory()) walk(file)
+      if (e.isFile()) paths.push(file)
+    }
+  }
+  walk(source)
+  for (const file of paths.sort()) {
+    hash.update(relative(source, file).replaceAll('\\', '/') + '\0')
+    const stream = createReadStream(file)
+    stream.pipe(hash, { end: false })
+    await finished(stream)
+    hash.update('\0')
+  }
+  return { sha256: hash.digest('hex'), files: paths.length }
+}
+
+function copyTree(from: string, to: string) {
+  mkdirSync(to, { recursive: true })
+  for (const e of readdirSync(from, { withFileTypes: true })) {
+    if (e.name.startsWith('.backup-') || e.name === '.plugin-manager' || e.isSymbolicLink()) continue
+    const src = join(from, e.name), dest = join(to, e.name)
+    if (e.isDirectory()) copyTree(src, dest)
+    if (e.isFile()) copyFileSync(src, dest)
+  }
+}
+
+const save = (name: string, value: unknown) => writeFileSync(join(root, name + '.json'), JSON.stringify(value, null, 2) + '\n')
+const load = (name: string) => JSON.parse(readFileSync(join(root, name + '.json'), 'utf8'))
+async function child(mode: string) {
+  const home = process.env.DSH_HOME!
+  const req = createRequire(join(desktop, 'resources/app.asar/dsh/package.json'))
+  const { runProfile } = req('@deepseek-ai/dsh/lib/profile-boot.js')
+  const { createLaunchEnvironmentSnapshot } = req('@deepseek-ai/dsh-launch-environment')
+  const boot = await runProfile({ profile: 'desktop', patchFiles: [], args: ['--no-open'],
+    environment: createLaunchEnvironmentSnapshot([{ source: 'process', values: process.env }]) })
+  try {
+    const profile = boot.ctx.get('profileContext')
+    if (resolve(profile.dir) !== join(home, 'profiles/desktop') || !profile.startedBundles.includes(go)) {
+      save(mode, { error: 'mount', isolated: resolve(profile.dir) === join(home, 'profiles/desktop'),
+        mounted: profile.startedBundles.includes(go) })
+      return
+    }
+    const llm: Runtime = boot.ctx.get('llm')
+    const models = await catalog(llm)
+    const route = chooseRoute(models)
+    const meta = { node: process.version, mounted: true, isolated: true, models, route }
+    if (mode === 'catalog') { save(mode, { ...meta, inferenceCalls: 0 }); return }
+    if (!route || JSON.stringify(route) !== JSON.stringify(load('catalog').route)) throw Error('catalog-drift')
+    if (mode === 'smoke') save(mode, await probe(llm, route))
+  } finally { await boot.shutdown.shutdown(0) }
+}
+
+async function main(mode: string) {
+  if (!['catalog', 'smoke'].includes(mode)) throw Error('expected --catalog or --smoke')
+  mkdirSync(root, { recursive: true })
+  const scratch = mkdtempSync(join(root, 'scratch-'))
+  const before = await treeHash()
+  save(mode + '-before', before)
+  try {
+    copyTree(source, join(scratch, 'profiles/desktop'))
+    if (mode !== 'catalog') writeFileSync(join(root, mode + '.lock'), '', { flag: 'wx' })
+    const childProcess = spawnSync(join(desktop, 'DeepSeek Harness.exe'),
+      ['--import', 'tsx/esm', import.meta.filename, '--child', mode], {
+        cwd: resolve(import.meta.dirname, '../..'), windowsHide: true, stdio: 'ignore', timeout: 100000,
+        env: { ...process.env, DSH_HOME: scratch, ELECTRON_RUN_AS_NODE: '1' },
+      })
+    console.log({ mode, exit: childProcess.status, signal: childProcess.signal })
+    if (existsSync(join(root, mode + '.json'))) console.log(JSON.stringify(load(mode)))
+    if (childProcess.status !== 0) process.exitCode = 1
+  } finally {
+    const after = await treeHash()
+    const unchanged = before.sha256 === after.sha256
+    save(mode + '-hashes', { before, after, unchanged })
+    console.log({ before, after, unchanged })
+    if (dirname(realpathSync(scratch)) === realpathSync(root)) rmSync(scratch, { recursive: true, maxRetries: 5 })
+    if (!unchanged) throw Error('profile-changed')
+  }
+}
+if (import.meta.main) {
+  if (process.argv[2] === '--child') {
+    try { await child(process.argv[3]); process.exit(0) }
+    catch (error) { save('failure', failure(error)); process.exit(1) }
+  } else await main(process.argv[2]?.slice(2))
+}
