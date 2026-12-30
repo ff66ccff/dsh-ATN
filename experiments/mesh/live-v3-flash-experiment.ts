@@ -7,7 +7,7 @@ import {
 } from 'node:fs'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
-import { dirname, join, relative, resolve } from 'node:path'
+import { basename, dirname, join, relative, resolve } from 'node:path'
 import { finished } from 'node:stream/promises'
 import type LlmRuntime from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions, TokenUsage } from '@deepseek-ai/dsh-llm'
@@ -36,8 +36,8 @@ export async function catalog(llm: Runtime) {
 }
 
 export function chooseRoute(rows: Model[]): Route | null {
-  for (const provider of [go, free]) {
-    for (const name of ['hy', 'hunyuan', 'deepseek', '']) {
+  for (const name of ['hy', 'hunyuan', 'deepseek', '']) {
+    for (const provider of [go, free]) {
       const match = rows.filter(m => m.providerId === provider && (
         m.modelId.toLowerCase().replace(/-free$/, '').replace(/[-_ .]/g, '').replace('v41', '41') === name + '41flash' ||
         (name === 'hy' && /^hy4-flash(-free)?$/.test(m.modelId) && /^hy4\.1 flash( free)?$/i.test(m.displayName))))
@@ -59,6 +59,27 @@ export function ledger(u?: TokenUsage): Ledger | null {
   if (!total || ![U, O, H ?? 0, W ?? 0, sum, total, u.reasoningTokens ?? 0].every(n => Number.isSafeInteger(n) && n >= 0) ||
     sum > total || (complete && sum !== total) || (u.reasoningTokens ?? 0) > O) return null
   return { U, H: H ?? null, W: W ?? null, O, totalTokens: total }
+}
+
+// Only the host supplies checks. A skipped cell has no score or denominator.
+export function scoreCell<T>(artifact: T, checks: readonly ((artifact: T) => boolean)[], calls: readonly (Ledger | null)[]) {
+  if (!calls.length) return null
+  const Y = checks.filter(check => {
+    try { return check(artifact) === true } catch { return false }
+  }).length
+  function sum(key: keyof Ledger) {
+    let n = 0
+    for (const call of calls) {
+      const value = call?.[key]
+      if (value == null) return null
+      n += value
+    }
+    return n
+  }
+  const U = sum('U'), H = sum('H'), W = sum('W'), O = sum('O'), totalTokens = sum('totalTokens')
+  const input = U !== null && H !== null && W !== null ? U + H + W : null
+  return { Y, U, H, W, O, totalTokens, hitShare: input && H !== null ? H / input : null,
+    yPerMillion: totalTokens ? 1e6 * Y / totalTokens : null }
 }
 
 // Never inspect headers, URL, request body or response body. A second transport attempt is denied.
@@ -130,7 +151,8 @@ async function watchFreeWorker() {
       return Reflect.apply(target, self, args)
     },
   })
-  ;(await import('node:module')).syncBuiltinESMExports()
+  const { syncBuiltinESMExports } = await import('node:module')
+  syncBuiltinESMExports()
 }
 
 async function guarded<T>(timeoutMs: number, run: (signal: AbortSignal) => Promise<T>) {
@@ -166,9 +188,22 @@ export async function probe(llm: Runtime, route: Route) {
     sane: result?.text.trim() === 'OK', characters: result?.text.length ?? 0, effort: result?.effort ?? null }
 }
 
+export function canRunPaired(smoke: Awaited<ReturnType<typeof probe>>) {
+  return smoke.status === 200 && smoke.posts === 1 && smoke.blocked === 0 && !smoke.code &&
+    smoke.finish === 'stop' && smoke.sane
+}
+
 const desktop = 'D:/DeepSeekDesktop'
 const root = resolve(import.meta.dirname, '../../.artifacts/mesh/live-v3-flash')
 const source = join(homedir(), '.dsh/profiles/desktop')
+
+export function scratchProfile(home?: string) {
+  if (!home || !/^scratch-[a-zA-Z0-9]{6}$/.test(basename(home)) || dirname(home) !== root ||
+    realpathSync(home) !== home) throw Error('scratch-home-required')
+  const dir = join(home, 'profiles/desktop')
+  if (realpathSync(dir) !== dir) throw Error('scratch-profile-required')
+  return dir
+}
 
 // Same sort, path separators, framing and exclusions as desktop-flash-runtime-validation.mjs.
 // Opaque file streams go straight to SHA-256. No file content is parsed or returned.
@@ -207,8 +242,9 @@ function copyTree(from: string, to: string) {
 const save = (name: string, value: unknown) => writeFileSync(join(root, name + '.json'), JSON.stringify(value, null, 2) + '\n')
 const load = (name: string) => JSON.parse(readFileSync(join(root, name + '.json'), 'utf8'))
 async function child(mode: string) {
+  const dir = scratchProfile(process.env.DSH_HOME)
+  if (mode !== 'catalog' && mode !== 'smoke') throw Error('unknown-mode')
   if (mode !== 'catalog') await watchFreeWorker()
-  const home = process.env.DSH_HOME!
   const req = createRequire(join(desktop, 'resources/app.asar/dsh/package.json'))
   const { runProfile } = req('@deepseek-ai/dsh/lib/profile-boot.js')
   const { createLaunchEnvironmentSnapshot } = req('@deepseek-ai/dsh-launch-environment')
@@ -216,10 +252,10 @@ async function child(mode: string) {
     environment: createLaunchEnvironmentSnapshot([{ source: 'process', values: process.env }]) })
   try {
     const profile = boot.ctx.get('profileContext')
-    if (resolve(profile.dir) !== join(home, 'profiles/desktop') || !profile.startedBundles.includes(go)) {
-      save(mode, { error: 'mount', isolated: resolve(profile.dir) === join(home, 'profiles/desktop'),
+    if (resolve(profile.dir) !== dir || !profile.startedBundles.includes(go)) {
+      save(mode, { error: 'mount', isolated: resolve(profile.dir) === dir,
         mounted: profile.startedBundles.includes(go) })
-      return
+      throw Error('mount')
     }
     const llm: Runtime = boot.ctx.get('llm')
     const models = await catalog(llm)
@@ -228,33 +264,37 @@ async function child(mode: string) {
     const meta = { node: process.version, mounted: true, isolated: true, providers, models, route }
     if (mode === 'catalog') { save(mode, { ...meta, inferenceCalls: 0 }); return }
     if (!route || JSON.stringify(route) !== JSON.stringify(load('catalog').route)) throw Error('catalog-drift')
-    if (mode === 'smoke') save(mode, await probe(llm, route))
+    writeFileSync(join(root, 'smoke.lock'), '', { flag: 'wx' })
+    save(mode, await probe(llm, route))
   } finally { await boot.shutdown.shutdown(0) }
 }
 
 async function main(mode: string) {
   if (!['catalog', 'smoke'].includes(mode)) throw Error('expected --catalog or --smoke')
   mkdirSync(root, { recursive: true })
-  const scratch = mkdtempSync(join(root, 'scratch-'))
+  if (realpathSync(root) !== root) throw Error('unsafe-artifacts')
+  if (mode === 'smoke' && existsSync(join(root, 'smoke.lock'))) throw Error('smoke-already-attempted')
   const before = await treeHash()
   save(mode + '-before', before)
+  const scratch = mkdtempSync(join(root, 'scratch-'))
   try {
     copyTree(source, join(scratch, 'profiles/desktop'))
-    if (mode !== 'catalog') writeFileSync(join(root, mode + '.lock'), '', { flag: 'wx' })
     const childProcess = spawnSync(join(desktop, 'DeepSeek Harness.exe'),
       ['--import', 'tsx/esm', import.meta.filename, '--child', mode], {
         cwd: resolve(import.meta.dirname, '../..'), windowsHide: true, stdio: 'ignore', timeout: 100000,
         env: { ...process.env, DSH_HOME: scratch, ELECTRON_RUN_AS_NODE: '1' },
       })
     console.log({ mode, exit: childProcess.status, signal: childProcess.signal })
-    if (existsSync(join(root, mode + '.json'))) console.log(JSON.stringify(load(mode)))
-    if (childProcess.status !== 0) process.exitCode = 1
+    if (childProcess.status !== 0 || !existsSync(join(root, mode + '.json'))) { process.exitCode = 1; return }
+    const record = load(mode)
+    console.log(JSON.stringify(record))
+    if (mode === 'smoke' && !canRunPaired(record)) process.exitCode = 2
   } finally {
+    if (dirname(realpathSync(scratch)) === realpathSync(root)) rmSync(scratch, { recursive: true, maxRetries: 5 })
     const after = await treeHash()
     const unchanged = before.sha256 === after.sha256
     save(mode + '-hashes', { before, after, unchanged })
     console.log({ before, after, unchanged })
-    if (dirname(realpathSync(scratch)) === realpathSync(root)) rmSync(scratch, { recursive: true, maxRetries: 5 })
     if (!unchanged) throw Error('profile-changed')
   }
 }
