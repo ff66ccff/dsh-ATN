@@ -109,9 +109,9 @@ const recordSchema = z.strictObject({
 })
 type RequestRecord = z.infer<typeof recordSchema>
 
-function messages(materials: Request['materials']): GenerateOptions['messages'] {
+function messages(materials: Request['materials']) {
   const text = JSON.stringify(materials.map(({ id, version, text }) => ({ id, version, text })))
-  return [{ role: 'user', content: [{ type: 'text', text }] }]
+  return [{ role: 'user', content: [{ type: 'text', text }] }] satisfies GenerateOptions['messages']
 }
 
 // 0.4.1's cold reader rejects unknown required top-level events. The log-only
@@ -222,6 +222,15 @@ export async function dispatchReasoning(ctx: Context, options: DriverOptions) {
     signal.throwIfAborted()
     const call = await llm.prepareCall(config, signal)
     if (!isDeepStrictEqual(call.config, config)) throw new Error('prepared-config-changed')
+    if (call.context) {
+      // Pinned DSH output-cap fitting for one system prompt and one user text block.
+      // This checks for runtime rewrites only. Admission uses the host's own input bound.
+      const estimate = Math.ceil(system.length / 4) + Math.ceil(input[0].content[0].text.length / 4) + 12
+      const room = call.context.contextWindow - estimate
+      if (room < maxOutputTokens || (maxOutputTokens > 1024 && room - Math.min(32768, room / 4) < maxOutputTokens)) {
+        throw new Error('context-cap-drift')
+      }
+    }
     const optionsForCall: GenerateOptions = Object.freeze({
       ...call.config, system, messages: input, tools: freeze([]), signal,
     })
@@ -231,39 +240,39 @@ export async function dispatchReasoning(ctx: Context, options: DriverOptions) {
     let finalUsage: TokenUsage | undefined
     let finished = false
     let usage: Usage = { usageCoverage: 'missing' }
+    function reject(code: string): never {
+      controller.abort()
+      throw new AttemptError(code, attemptId, usage)
+    }
     try {
       for await (const chunk of call.stream(optionsForCall)) {
         signal.throwIfAborted()
-        if (finished) throw new Error('stream-after-finish')
-        if (chunk.type === 'tool-call-delta' ||
-          (chunk.type === 'block-start' && chunk.blockType.startsWith('tool-')) ||
-          (chunk.type === 'block-end' && chunk.block.type.startsWith('tool-')) ||
-          (chunk.type === 'finish' && chunk.reason.kind === 'tool-calls')) {
-          controller.abort()
-          throw new Error('unexpected-tool-call')
+        if (finished) reject('stream-after-finish')
+        if (chunk.type === 'tool-call-delta') reject('unexpected-tool-call')
+        if (chunk.type === 'block-start' || chunk.type === 'block-end') {
+          const kind = chunk.type === 'block-start' ? chunk.blockType : chunk.block.type
+          if (kind.startsWith('tool-')) reject('unexpected-tool-call')
+          if (kind !== 'text' && kind !== 'reasoning') reject('unexpected-stream-block')
         }
         if (chunk.type === 'usage') finalUsage = { ...chunk.usage }
         if (chunk.type === 'block-end' && chunk.block.type === 'text') {
           text += chunk.block.text
-          if (text.length > 131072) throw new Error('invalid-candidate')
+          if (text.length > 131072) reject('invalid-candidate')
         }
         if (chunk.type === 'finish') {
-          if (chunk.reason.kind !== 'stop') throw new Error('unsuccessful-finish')
+          try { usage = normalizeUsage(finalUsage) } catch { reject('invalid-usage') }
+          if (chunk.reason.kind === 'tool-calls') reject('unexpected-tool-call')
+          if (chunk.reason.kind !== 'stop') reject('unsuccessful-finish')
           finished = true
         }
       }
       signal.throwIfAborted()
-      if (!finished) throw new Error('missing-finish')
-      usage = normalizeUsage(finalUsage)
-      return { opId, attemptId, reservationId, candidate: parseCandidate(text), usage }
     } catch (error) {
-      controller.abort()
-      if (finished) {
-        try { usage = normalizeUsage(finalUsage) } catch { /* Unreconciled counters stay missing. */ }
-      }
-      const code = error instanceof Error && /^(unexpected-tool-call|invalid-candidate|invalid-usage(-total)?|unsuccessful-finish|missing-finish|stream-after-finish)$/.test(error.message)
-        ? error.message : 'stream-failed'
-      throw new AttemptError(code, attemptId, usage)
+      if (error instanceof AttemptError) throw error
+      reject('stream-failed')
     }
+    if (!finished) reject('missing-finish')
+    try { return { opId, attemptId, reservationId, candidate: parseCandidate(text), usage } }
+    catch { return reject('invalid-candidate') }
   }
 }

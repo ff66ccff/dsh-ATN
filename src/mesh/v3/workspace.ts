@@ -32,7 +32,7 @@ function prefix(path: string) {
   const root = normalized.match(/^(?:[a-z]:)?\//)?.[0] ?? ''
   const tail = normalized.slice(root.length)
   if (root && !tail) return root
-  const parts = segments(tail, true)
+  const parts = segments(tail.replace(/\/$/, ''), true)
   const glob = parts.findIndex(part => /[*?[\]{}!()]/u.test(part))
   return root + parts.slice(0, glob < 0 ? parts.length : glob).map(p => p + '/').join('')
 }
@@ -291,6 +291,7 @@ export function runFrozenChecks(w: CandidateWorktree, review?: MergeCandidate) {
     mkdirSync(root)
     git(w.root, ['read-tree', tree], index)
     git(w.root, ['checkout-index', '--all', '--prefix=' + root.replaceAll('\\', '/') + '/'], index)
+    if (s.checks.files.some(path => !existsSync(join(root, path)))) throw new Error('missing-verifier')
     passed = s.checks.verify(root)
   } catch { throw new Error('check-unavailable') }
   finally { rmSync(scratch, { recursive: true, force: true, maxRetries: 3 }) }
@@ -311,6 +312,7 @@ export function commitReviewedIntegration(w: CandidateWorktree, approval: MergeC
     'commit-tree', review.tree, '-p', review.target, '-p', review.head, '-m', 'Reviewed mesh integration',
   ])
   for (const path of review.paths) verify(s, w, path)
+  if (candidateHead(w, s) !== review.head) throw new Error('stale-review')
   git(s.repo, ['update-ref', '--no-deref', w.integrationRef, merged, review.target])
   s.merged = review.head
   s.checked = undefined
@@ -321,7 +323,7 @@ export function disposeCandidateWorktree(w: CandidateWorktree) {
   const s = state(w)
   requireClean(w.root)
   const head = git(w.root, ['rev-parse', 'HEAD'])
-  if (head !== w.base && head !== s.merged) throw new Error('unmerged-worktree')
+  if (head !== s.head || (head !== w.base && head !== s.merged)) throw new Error('unmerged-worktree')
   if (s.merged) git(s.repo, ['merge-base', '--is-ancestor', s.merged, w.integrationRef])
   git(s.repo, ['worktree', 'remove', '--', w.root])
   live.delete(w)
