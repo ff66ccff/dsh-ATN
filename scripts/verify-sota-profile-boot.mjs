@@ -144,7 +144,7 @@ export async function installPeers(install) {
 
 // The worker is copied beside the fresh node_modules. Nothing from DSH or the
 // consumer is imported until the network and model traps are in place.
-async function guardOffline() {
+export async function guardOffline() {
   const counters = { networkAttempts: 0, modelCalls: 0 }
   function blocked() {
     counters.networkAttempts++
@@ -170,7 +170,7 @@ async function guardOffline() {
   return { servers, counters, LlmRuntime }
 }
 
-async function readRuntime(ctx, profile, LlmRuntime) {
+export async function readRuntime(ctx, profile, LlmRuntime) {
   assert.equal(ctx.profileContext.home, process.env.DSH_HOME)
   assert.equal(ctx.profileContext.dir, profile.dir)
   assert.ok(ctx.llm instanceof LlmRuntime)
@@ -282,7 +282,7 @@ async function boot(mode, LlmRuntime) {
 
 // Load the published browser factory through the Harness module-table ABI. Only
 // slots, locale, connection, UI primitives and the session list use fixtures.
-async function registerClient(counters) {
+export async function registerClient(counters, client = 'dsh-atn/client') {
   const { Context } = await import('@deepseek-ai/cordis')
   const { JSDOM } = await import('jsdom')
   const { createBetterSidebarService, createSidebarStore } = await import('./registry.mjs')
@@ -304,7 +304,7 @@ async function registerClient(counters) {
       plugin = factory(name => name.startsWith('@deepseek-ai/dsh-client-ui-primitives')
         ? require('./primitives.cjs') : require(name))
     } }
-    await import('dsh-atn/client')
+    await import(client)
     assert.equal(typeof plugin.apply, 'function')
     ctx.provide('betterSidebar', service)
     ctx.provide('slots', { inject: (_key, callback) => ctx.effect(callback), register: () => () => {} })
@@ -416,7 +416,7 @@ async function sidebarCheck(npm, provider) {
   return { basis: contract.declarationBasis, declarationSha256: contract.declarationSha256, registry }
 }
 
-async function bundleRegistry(dir, packageDir) {
+export async function bundleRegistry(dir, packageDir) {
   const { build } = await import('esbuild')
   const primitives = resolve('tests/client/modal-fixture.tsx')
   const options = { platform: 'node', bundle: true, jsx: 'automatic', packages: 'external', logLevel: 'silent' }
