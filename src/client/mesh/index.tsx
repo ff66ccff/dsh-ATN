@@ -1,6 +1,7 @@
 /** Native Mesh tab. Keep the legacy observer isolated from v2 controls. */
 import { useEffect, useRef, useSyncExternalStore } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
+import { fiberIsLive } from '../../cordis-lifecycle.ts'
 import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
@@ -74,7 +75,7 @@ function registerFallback(ctx: Context) {
       bound.effect(() => {
         hasSidebar = true
         sync()
-        return () => { hasSidebar = false; if (inner.fiber.isLive) sync() }
+        return () => { hasSidebar = false; if (fiberIsLive(inner.fiber)) sync() }
       }, 'mesh: suppress fallback')
     })
     inner.effect(() => {

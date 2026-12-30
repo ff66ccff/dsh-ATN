@@ -23,9 +23,11 @@ test('manifest follows the fixed latest Sidebar source version', () => {
 })
 
 test('root and isolated host lockfiles select the same native DSH generation', async () => {
-  assert.equal(project.engines.dsh, '>=0.4.1-alpha.1 <0.5.0')
+  assert.equal(project.engines.dsh, '0.4.0-rc.2 || >=0.4.1-alpha.1 <0.5.0')
   assert.equal(project.engines.node, '^24.22.3 || >=26.13.1')
-  assert.equal(project.dependencies['@deepseek-ai/schemastery'], '3.21.1-alpha.1')
+  assert.equal(project.dependencies['@deepseek-ai/schemastery'], undefined)
+  assert.equal(project.peerDependencies['@deepseek-ai/schemastery'], '3.21.0 || 3.21.1-alpha.1')
+  assert.equal(project.devDependencies['@deepseek-ai/schemastery'], '3.21.1-alpha.1')
   for (const [key, range] of Object.entries(project.peerDependencies)) {
     if (key.startsWith('@deepseek-ai/dsh-')) assert.equal(range, project.engines.dsh, key)
   }

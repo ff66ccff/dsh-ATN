@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useSyncExternalStore } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
+import { fiberIsLive } from '../../cordis-lifecycle.ts'
 import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
@@ -71,7 +72,7 @@ export function registerMeshV3Sidebar(ctx: Context): void {
     function sync() {
       const list = sessions.getSnapshot()
       const next = new Map<string, number>()
-      if (host.fiber.isLive) {
+      if (fiberIsLive(host.fiber)) {
         for (const id of list.ids ?? Object.keys(list.byId)) {
           if (eligible(list, id)) next.set(id, members.get(id) ?? ++generation)
         }

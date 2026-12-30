@@ -7,6 +7,7 @@
  * @module dsh-atn
  */
 import { Service, type Context } from '@deepseek-ai/cordis'
+import { fiberIsLive } from './cordis-lifecycle.ts'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import { assertConfigRelations, Config, type Config as AtnConfig } from './config.ts'
 import { AtnRuntime } from './runtime.ts'
@@ -123,7 +124,7 @@ export default class AtnRuntimePlugin extends AtnRuntime {
     // their first agent as soon as this plugin loads. Only join a live sibling.
     const { parent } = this.ctx.fiber
     for (const loop of this.ctx.registry.get(AgentLoop)?.fibers ?? []) {
-      if (loop.parent === parent && loop.isLive) await loop.await()
+      if (loop.parent === parent && fiberIsLive(loop)) await loop.await()
     }
   }
 }
