@@ -207,3 +207,22 @@ test('edge costs include repeated reads, encoding and conditional fetch, cutoff 
   assert.deepEqual(chooseEdge({ ...edge, full: 3, reads: 2 }), { mode: 'push', tokens: 6 })
   assertCutoffs(cutoffs())
 })
+
+test('independent trace totals cover historical outputs and unmeasured probes stay absent', () => {
+  const rows = runBenchmark({ samples: 8, scenarios: ['atomic', 'faults'], audit(r, trace) {
+    let input = 0, bytes = 0
+    for (const e of trace.events) {
+      bytes += Buffer.byteLength(e.text ?? '')
+      if (e.kind === 'call') {
+        input += Math.ceil(bytes / 4)
+        bytes = 0
+      }
+    }
+    assert.equal(r.outputTokens, r.tokens - input)
+    assert.equal(r.workTokens, r.tokens - (r.scenario === 'faults' ? (3 - r.deniedSteps) * 800 : 0))
+    assert.equal(r.logicalDenials, null)
+    assert.equal(r.staleRejected, null)
+  } })
+  assert.deepEqual(summarize(rows.filter(r => r.scenario === 'fleet')), [])
+  assert.deepEqual(summarize(rows.filter(r => r.arm === solo)).map(r => r.arm), [solo])
+})
