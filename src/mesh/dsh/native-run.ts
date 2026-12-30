@@ -308,7 +308,8 @@ export class NativeRun {
       const counts = usage ? [usage.inputTokens, usage.outputTokens, usage.cacheReadTokens ?? 0, usage.cacheWriteTokens ?? 0] : []
       const measured = counts.reduce((sum, count) => sum + count, 0)
       const tokens = usage ? usage.totalTokens ?? measured : tokensPerStep
-      if (counts.some(n => !Number.isSafeInteger(n) || n < 0) ||
+      // Validate the reasoning breakdown without adding it to output a second time.
+      if ([...counts, usage?.reasoningTokens ?? 0].some(n => !Number.isSafeInteger(n) || n < 0) ||
         !Number.isSafeInteger(tokens) || tokens < measured || tokens > tokensPerStep) {
         this.stopBarrierActive = true
         this.ledger.settle(permit, { outcome: 'unknown' })
