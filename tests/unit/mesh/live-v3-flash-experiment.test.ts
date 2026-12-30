@@ -1,0 +1,69 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import {
+  catalog, chooseRoute, ledger, onePost, probe, type Runtime,
+} from '../../../experiments/mesh/live-v3-flash-experiment.ts'
+
+const provider = 'dsh-opencode-go'
+const model = 'deepseek-v4.1-flash'
+const route = { provider, model }
+const usage = { inputTokens: 100, cacheReadTokens: 40, cacheWriteTokens: 10, outputTokens: 4, totalTokens: 104 }
+
+test('catalog projects only public fields, no preparation, exact Go before free and HY before DeepSeek', async () => {
+  const llm = {
+    listProviders: () => [{ id: provider }, { id: 'unrelated' }],
+    listModels: async (id: string) => {
+      assert.equal(id, provider)
+      return [{ provider, id: model, name: 'Flash', extra: 'omit' }]
+    },
+    resolveModelInfo: async () => ({ context: { contextWindow: 8192 }, defaultMaxTokens: 1000 }),
+  } as unknown as Runtime
+  const rows = await catalog(llm)
+  assert.deepEqual(rows, [{ providerId: provider, modelId: model, displayName: 'Flash',
+    limits: { contextWindow: 8192, defaultMaxTokens: 1000 } }])
+  const free = { ...rows[0], providerId: 'dsh-opencode-free', modelId: model + '-free' }
+  const hy = { ...rows[0], modelId: 'hy-4.1-flash' }
+  assert.deepEqual(chooseRoute([free, ...rows]), route)
+  assert.deepEqual(chooseRoute([...rows, hy]), { provider, model: hy.modelId })
+  assert.equal(chooseRoute([{ ...hy, modelId: 'hy-4.1-flash-lite' }]), null)
+})
+
+test('aggregate prompt counts are split once, missing or contradictory counters stay unknown', () => {
+  assert.deepEqual(ledger(usage), { U: 50, H: 40, W: 10, O: 4, totalTokens: 104 })
+  assert.equal(ledger(undefined), null)
+  assert.equal(ledger({ ...usage, totalTokens: 99 }), null)
+  assert.equal(ledger({ ...usage, cacheReadTokens: 99 }), null)
+  assert.deepEqual(ledger({ inputTokens: 10, outputTokens: 2, totalTokens: 12 }),
+    { U: null, H: null, W: null, O: 2, totalTokens: 12 })
+})
+
+test('one-shot guard counts only one outbound POST, captures status and blocks automatic replay', async () => {
+  let sent = 0
+  const gate = onePost(async () => { sent++; return new Response(null, { status: 429 }) })
+  await gate.fetch('https://fixture.invalid/', { method: 'POST' })
+  await assert.rejects(gate.fetch('https://fixture.invalid/', { method: 'POST' }))
+  assert.equal(sent, 1)
+  assert.equal(gate.status, 429)
+})
+
+test('bounded smoke runs once, drops raw failure text and does not retry or change route', async () => {
+  let prepared = 0, streams = 0
+  const llm = { async prepareCall(config: unknown, signal: AbortSignal) {
+    prepared++
+    assert.deepEqual(config, { ...route, maxTokens: 64 })
+    assert.ok(signal instanceof AbortSignal)
+    return { config, async *stream(options: { tools: unknown[] }) {
+      streams++
+      assert.deepEqual(options.tools, [])
+      yield { type: 'finish', reason: { kind: 'error', failure: { code: 'FREE_QUOTA', status: 429, message: 'omit' } } }
+    } }
+  } } as unknown as Runtime
+  const result = await probe(llm, route)
+  assert.equal(prepared, 1)
+  assert.equal(streams, 1)
+  assert.equal(result.status, 429)
+  assert.equal(result.code, 'FREE_QUOTA')
+  assert.equal(result.usage, null)
+  assert.equal(result.sane, false)
+  assert.ok(!JSON.stringify(result).includes('omit'))
+})
