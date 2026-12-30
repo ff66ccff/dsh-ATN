@@ -2,7 +2,8 @@ import { createHash, randomBytes } from 'node:crypto'
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
 import { z } from 'zod'
 
-const id = z.string().trim().min(1).refine(s => !s.includes('\0'))
+const opaque = z.string().refine(s => s.trim().length > 0 && !s.includes('\0'))
+const id = opaque.refine(s => s === s.trim())
 const natural = z.int().nonnegative()
 const positive = z.int().positive()
 const budget = z.strictObject({ tokens: natural, microUsd: natural, requests: natural })
@@ -22,7 +23,7 @@ const dependency = z.strictObject({
   verdict: z.enum(['checked', 'integrated', 'accepted']),
 })
 const storePlan = z.strictObject({
-  attemptId: id, audience: id, payloadDigest: id, route: id, priceVersion: id,
+  attemptId: id, audience: id, payloadDigest: opaque, route: id, priceVersion: id,
   outputLimit: positive, expiry: positive, max: budget, unheldMandatoryTail: budget,
   work: z.array(z.strictObject({ workId: id, rev: positive })).min(1),
 })
@@ -52,6 +53,7 @@ export type StoreAuthorization = {
   runId: string
   action: 'create' | 'control' | 'admit' | 'dispatch' | 'lease' | 'settle' | 'release' | 'verify'
     | 'receipt' | 'recover' | 'reconcile' | 'drain' | 'view'
+  opId?: string
   plan?: StorePlan
   viewer?: ViewerScope
   verdict?: Verdict
@@ -390,6 +392,15 @@ export class AuthorityStore {
   }
 
   private refresh(runId: string) {
+    // Retire derived evidence without editing its history. Rev bumps invalidate every
+    // downstream verdict, even one that was about to accept an already integrated tree.
+    this.exec(`WITH RECURSIVE stale(workId) AS (
+        SELECT w.workId FROM work_items w WHERE w.runId=? AND w.state IN ('submitted','accepted')
+          AND ${missingDependency}
+        UNION SELECT d.workId FROM work_dependencies d JOIN stale s ON s.workId=d.predecessor WHERE d.runId=?
+      ) UPDATE work_items SET state='blocked',rev=rev+1
+      WHERE runId=? AND state IN ('submitted','accepted') AND workId IN (SELECT workId FROM stale)`,
+      runId, runId, runId)
     this.exec(`UPDATE work_items AS w SET state=CASE WHEN ${missingDependency} THEN 'blocked' ELSE 'ready' END
       WHERE w.runId=? AND w.state IN ('blocked','ready')`, runId)
   }
@@ -433,8 +444,10 @@ export class AuthorityStore {
       const item = this.getArtifact(runId, artifactId, version)
       if (item.invalidated) return
       this.event(run, 'invalidated', item.scope, { artifactId, version })
-      this.exec(`UPDATE work_items SET state='ready' WHERE runId=? AND workId=? AND rev=?
-        AND state IN ('submitted','accepted')`, runId, item.workId, item.workRev)
+      if (item.status !== 'failed_check') {
+        this.exec(`UPDATE work_items SET state='ready' WHERE runId=? AND workId=? AND rev=?
+          AND state IN ('submitted','accepted')`, runId, item.workId, item.workRev)
+      }
       this.refresh(runId)
     })
   }
@@ -474,7 +487,7 @@ export class AuthorityStore {
     const { attemptId, max, unheldMandatoryTail, audience, payloadDigest, expiry } = plan
     const binding = hash([runId, plan])
     return this.write(() => {
-      this.allow({ runId, action: 'admit', plan })
+      this.allow({ runId, action: 'admit', plan, opId })
       const prior = this.one<{ attemptId: string, binding: string }>(
         'SELECT attemptId,binding FROM outbox WHERE opId=?', opId)
       if (prior) {
@@ -542,7 +555,7 @@ export class AuthorityStore {
     this.write(() => {
       const attempt = this.getAttempt(attemptId)
       const run = this.getRun(attempt.runId)
-      this.allow({ runId: run.runId, action: 'dispatch', plan: attempt.plan })
+      this.allow({ runId: run.runId, action: 'dispatch', plan: attempt.plan, opId: attempt.opId })
       check(attempt.epoch === run.epoch, 'epoch-conflict')
       check(attempt.state === 'reserved', 'not-reserved')
       this.live(run, attempt, attempt.fence)
@@ -680,7 +693,7 @@ export class AuthorityStore {
       check(row, 'op-missing')
       const attempt = this.getAttempt(row.attemptId)
       const run = this.getRun(attempt.runId)
-      this.allow({ runId: run.runId, action: 'receipt', plan: attempt.plan, receipt })
+      this.allow({ runId: run.runId, action: 'receipt', plan: attempt.plan, receipt, opId })
       check(attempt.epoch === run.epoch, 'epoch-conflict')
       if (attempt.receipt === receipt) return
       check((receipt === 'recipient_read' && attempt.receipt === 'effect_confirmed') ||
