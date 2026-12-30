@@ -7,30 +7,53 @@ import {
 } from '../../../experiments/mesh/live-v3-flash-experiment.ts'
 
 const provider = 'dsh-opencode-go'
-const model = 'deepseek-v4.1-flash'
+const model = 'hy-4.1-flash'
 const route = { provider, model }
 const usage = { inputTokens: 50, cacheReadTokens: 40, cacheWriteTokens: 10, outputTokens: 4, totalTokens: 104 }
 
-test('catalog projects only public fields, no preparation, exact Go before free and HY before DeepSeek', async () => {
+test('paid catalog ignores Free before even listing models and projects only public fields', async () => {
   const llm = {
-    listProviders: () => [{ id: provider }, { id: 'unrelated' }],
+    listProviders: () => [{ id: 'dsh-opencode-free' }, { id: provider }, { id: 'unrelated' }],
     listModels: async (id: string) => {
       assert.equal(id, provider)
-      return [{ provider, id: model, name: 'Flash', extra: 'omit' }]
+      return [{ provider, id: model, name: 'Flash', extra: 'omit' },
+        { provider, id: 'hy4-flash-free', name: 'Hy4.1 flash Free' }]
     },
     resolveModelInfo: async () => ({ context: { contextWindow: 8192 }, defaultMaxTokens: 1000 }),
   } as unknown as Runtime
   const rows = await catalog(llm)
   assert.deepEqual(rows, [{ providerId: provider, modelId: model, displayName: 'Flash',
     limits: { contextWindow: 8192, defaultMaxTokens: 1000 } }])
-  const free = { ...rows[0], providerId: 'dsh-opencode-free', modelId: model + '-free' }
-  const hy = { ...rows[0], modelId: 'hy-4.1-flash' }
-  assert.deepEqual(chooseRoute([free, ...rows]), route)
-  assert.deepEqual(chooseRoute([...rows, hy]), { provider, model: hy.modelId })
-  const alias = { ...free, modelId: 'hy4-flash-free', displayName: 'Hy4.1 flash Free' }
-  assert.deepEqual(chooseRoute([free, alias]), { provider: alias.providerId, model: alias.modelId })
-  assert.equal(chooseRoute([{ ...alias, displayName: 'Hy4 flash Free' }]), null)
-  assert.equal(chooseRoute([{ ...hy, modelId: 'hy-4.1-flash-lite' }]), null)
+})
+
+test('only unambiguous paid HY 4.1 is admissible, even if only Free or paid DeepSeek registers', () => {
+  const hy = { providerId: provider, modelId: model, displayName: 'HY 4.1 Flash', limits: {} }
+  const alias = { ...hy, modelId: 'hy4-flash', displayName: 'Hy4.1 flash' }
+  const denied = [
+    { ...hy, providerId: 'dsh-opencode-free' },
+    { ...hy, modelId: model + '-free' },
+    { ...alias, modelId: 'hy4-flash-free', displayName: 'Hy4.1 flash Free' },
+    { ...hy, displayName: 'HY 4.1 Flash Free' },
+    { ...hy, modelId: 'deepseek-v4.1-flash' },
+    { ...alias, displayName: 'Hy4 flash' },
+    { ...hy, modelId: 'hy-4.1-flash-lite' },
+  ]
+  for (const row of denied) assert.equal(chooseRoute([row]), null)
+  assert.deepEqual(chooseRoute([...denied, hy]), route)
+  assert.deepEqual(chooseRoute([alias]), { provider, model: alias.modelId })
+  assert.equal(chooseRoute([hy, alias]), null)
+})
+
+test('direct smoke and paired admission reject forbidden routes before prepareCall', async () => {
+  let prepared = 0
+  const llm = { async prepareCall() { prepared++; throw Error() } } as unknown as Runtime
+  for (const bad of [{ provider: 'dsh-opencode-free', model }, { provider, model: model + '-free' },
+    { provider, model: 'deepseek-v4.1-flash' }]) {
+    await assert.rejects(probe(llm, bad), /paid-hy-required/)
+    assert.equal(canRunPaired({ ...bad, status: 200, posts: 1, blocked: 0, code: null,
+      finish: 'stop', sane: true, usage: ledger(usage) } as Awaited<ReturnType<typeof probe>>), false)
+  }
+  assert.equal(prepared, 0)
 })
 
 test('0.4.1 TokenUsage uses disjoint counters, including when cache hits exceed uncached input', () => {
@@ -46,20 +69,33 @@ test('0.4.1 TokenUsage uses disjoint counters, including when cache hits exceed 
   assert.equal(ledger({ inputTokens: 10, outputTokens: 2 }), null)
 })
 
+const paidEndpoint = 'https://opencode.ai/inference/go/v1/chat/completions'
+test('transport refuses Free, redirects and unrelated endpoints before consuming allowance', async () => {
+  let sent = 0
+  const gate = onePost(async (_, init) => { sent++; assert.equal(init?.redirect, 'error'); return new Response() })
+  for (const url of ['https://opencode.ai/inference/v1/chat/completions', 'https://fixture.invalid/']) {
+    await assert.rejects(gate.fetch(url, { method: 'POST' }))
+  }
+  assert.equal(sent, 0)
+  await gate.fetch(paidEndpoint, { method: 'POST' })
+  assert.equal(sent, 1)
+})
+
 test('one-shot guard counts only one outbound POST, captures status and blocks automatic replay', async () => {
   let sent = 0
   const gate = onePost(async () => { sent++; return new Response(null, { status: 429 }) })
-  await gate.fetch('https://fixture.invalid/', { method: 'POST' })
-  await assert.rejects(gate.fetch('https://fixture.invalid/', { method: 'POST' }))
+  await gate.fetch(paidEndpoint, { method: 'POST' })
+  await assert.rejects(gate.fetch(paidEndpoint, { method: 'POST' }))
   assert.equal(sent, 1)
   assert.equal(gate.status, 429)
 })
 
-test('a Free worker outside dispatch may fetch metadata but cannot POST', async () => {
+test('outside dispatch only paid model metadata is allowed', async () => {
   let calls = 0
   const gate = onePost(async () => { calls++; return new Response(null) }, null)
-  await gate.fetch('https://fixture.invalid/')
-  await assert.rejects(gate.fetch('https://fixture.invalid/', { method: 'POST' }))
+  await gate.fetch('https://opencode.ai/inference/go/v1/models')
+  await assert.rejects(gate.fetch('https://opencode.ai/inference/v1/models'))
+  await assert.rejects(gate.fetch(paidEndpoint, { method: 'POST' }))
   assert.equal(calls, 1)
 })
 
@@ -77,14 +113,14 @@ test('a late preparation cannot start a stream after the 45 second deadline', as
   assert.equal(result.code, 'TIMEOUT')
 })
 
-test('separate Free workers share one dispatch allowance and publish only HTTP status', async t => {
+test('separate dispatch gates share one allowance and publish only HTTP status', async t => {
   mkdirSync('.artifacts/mesh', { recursive: true })
   const dir = mkdtempSync('.artifacts/mesh/gate-')
   t.after(() => rmSync(dir, { recursive: true }))
   const marker = join(dir, 'probe')
   const send = async () => new Response(null, { status: 200 })
-  await onePost(send, marker).fetch('https://fixture.invalid/', { method: 'POST' })
-  await assert.rejects(onePost(send, marker).fetch('https://fixture.invalid/', { method: 'POST' }))
+  await onePost(send, marker).fetch(paidEndpoint, { method: 'POST' })
+  await assert.rejects(onePost(send, marker).fetch(paidEndpoint, { method: 'POST' }))
   assert.equal(readFileSync(marker, 'utf8'), '200')
 })
 
@@ -125,6 +161,7 @@ test('a successful stream still needs a verified 200 and exact OK before admissi
   assert.deepEqual(ok.usage, ledger(usage))
   const confirmed = { ...ok, status: 200, posts: 1 }
   assert.equal(canRunPaired(confirmed), true)
+  assert.equal(canRunPaired({ ...confirmed, usage: null }), false)
   assert.equal(canRunPaired({ ...confirmed, sane: false }), false)
   assert.equal(canRunPaired({ ...confirmed, code: 'FREE_QUOTA' }), false)
   assert.equal(canRunPaired({ ...confirmed, finish: 'error' }), false)
