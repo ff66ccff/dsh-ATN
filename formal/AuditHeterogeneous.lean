@@ -10,7 +10,7 @@ run_cmd do
   let some idx := env.getModuleIdx? `Mesh.HeterogeneousTokenOpt
     | throwError "routing module not loaded"
   let allowed := #[`propext, `Classical.choice, `Quot.sound]
-  let mut checked := 0
+  let mut checked : Nat := 0
   for (name, info) in env.constants do
     unless env.getModuleIdxFor? name == some idx do continue
     if info.isAxiom then throwError "unexpected axiom {name}"
@@ -24,10 +24,14 @@ open Mesh.HeterogeneousTokenOpt
 
 #print axioms rate_lt_iff
 #print axioms rate_le_iff
+#print axioms network_optimal_iff
 #print axioms maximize_spec
 #print axioms fleet_optimum
 #print axioms routing_optimal_iff
 #print axioms policy_loss_iff
+#print axioms avoidable_waste
+#print axioms tier_switch_iff
+#print axioms heterogeneous_strict
 #print axioms optimal_price_iff
 #print axioms optimal_policy
 #print axioms mixture_bound
@@ -41,6 +45,7 @@ open Mesh.HeterogeneousTokenOpt
 #print axioms precision_gain
 #print axioms verifier_bound_iff
 #print axioms decorrelated_gain
+#print axioms prefix_monotone
 #print axioms prefix_gain
 #print axioms prefix_multiplier
 #print axioms kernel_gain
