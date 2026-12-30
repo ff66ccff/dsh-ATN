@@ -236,3 +236,32 @@ test('last-moment lease revocation and a real update-ref CAS race both block pub
   assert.equal(f.run('rev-parse', w.integrationRef), other)
   assert.ok(existsSync(w.root))
 })
+
+test('directory markers overlap descendants', () => {
+  assert.equal(resourcesOverlap({ writes: ['src/'] }, { writes: ['src\\nested\\a'] }), true)
+})
+
+test('a missing declared verifier cannot grant approval', t => {
+  const f = fixture(t)
+  const w = f.create({ checks: { version: 'v1', files: ['absent'], verify: () => true } })
+  f.edit(w)
+  const review = computeMergeCandidate(w)
+  assert.throws(() => runFrozenChecks(w, review), /check-unavailable/)
+  assert.throws(() => commitReviewedIntegration(w, review), /unchecked/)
+})
+
+test('the final gate cannot leave dirty edits behind an otherwise valid approval', t => {
+  const f = fixture(t)
+  let drift = false
+  const w = f.create({ verifyLease: probe => {
+    if (drift) writeFileSync(join(probe.root, 'src/b'), 'dirty\n')
+    return true
+  } })
+  f.edit(w)
+  const review = computeMergeCandidate(w)
+  runFrozenChecks(w, review)
+  drift = true
+  assert.throws(() => commitReviewedIntegration(w, review), /dirty|stale/)
+  assert.equal(f.run('rev-parse', w.integrationRef), f.base)
+  assert.throws(() => disposeCandidateWorktree(w), /dirty/)
+})

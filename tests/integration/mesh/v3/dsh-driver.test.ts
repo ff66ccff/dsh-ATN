@@ -33,6 +33,11 @@ class ScriptedAdapter extends LlmAdapter {
   frames = answer(JSON.stringify(finding))
   emitted = 0
   listed = 'one'
+  contextWindow?: number
+  override async resolveModel(provider: string, model: string) {
+    return { provider, id: model, name: model,
+      ...(this.contextWindow ? { context: { contextWindow: this.contextWindow } } : {}) }
+  }
   override async listModels(provider: string) {
     this.trace.push('list')
     return [{ provider, id: this.listed, name: 'Fixture' }]
@@ -264,4 +269,51 @@ test('usage uses the final disjoint counters, validates totals and never estimat
     { ...usage, totalTokens: 19 }, { ...usage, cacheWriteTokens: -1 }, { totalTokens: 1.5 },
     { totalTokens: 2, inputTokens: 3 }, { ...usage, reasoningTokens: 5 },
   ]) assert.throws(() => normalizeUsage(value), /usage/)
+})
+
+test('the backend barrier, not just a participating flush listener, must succeed', async t => {
+  const f = await fixture(t)
+  const original = f.ctx.sessionPersistence.flush.bind(f.ctx.sessionPersistence)
+  f.ctx.sessionPersistence.flush = async () => { throw new Error('unconfirmed') }
+  try {
+    await assert.rejects(f.call(), /flush/)
+    assert.equal(f.model.trace.includes('prepare'), false)
+  } finally { f.ctx.sessionPersistence.flush = original }
+})
+
+test('a prepared route that would silently reduce the logged maxTokens cannot dispatch', async t => {
+  const f = await fixture(t)
+  f.model.contextWindow = 2200
+  await assert.rejects(f.call({
+    request: { ...f.options.request, maxOutputTokens: 2048 },
+    allowedRoutes: [{ ...f.options.allowedRoutes[0], maxOutputTokens: 2048 }],
+  }), /context|cap/)
+  assert.equal(f.model.calls.length, 0)
+})
+
+test('a terminal max-tokens finish is chargeable even though its candidate is rejected', async t => {
+  const f = await fixture(t)
+  f.model.frames = [{ type: 'usage', usage }, { type: 'finish', reason: { kind: 'max-tokens' } }]
+  await assert.rejects(f.call(), (error: Error & { usage?: unknown }) => {
+    assert.match(error.message, /finish/)
+    assert.deepEqual(error.usage, complete)
+    return true
+  })
+})
+
+test('duplicate JSON keys and foreign blocks cannot be hidden beside a valid candidate', async t => {
+  const f = await fixture(t)
+  assert.throws(() => parseCandidate('{"type":"edit",' + JSON.stringify(finding).slice(1)), /candidate/)
+  f.model.frames.unshift({ type: 'block-start', index: 1, blockType: 'image' })
+  await assert.rejects(f.call(), /stream|block/)
+})
+
+test('cancellation during the final gate still stops actual model dispatch', async t => {
+  const f = await fixture(t)
+  const cancel = new AbortController()
+  await assert.rejects(f.call({ signal: cancel.signal, recheckAuth: (_, phase) => {
+    if (phase === 'stream') cancel.abort()
+    return true
+  } }), { name: 'AbortError' })
+  assert.equal(f.model.calls.length, 0)
 })
