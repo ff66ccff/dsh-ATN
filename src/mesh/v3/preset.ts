@@ -55,6 +55,7 @@ interface Viewer {
   run: MeshV3Controller
   binding: string
   scopeId: string
+  cursorEpoch: number
   cursors: Map<number, string>
   read?: { id: string, rev: number, expectedRev: number, epoch: number }
 }
@@ -76,7 +77,7 @@ class MeshV3Controls extends TypertRemoteService {
     const session = this.ctx.sessions.get(SessionId(sessionId))
     const map = this.viewers.get(peer) ?? new Map<string, Viewer>()
     this.viewers.set(peer, map)
-    if (!run || !source || !session || run.root.session !== session || !grant?.subjectId || !current ||
+    if (!run || !run.canRead() || !source || !session || run.root.session !== session || !grant?.subjectId || !current ||
       !this.ctx.remoteAccess.allows({ kind: 'session', id: session.id }) ||
       grant.origin !== 'local' || !grant.sessions.has(sessionId) || grant.workspaceId !== run.workspaceId ||
       grant.cwd !== run.cwd || ![grant.loginEpoch, grant.grantEpoch].every(x => Number.isSafeInteger(x) && x >= 0) ||
@@ -87,7 +88,7 @@ class MeshV3Controls extends TypertRemoteService {
     const binding = JSON.stringify([grant.subjectId, grant.loginEpoch, grant.grantEpoch])
     let viewer = map.get(sessionId)
     if (viewer?.run !== run || viewer.binding !== binding) {
-      viewer = { run, binding, scopeId: randomUUID(), cursors: new Map() }
+      viewer = { run, binding, scopeId: randomUUID(), cursorEpoch: run.epoch, cursors: new Map() }
       map.set(sessionId, viewer)
     }
     const recheck = () => {
@@ -100,6 +101,11 @@ class MeshV3Controls extends TypertRemoteService {
   private project(viewer: Viewer) {
     const { run, scopeId, cursors } = viewer
     const { rev, epoch } = run
+    if (viewer.cursorEpoch !== epoch) {
+      viewer.cursorEpoch = epoch
+      viewer.read = undefined
+      cursors.clear()
+    }
     const cursor = cursors.get(rev) ?? randomUUID()
     cursors.set(rev, cursor)
     return MeshV3WireSnapshot.parse({ scopeId, cursor, rev, epoch, ...run.view() })
@@ -136,7 +142,7 @@ class MeshV3Controls extends TypertRemoteService {
     try {
       const { run, viewer, recheck, signal, peer, source } = this.access(sessionId)
       const start = [...viewer.cursors].find(([, value]) => value === cursor)
-      if (!start) return
+      if (!start || viewer.cursorEpoch !== run.epoch) return
       let [last] = start
       let pending = deferred()
       const wake = () => pending.resolve()

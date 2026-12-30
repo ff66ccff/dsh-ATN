@@ -6,8 +6,8 @@ import type {} from '@deepseek-ai/dsh-session-persistence'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 
-import { driverId as id, DriverCandidate as candidate } from './contracts.ts'
-export type Candidate = z.infer<typeof candidate>
+import { driverId as id, DriverCandidate, CandidateOutput } from './contracts.ts'
+export type Candidate = DriverCandidate | CandidateOutput
 
 const system = [
   'Return one JSON object only. Use exactly one shape, no additional fields or tools.',
@@ -22,10 +22,17 @@ const system = [
 export function parseCandidate(text: string): Candidate {
   try {
     if (text.length <= 131072) {
-      const parsed = candidate.parse(JSON.parse(text))
-      // All valid objects are flat. Duplicate members must not disappear through JSON.parse.
+      const raw: unknown = JSON.parse(text)
+      const parsed = raw && typeof raw === 'object' && 'kind' in raw ?
+        CandidateOutput.parse(raw) : DriverCandidate.parse(raw)
+      // Include the nested range/goal objects in D1. Duplicate keys may not disappear in JSON.parse.
+      function members(value: unknown): number {
+        if (!value || typeof value !== 'object') return 0
+        return (Array.isArray(value) ? 0 : Object.keys(value).length) +
+          Object.values(value).reduce<number>((total, child) => total + members(child), 0)
+      }
       const keys = text.match(/"(?:[^"\\]|\\.)*"\s*:?/g)?.filter(s => s.endsWith(':'))
-      if (keys?.length === Object.keys(parsed).length) return parsed
+      if (keys?.length === members(parsed)) return parsed
     }
   } catch { /* Do not return provider text or schema diagnostics to the control plane. */ }
   throw new Error('invalid-candidate')

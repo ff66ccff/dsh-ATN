@@ -363,7 +363,15 @@ const summary = z.strictObject({
   attempts: count, unknownCount: count, readyCount: count, activeCount: count, sleepCalls: tokens,
   leaseConflicts: count, staleRejects: count, reviewOutcome: label.nullish(),
   actions: z.array(operation).max(7).default([]), allowedRoutes: ids.default([]), review: review.nullish(),
-})
+}).refine(s => {
+  if (s.heldBudget && s.held !== s.heldBudget.tokens) return false
+  if (s.reasoningTokens != null && (s.output == null || s.reasoningTokens > s.output)) return false
+  if (s.hitShare === undefined) return true
+  const { uncached, read, write, output } = s
+  if (uncached == null || read == null || write == null || output == null) return s.hitShare === null
+  const input = uncached + read + write
+  return s.total === input + output && s.hitShare === (input ? read / input : null)
+}, 'Inconsistent usage, hold or cache share')
 export type Summary = z.infer<typeof summary>
 
 const version = z.strictObject({

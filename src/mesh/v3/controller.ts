@@ -115,7 +115,7 @@ type OperationRecord = { binding: string, answer: Promise<MeshV3ControlResult> }
 /** One ephemeral edit and one joint acceptance per root. The SQLite authority is shared by all roots. */
 export class MeshV3Controller {
   readonly id = randomUUID()
-  readonly options: MeshV3Options
+  private readonly options: MeshV3Options
   private readonly abort = new AbortController()
   private readonly listeners = new Set<() => void>()
   private readonly operations = new Map<string, OperationRecord>()
@@ -188,6 +188,12 @@ export class MeshV3Controller {
     requireTrue(!this.evidence || this.evidence === fingerprint, 'evidence-not-owned')
     this.evidence = fingerprint
     return owned
+  }
+
+  canRead() {
+    if (!this.live) return false
+    if (!this.started) return true
+    try { this.checkEvidence(); return true } catch { return false }
   }
 
   private guard() {
@@ -345,18 +351,18 @@ export class MeshV3Controller {
       this.usage = measuredUsage(response.usage, response.reasoningTokens)
       const candidate = response.candidate
       this.guard()
-      if ('evidence' in candidate) {
-        const owned = this.checkEvidence()
-        for (const key of candidate.evidence) {
-          requireTrue(o.materials.some(m => m.id === key) && ArtifactRef.safeParse(owned.get(key)).success,
-            'evidence-not-owned')
-        }
+      const owned = this.checkEvidence()
+      const local = new Map(o.materials.map(m => [m.id, owned.get(m.id)!]))
+      if ('type' in candidate && 'evidence' in candidate) {
+        for (const key of candidate.evidence) requireTrue(local.has(key), 'evidence-not-owned')
       }
-      // The executor accepts edits only. A provider assertion is never an independent verdict.
-      requireTrue(candidate.type === 'edit')
-      const edit = parseCandidateOutput({ kind: 'edit', targetAlias: candidate.target,
-        range: { start: candidate.start, end: candidate.end }, baseObject: candidate.baseObject, text: candidate.text }, new Map())
-      requireTrue(edit.kind === 'edit')
+      // Check every D1 reference, even for outputs that cannot cause an edit.
+      const edit = parseCandidateOutput('kind' in candidate ? candidate : candidate.type === 'edit' ? {
+        kind: 'edit', targetAlias: candidate.target, range: { start: candidate.start, end: candidate.end },
+        baseObject: candidate.baseObject, text: candidate.text,
+      } : undefined, local)
+      requireTrue(edit.kind === 'edit' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(edit.baseObject) &&
+        Object.hasOwn(o.targets, edit.targetAlias))
       this.settle(true)
       this.guard()
       const { fence, epoch } = this.attempt
@@ -480,6 +486,11 @@ export class MeshV3Controller {
 
   close() {
     this.closed = true
+    // A disappearing preset cannot wait for the adapter to acknowledge cancellation.
+    // Freeze its dispatch before the root's store authorization is detached.
+    if (this.attempt && this.store.getAttempt(this.attempt.attemptId).state === 'dispatching') {
+      this.store.markUnknown(this.attempt.attemptId)
+    }
     this.stop()
     for (const notify of this.listeners) notify()
   }
