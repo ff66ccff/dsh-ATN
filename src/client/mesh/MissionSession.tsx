@@ -32,13 +32,13 @@ interface Props {
   remote?: MeshRemote
   projection: unknown
   view?: Snapshot
-  current(): boolean
+  inScope(): boolean
 }
 
 type Reading = Snapshot | 'failed' | 'locked'
 type Update = { base: unknown; reading: Reading }
 
-export function MissionSession({ sessionId, remote, projection, view, current }: Props) {
+export function MissionSession({ sessionId, remote, projection, view, inScope }: Props) {
   const [attempt, retry] = useState(0)
   const [update, setUpdate] = useState<Update>()
   const latest = useRef<Update>()
@@ -93,6 +93,7 @@ export function MissionSession({ sessionId, remote, projection, view, current }:
     }
   }, [remote, sessionId, projected, attempt])
 
+  if (!inScope()) return <p role="status">会话已切换，控制已锁定。</p>
   if (!reading) return <p role="status">正在加载 Mesh 快照…</p>
   if (reading === 'locked') return <p role="status">无权限或会话已切换，控制已锁定。</p>
   if (reading === 'failed') return <p role="alert">加载失败，实时连接不可用。
@@ -101,7 +102,9 @@ export function MissionSession({ sessionId, remote, projection, view, current }:
 
   const epoch = grant.current
   function recheck() {
-    if (!current()) {
+    const checked = projection === undefined ? undefined : authorizedSnapshot(projection, sessionId)
+    if (!inScope() || checked === null || (checked &&
+      (!checked.capabilities.tierA.remoteControls || checked.budget.stopBarrierActive))) {
       setUpdate({ base: base.current, reading: 'locked' })
       return false
     }

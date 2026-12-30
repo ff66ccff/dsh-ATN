@@ -18,9 +18,16 @@ function inspect(label: string, show: () => void) {
   }
 }
 
-function short(value: string, max: number) {
-  const chars = [...value]
-  return chars.length > max ? chars.slice(0, max - 1).join('') + '…' : value
+// Reserve two narrow glyphs for full-width characters and the ellipsis.
+function short(value: string, width: number) {
+  let used = 0
+  let prefix = ''
+  for (const char of value) {
+    used += /[a-z0-9._-]/.test(char) ? 1 : 2
+    if (used > width) return prefix + '…'
+    if (used <= width - 2) prefix += char
+  }
+  return value
 }
 
 function level(state: string) {
@@ -61,7 +68,7 @@ function Network({ nodes, edges }: Topology) {
           <rect x={left ? -88 : -14} y="-19" width="102" height="38" rx="8" />
           <circle r="7" fill="currentColor" />
           <g textAnchor={left ? 'end' : 'start'} transform={`translate(${left ? -13 : 13} 0)`}>
-            <text y="-2">{short(n.label, 9)}</text>
+            <text y="-2">{short(n.label, 10)}</text>
             <text y="11" className="mc-sub">{short(n.id, 7)} · {n.degree}</text>
           </g>
         </g>
@@ -142,7 +149,7 @@ function Dependencies({ tasks }: { tasks: Task[] }) {
           aria-pressed={task === t} data-level={level(t.status)}>
           <title>{t.id} · {t.title} · {t.status}</title>
           <rect width="132" height="52" rx="7" />
-          <text x="8" y="15">{short(t.title, 11)}</text>
+          <text x="8" y="15">{short(t.title, 16)}</text>
           <text x="8" y="30" className="mc-state">{t.status}</text>
           <text x="8" y="44" className="mc-sub">{short(t.id, 8)}</text>
           {t.verifierStatus && <text x="124" y="44" textAnchor="end" className="mc-state" data-level={level(t.verifierStatus)}>

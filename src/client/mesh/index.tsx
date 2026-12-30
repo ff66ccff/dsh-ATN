@@ -1,5 +1,5 @@
 /** Native Mesh tab. Keep the legacy observer isolated from v2 controls. */
-import { useRef, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useSyncExternalStore } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
@@ -138,15 +138,18 @@ export function apply(ctx: Context): void {
       }, 'mesh: bind snapshot source')
     })
 
-    let remote: MeshRemote | undefined
+    let remote: { service: MeshRemote; epoch: number } | undefined
     let providerEpoch = 0
     inner.inject([serviceKey], bound => {
       const service = bound.get(serviceKey) as MeshRemote | undefined
       if (!service || typeof service.getSnapshot !== 'function') return
       bound.effect(() => {
-        remote = service; providerEpoch++
+        remote = { service, epoch: ++providerEpoch }
         notifyPanels()
-        return () => { remote = undefined; providerEpoch++; notifyPanels() }
+        return () => {
+          remote = undefined
+          notifyPanels()
+        }
       }, 'mesh: bind native remote')
     })
 
@@ -157,26 +160,22 @@ export function apply(ctx: Context): void {
       const Panel = useSyncExternalStore(subscribe, () => panel)
       const provider = useSyncExternalStore(subscribe, () => remote)
       const raw = useSyncExternalStore(subscribe, () => projection(sessions.getSnapshot(), sessionId))
-      const v2 = provider || raw !== undefined
-      if (v2) seenV2.current = true
+      const v2 = !!provider || raw !== undefined
+      useEffect(() => { if (v2) seenV2.current = true }, [v2])
       if (membership === undefined) {
-        return seenV2.current ? <p role="status">会话已切换，控制已锁定。</p> : null
+        return v2 || seenV2.current ? <p role="status">会话已切换，控制已锁定。</p> : null
       }
       if (v2) {
         const view = raw === undefined ? undefined : authorizedSnapshot(raw, sessionId)
         if (view === null) return <p role="status">无权限或快照不可用，控制已锁定。</p>
-        function current() {
+        function inScope() {
           const list = sessions.getSnapshot()
-          if (active.get(sessionId) !== membership || !matches(list, sessionId) || provider !== remote) return false
-          const latest = projection(list, sessionId)
-          if (latest !== raw) return false
-          if (latest === undefined) return true
-          const checked = authorizedSnapshot(latest, sessionId)
-          return !!checked?.capabilities.tierA.remoteControls && !checked.budget.stopBarrierActive
+          return active.get(sessionId) === membership && matches(list, sessionId) &&
+            provider === remote && projection(list, sessionId) === raw
         }
-        const key = [membership, providerEpoch, raw !== undefined].join('/')
-        return <MissionSession key={key} sessionId={sessionId} remote={provider}
-          projection={raw} view={view} current={current} />
+        const key = [membership, provider?.epoch, raw !== undefined].join('/')
+        return <MissionSession key={key} sessionId={sessionId} remote={provider?.service}
+          projection={raw} view={view} inScope={inScope} />
       }
       return Panel
         ? <Panel key={membership} scope={{ sessionId }} visible />
