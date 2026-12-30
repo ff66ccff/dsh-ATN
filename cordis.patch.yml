@@ -7,6 +7,8 @@
     - id: atn
       name: dsh-atn
       config:
+        enableMeshV3: false
+        meshV3: {}
         enableMeshV2: false
         meshV2:
           workspaceMode: branch

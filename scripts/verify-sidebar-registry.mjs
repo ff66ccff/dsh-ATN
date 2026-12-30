@@ -43,6 +43,9 @@ function setPreset(preset: string, id: keyof typeof byId = 'other-session') {
   byId[id].projectionValues.agentPreset = preset
   for (const notify of [...listeners]) notify()
 }
+let modelCalls = 0
+const noModel = () => { modelCalls++; throw new Error('Registration must not call a model') }
+ctx.provide('llm', { prepareCall: noModel, stream: noModel, listModels: noModel })
 let rpcCalls = 0
 ctx.provide('connection', { rpc: { call: async () => { rpcCalls++; throw new Error('Registration must not fetch') } } })
 try {
@@ -101,12 +104,28 @@ try {
   assert.equal(service.getTabs().length, 3)
   setPreset('autonomous-mesh')
   assert.deepEqual(notifications.slice(-4), [1, 2, 3, 4])
+  const four = service.getTabs().map(tab => tab.id)
+  assert.deepEqual([...four].sort(), ['atn-network', 'cce-mesh', 'dsh-atn:mesh', 'vaf-control-plane'])
+  setPreset('mesh-v3', 'second-session')
+  const v3 = service.getTab('dsh-atn:mesh-v3')!
+  assert.equal(v3.single, true)
+  assert.equal('bottomOnly' in v3, false)
+  assert.equal(v3.available(ctx, { sessionId: 'second-session' }, store.getSnapshot().state), true)
+  for (const sessionId of ['atn-session', 'cce-session', 'vaf-session', 'other-session', 'missing-session']) {
+    assert.equal(v3.available(ctx, { sessionId }, store.getSnapshot().state), false)
+  }
+  assert.throws(() => service.registerTab({ ...v3 }), /already registered/)
   const tabIds = service.getTabs().map(tab => tab.id)
-  assert.deepEqual([...tabIds].sort(), ['atn-network', 'cce-mesh', 'dsh-atn:mesh', 'vaf-control-plane'])
+  assert.deepEqual([...tabIds].sort(), ['atn-network', 'cce-mesh', 'dsh-atn:mesh', 'dsh-atn:mesh-v3', 'vaf-control-plane'])
+  setPreset('ptc', 'second-session')
+  assert.equal(service.getTab(v3.id), undefined)
+  setPreset('mesh-v3', 'second-session')
+  assert.equal(service.getTabs().length, 5)
+  assert.equal(modelCalls, 0)
   assert.equal(rpcCalls, 0)
   console.log('SIDEBAR_REAL_REGISTRY '+JSON.stringify({
     version: service.version, registered: true, tabIds, duplicateRejected: true, disposed: true, remounted: true,
-    presetGating: true, mixedSessions: true, registryNotifications: true, bottomOnly: false, rpcCalls, modelCalls: 0,
+    presetGating: true, mixedSessions: true, registryNotifications: true, bottomOnly: false, rpcCalls, modelCalls,
     implementationBasis: 'provider src/client/service.ts and src/client/shell/state.ts',
     hostUi: 'fixture-only; not rendered', hostActivation: 'not-tested-by-this-check',
   }))

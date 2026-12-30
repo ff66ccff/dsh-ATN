@@ -33,6 +33,12 @@ const n = (value: Rat) => Number(value.n) / Number(value.d)
 const usage = { inputTokens: 10, cacheReadTokens: 8, cacheWriteTokens: 2, outputTokens: 4,
   reasoningTokens: 1, totalTokens: 24 }
 
+function deferred() {
+  let resolve!: () => void
+  const promise = new Promise<void>(done => { resolve = done })
+  return { promise, resolve }
+}
+
 class Fixture extends LlmAdapter {
   answer: object = {}
   trace: string[] = []
@@ -141,6 +147,7 @@ async function setup(t: TestContext, preferPro = false) {
     onEvent: e => events.push(e),
   }
   const run = ctx.meshV3.open(agent, config)
+  assert.ok(ctx.get('meshV3Controls'), 'Gateway requires a mounted native service')
   const rpc = (method: string, args: object, peer = owner) => ctx.typertGateway.invoke({
     peer, namespace: 'meshv3', method, args: { sessionId: agent.id, ...args },
   })
@@ -351,8 +358,8 @@ test('live prepare/stream checks, isolated authority, epoch stop and no stale co
 
 test('stop bypasses an in-flight start and freezes the interrupted stream', async t => {
   const f = await setup(t)
-  const pending = Promise.withResolvers<void>()
-  const release = Promise.withResolvers<void>()
+  const pending = deferred()
+  const release = deferred()
   const stream = f.model.stream.bind(f.model)
   f.model.stream = async function* (request) {
     pending.resolve()

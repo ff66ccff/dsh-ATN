@@ -8,6 +8,7 @@
  * @module dsh-atn/config
  */
 import z from '@deepseek-ai/schemastery'
+import type { MeshV3Settings } from './mesh/v3/preset.ts'
 import type { MeshOptions } from './mesh/preset.ts'
 import { ATN_DOMAIN_NAME, type NetworkLimits } from './schema.ts'
 import { MAX_COLLABORATION_PEERS } from './topology.ts'
@@ -15,6 +16,8 @@ import { SUBSTRATE_DEFAULTS, type SubstrateOptions } from './substrate-options.t
 
 /** Plugin configuration of the ATN runtime service. */
 export interface Config extends Partial<SubstrateOptions> {
+  enableMeshV3?: boolean
+  meshV3?: MeshV3Settings
   enableMeshV2?: boolean
   meshV2?: MeshOptions
   /** Host-only incidental collaborator disclosure, frozen per network; defaults to full. */
@@ -61,6 +64,8 @@ export const Config: z<Config> = z.intersect([
     return {}
   }),
   z.object({
+    enableMeshV3: z.boolean().default(false),
+    meshV3: z.any<MeshV3Settings>(),
     enableMeshV2: z.boolean().default(false),
     meshV2: z.any<MeshOptions>(),
     peerDisclosure: z.union(['full', 'coarse', 'minimal']).default('full'),

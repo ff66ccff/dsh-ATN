@@ -141,7 +141,8 @@ export function MeshV3Session({ sessionId, remote, inScope }: Props) {
             return refresh('订阅断档，已请求完整快照。', frame)
           }
           // Frames replace the authorized view. Never carry a missing private row forward.
-          const next = parseView({ scopeId: previous.scopeId, ...raw as object }, sessionId)
+          const { prevCursor, ...replacement } = frame
+          const next = parseView({ ...replacement, scopeId: previous.scopeId }, sessionId)
           if (!next) return lock()
           publish(next)
         }

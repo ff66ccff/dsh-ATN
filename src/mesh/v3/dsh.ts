@@ -6,29 +6,7 @@ import type {} from '@deepseek-ai/dsh-session-persistence'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 
-const id = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/)
-const ids = z.array(id).min(1).max(32)
-const count = z.int().nonnegative()
-const edit = z.strictObject({
-  type: z.literal('edit'), target: id, baseObject: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/),
-  start: count, end: count, text: z.string().max(65536),
-}).refine(e => e.start <= e.end && e.end - e.start <= 65536)
-
-const candidate = z.discriminatedUnion('type', [
-  z.strictObject({
-    type: z.literal('finding'), criterion: id, fact: z.enum(['observed', 'inferred']),
-    evidence: ids, scope: ids,
-  }),
-  z.strictObject({
-    type: z.literal('plan'), goals: z.array(z.string().trim().min(1).max(512)).min(1).max(16),
-    interfaces: z.array(id).max(32), prerequisites: z.array(id).max(32), scope: ids,
-  }),
-  edit,
-  z.strictObject({ type: z.literal('objection'), criterion: id, evidence: ids, check: id }),
-  z.strictObject({
-    type: z.literal('insufficient'), missing: z.enum(['evidence', 'scope', 'interface', 'baseline']), criterion: id,
-  }),
-])
+import { driverId as id, DriverCandidate as candidate } from './contracts.ts'
 export type Candidate = z.infer<typeof candidate>
 
 const system = [
@@ -272,7 +250,7 @@ export async function dispatchReasoning(ctx: Context, options: DriverOptions) {
       reject('stream-failed')
     }
     if (!finished) reject('missing-finish')
-    try { return { opId, attemptId, reservationId, candidate: parseCandidate(text), usage } }
+    try { return { opId, attemptId, reservationId, candidate: parseCandidate(text), usage, reasoningTokens: finalUsage?.reasoningTokens } }
     catch { return reject('invalid-candidate') }
   }
 }

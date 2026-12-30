@@ -324,27 +324,103 @@ const projection = {
   }).strict()).max(1024),
 }
 
-export const MeshV3Snapshot = z.object(projection).strict()
-export type MeshV3Snapshot = z.infer<typeof MeshV3Snapshot>
-export const MeshV3Frame = z.object({ ...projection, prevCursor: cursor }).strict()
-export type MeshV3Frame = z.infer<typeof MeshV3Frame>
+// The only Remote protocol. Cost is USD here, while domain accounting uses integer microUSD.
+const measurement = z.number().nonnegative().nullish()
+const tokens = count.nullish()
+export const operation = z.enum(['start', 'pause', 'resume', 'stop', 'approve', 'abort', 'restrictRoute'])
+export type Operation = z.infer<typeof operation>
 
-const operation = { sessionId: id, runId: id, expectedRev: count, epoch: count, opId: id }
-export const MeshV3ControlCommand = z.discriminatedUnion('type', [
+const label = z.string().trim().min(1).max(512)
+const item = z.strictObject({
+  id: label, depends: ids.optional(), weight: z.number().positive(), status: z.string(), dependenciesValid: z.boolean(),
+  revertWindow: z.enum(['open', 'closed', 'none']),
+})
+const review = z.strictObject({ id, rev: count, changeSummary: label, checksVersion: id })
+export type Review = z.infer<typeof review>
+
+const summary = z.strictObject({
+  runId: z.string().max(128), state: z.enum(['idle','running','paused','waiting','stopping','stopped','unresolved','completed','blocked']), partial: z.boolean(),
+  acceptedWeight: z.number().nonnegative(), eligibleWeight: z.number().nonnegative(),
+  revertedWeight: z.number().nonnegative(), failedCount: count, blockedCount: count,
+
+  // Coverage is a fraction of the same population as Y. C includes tools and compute (USD).
+  uncached: tokens, read: tokens, write: tokens, output: tokens, total: tokens,
+  usageCoverage: z.number().min(0).max(1).nullish(), totalRange: z.tuple([count, count]).optional(),
+  costCoverage: z.number().min(0).max(1).nullish(),
+  held: tokens, heldBudget: BudgetVector.optional(), reasoningTokens: tokens, equivalentTokens: measurement, observedCost: measurement,
+  priceVersion: label.nullish(), p95Ms: measurement,
+
+  tier: z.int().min(0).max(3).nullish(), modelVersion: label.nullish(), stage: label.nullish(),
+  policyVersion: label.nullish(), reason: label.nullish(), rho: measurement,
+  predictedDeltaY: z.number().nullish(), predictedDeltaT: z.number().nullish(), scoreLCB: z.number().nullish(),
+  observedDeltaY: z.number().nullish(), observedDeltaT: z.number().nullish(),
+
+  chunks: z.array(z.int().positive()).max(1024).optional(), hitShare: share.nullable().optional(),
+  boundary: z.strictObject({ tier: z.literal('B'), wholeTurnAtomicRollback: z.literal(false) }).optional(),
+  prefixClass: label.nullish(), initTokens: tokens, replayTokens: tokens, refTokens: tokens,
+  fetchTokens: tokens, consumerCount: tokens, attribution: z.enum(['exclusive', 'estimate']).optional(),
+
+  attempts: count, unknownCount: count, readyCount: count, activeCount: count, sleepCalls: tokens,
+  leaseConflicts: count, staleRejects: count, reviewOutcome: label.nullish(),
+  actions: z.array(operation).max(7).default([]), allowedRoutes: ids.default([]), review: review.nullish(),
+})
+export type Summary = z.infer<typeof summary>
+
+const version = z.strictObject({
+  epoch: count, rev: count, cursor,
+  authorized: z.literal(true).optional(), sessionId: id.optional(), presetId: z.literal('mesh-v3').optional(),
+})
+export const frameHeader = version.loose().extend({ prevCursor: cursor, scopeId: id.optional() })
+export const MeshV3WireSnapshot = version.extend({ scopeId: id, summary, items: z.array(item).max(1024) })
+export type MeshV3WireSnapshot = z.infer<typeof MeshV3WireSnapshot>
+export const MeshV3WireFrame = MeshV3WireSnapshot.extend({ prevCursor: cursor })
+export type MeshV3WireFrame = z.infer<typeof MeshV3WireFrame>
+
+export const controlFields = {
+  sessionId: id, runId: z.string(), expectedRev: count, epoch: count, opId: id, type: operation,
+  args: z.record(z.string(), z.json()),
+}
+const bindingFields = { sessionId: id, runId: id, expectedRev: count, epoch: count, opId: id }
+const domainCommand = z.discriminatedUnion('type', [
   z.object({
-    ...operation, runId: z.null(), expectedRev: z.literal(0), type: z.literal('start'),
+    ...bindingFields, runId: z.null(), expectedRev: z.literal(0), type: z.literal('start'),
     args: z.object({ criteria: FrozenChecklist }).strict(),
   }).strict(),
   z.object({
-    ...operation, type: z.enum(['pause', 'resume', 'stop', 'abort']), args: z.object({}).strict(),
+    ...bindingFields, type: z.enum(['pause', 'resume', 'stop', 'abort']), args: z.object({}).strict(),
   }).strict(),
   z.object({
-    ...operation, type: z.literal('approve'), args: z.object({ reviewVersion: id }).strict(),
+    ...bindingFields, type: z.literal('approve'), args: z.object({ reviewVersion: id }).strict(),
   }).strict(),
   z.object({
-    ...operation, type: z.literal('restrictRoute'), args: z.object({ allowedRoutes: ids }).strict(),
+    ...bindingFields, type: z.literal('restrictRoute'), args: z.object({ allowedRoutes: ids }).strict(),
   }).strict(),
 ])
+export const MeshV3WireCommand = z.discriminatedUnion('type', [
+  z.object({
+    ...bindingFields, runId: z.literal(''), expectedRev: z.literal(0), type: z.literal('start'),
+    args: z.object({ criteria: z.array(z.strictObject({ id, weight: z.number().positive() })).min(1).max(1024)
+      .refine(rows => new Set(rows.map(row => row.id)).size === rows.length) }).strict(),
+  }).strict(),
+  z.object({
+    ...bindingFields, type: z.enum(['pause', 'resume', 'stop', 'abort']), args: z.object({}).strict(),
+  }).strict(),
+  z.object({
+    ...bindingFields, type: z.literal('approve'), args: z.object({ reviewId: id, reviewRev: count }).strict(),
+  }).strict(),
+  z.object({
+    ...bindingFields, type: z.literal('restrictRoute'), args: z.object({ allowedRoutes: ids.refine(routes => routes.length > 0) }).strict(),
+  }).strict(),
+])
+export type MeshV3WireCommand = z.infer<typeof MeshV3WireCommand>
+
+// Preserve the original D1 domain forms for local readers. Remote callers cannot submit them.
+export const MeshV3Snapshot = z.union([z.strictObject(projection), MeshV3WireSnapshot])
+export type MeshV3Snapshot = z.infer<typeof MeshV3Snapshot>
+export const MeshV3Frame = z.union([z.strictObject({ ...projection, prevCursor: cursor }), MeshV3WireFrame])
+export type MeshV3Frame = z.infer<typeof MeshV3Frame>
+
+export const MeshV3ControlCommand = z.union([domainCommand, MeshV3WireCommand])
 export type MeshV3ControlCommand = z.infer<typeof MeshV3ControlCommand>
 
 const result = { sessionId: id, runId: id, opId: id, ...revision }
@@ -352,7 +428,32 @@ export const MeshV3ControlResult = z.discriminatedUnion('ok', [
   z.object({ ...result, ok: z.literal(true) }).strict(),
   z.object({
     ...result, runId: id.nullable(), ok: z.literal(false),
-    code: z.enum(['conflict', 'forbidden', 'invalid', 'unavailable', 'evidence-not-owned']),
+    status: z.literal(409).optional(), code: z.enum(['conflict', 'forbidden', 'invalid', 'unavailable', 'evidence-not-owned']),
   }).strict(),
 ])
 export type MeshV3ControlResult = z.infer<typeof MeshV3ControlResult>
+
+// Provider format is deliberately separate from the host-owned pointers and operator commands.
+export const driverId = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/)
+const driverIds = z.array(driverId).min(1).max(32)
+const edit = z.strictObject({
+  type: z.literal('edit'), target: driverId, baseObject: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/),
+  start: count, end: count, text: z.string().max(65536),
+}).refine(e => e.start <= e.end && e.end - e.start <= 65536)
+
+export const DriverCandidate = z.discriminatedUnion('type', [
+  z.strictObject({
+    type: z.literal('finding'), criterion: driverId, fact: z.enum(['observed', 'inferred']),
+    evidence: driverIds, scope: driverIds,
+  }),
+  z.strictObject({
+    type: z.literal('plan'), goals: z.array(z.string().trim().min(1).max(512)).min(1).max(16),
+    interfaces: z.array(driverId).max(32), prerequisites: z.array(driverId).max(32), scope: driverIds,
+  }),
+  edit,
+  z.strictObject({ type: z.literal('objection'), criterion: driverId, evidence: driverIds, check: driverId }),
+  z.strictObject({
+    type: z.literal('insufficient'), missing: z.enum(['evidence', 'scope', 'interface', 'baseline']), criterion: driverId,
+  }),
+])
+export type DriverCandidate = z.infer<typeof DriverCandidate>

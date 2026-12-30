@@ -102,6 +102,12 @@ export default class AtnRuntimePlugin extends AtnRuntime {
   constructor(ctx: Context, config: AtnConfig) {
     assertConfigRelations(config)
     super(ctx, config)
+    if (config.enableMeshV3 === true) {
+      ctx.inject(['agentPresets', 'sessionProjections', 'llm'], async inner => {
+        const { installMeshV3 } = await import('./mesh/v3/preset.ts')
+        await installMeshV3(inner, config.meshV3)
+      })
+    }
     if (config.enableMeshV2) {
       const settings = meshSettings(config.meshV2)
       ctx.inject(['agentPresets', 'sessionProjections', 'systemPrompt'], inner => installMeshV2(inner, settings))

@@ -41,7 +41,7 @@ export async function mountV3(t: TestContext, projection: unknown, transport: Cl
   installConnection(ctx, { interactions: 'none', transport })
   await ctx.plugin(Typert)
   await ctx.plugin(Gateway)
-  registerMeshV3Sidebar(ctx)
+  await ctx.plugin({ apply: registerMeshV3Sidebar })
   const tab = service.getTab(id)!
   assert.ok(tab)
   assert.equal(tab.available?.(ctx, { sessionId: 'other' }, store), false)

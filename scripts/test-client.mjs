@@ -9,6 +9,7 @@ import { resolve } from 'node:path'
 const root = fileURLToPath(new URL('../', import.meta.url))
 const outputDir = fileURLToPath(new URL('../.artifacts/tests-client/', import.meta.url))
 const entries = {
+  'sidebar-v3.test': 'tests/client/v3/sidebar-v3.test.tsx',
   'mesh-sidebar.test': 'tests/client/mesh-sidebar.test.tsx',
   'mesh-sidebar-t5.test': 'tests/client/mesh/sidebar.test.tsx',
   'observer-ui.test': 'tests/client/observer-ui.test.tsx',

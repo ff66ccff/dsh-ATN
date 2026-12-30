@@ -91,14 +91,7 @@ export interface MergeCandidate {
   epoch: number
   checksVersion: string
 }
-export interface ControlledEdit {
-  type: 'edit'
-  target: string
-  baseObject: string
-  start: number
-  end: number
-  text: string
-}
+export type ControlledEdit = Extract<import('./contracts.ts').DriverCandidate, { type: 'edit' }>
 
 interface State {
   repo: string
@@ -151,6 +144,13 @@ function state(w: CandidateWorktree) {
 
 function assertTarget(checks: CandidateOptions['checks'], path: string) {
   if (resourcesOverlap({ writes: checks.files }, { writes: [path] })) throw new Error('frozen-verifier')
+}
+
+export function resolveWorkspace(repo: string) {
+  const repoKey = realpathSync.native(git(repo, ['rev-parse', '--path-format=absolute', '--git-common-dir']))
+  const root = realpathSync.native(git(repo, ['rev-parse', '--show-toplevel']))
+  if (root !== realpathSync.native(repo)) throw new Error('unsafe-workspace')
+  return { repoKey, base: git(repo, ['rev-parse', '--verify', 'HEAD^{commit}']) }
 }
 
 export function createCandidateWorktree(options: CandidateOptions): CandidateWorktree {

@@ -13,6 +13,7 @@ import { registerCceSidebar } from './cce/CceSidebar.tsx'
 import { registerCceHeader } from './cce/CceAction.tsx'
 import { cceEn, cceZh, type CceKey } from './cce/locales.ts'
 import { apply as applyVaf } from './vaf/index.tsx'
+import { registerMeshV3Sidebar } from './v3/index.tsx'
 import { apply as applyMesh } from './mesh/index.tsx'
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
@@ -59,6 +60,7 @@ export function apply(ctx: Context): void {
     registerCceSidebar(inner)
   })
   applyMesh(ctx)
+  registerMeshV3Sidebar(ctx)
   // VAF owns its header/Modal and optional Sidebar; isolate it so late or lost
   // sessions cannot block the existing ATN/CCE contributions.
   ctx.inject(['sessions'], vafCtx => applyVaf(vafCtx))

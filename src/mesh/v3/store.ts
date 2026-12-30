@@ -1,12 +1,14 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
 import { z } from 'zod'
+import { AttemptUsage, BudgetVector, RoutePriceCard } from './contracts.ts'
 
 const opaque = z.string().refine(s => s.trim().length > 0 && !s.includes('\0'))
 const id = opaque.refine(s => s === s.trim())
 const natural = z.int().nonnegative()
 const positive = z.int().positive()
-const budget = z.strictObject({ tokens: natural, microUsd: natural, requests: natural })
+const budget = BudgetVector
+const measured = z.strictObject({ usage: AttemptUsage, price: RoutePriceCard, retainLease: z.boolean() })
 const criteria = z.array(z.strictObject({
   criterionId: id, weight: z.number().positive(), checks: z.array(id).min(1),
 })).min(1)
@@ -429,8 +431,8 @@ export class AuthorityStore {
         status === 'check_unavailable'), 'verdict-transition')
       this.exec('INSERT INTO verdicts VALUES(?,?,?,?)', runId, artifactId, version, status)
       if (status === 'accepted' || status === 'failed_check') {
-        this.exec('UPDATE work_items SET state=? WHERE runId=? AND workId=?',
-          status === 'accepted' ? 'accepted' : 'ready', runId, item.workId)
+        this.exec('UPDATE work_items SET state=?,claim=NULL WHERE runId=? AND workId=? AND (claim IS NULL OR claim=?)',
+          status === 'accepted' ? 'accepted' : 'ready', runId, item.workId, item.attemptId)
       }
       this.refresh(runId)
       this.event(run, status, item.scope, verdict)
@@ -569,13 +571,15 @@ export class AuthorityStore {
   }
 
   private finish(attempt: Attempt, state: 'released' | 'settled' | 'quarantined', receipt: Receipt,
-    usage: Budget | null, settlement: string | null, submissions: Candidate[] = []) {
+    usage: Budget | null, settlement: string | null, submissions: Candidate[] = [], retain = false) {
     const { attemptId, opId, runId } = attempt
     this.exec('UPDATE attempts SET state=?,usage=?,settlement=? WHERE attemptId=?',
       state, usage === null ? null : json(usage), settlement, attemptId)
     check(this.exec("UPDATE holds SET state=? WHERE attemptId=? AND state='held'",
       usage === null ? 'released' : 'settled', attemptId) === 1, 'hold-closed')
     this.exec('UPDATE receipts SET state=? WHERE opId=?', receipt, opId)
+    // A paid edit still owns its fenced executor until approval, rejection or stop.
+    if (retain) return
     this.setDrain(attemptId, usage === null ? 'released' : 'draining')
     for (const { workId } of attempt.plan.work) {
       const submitted = submissions.some(a => a.workId === workId)
@@ -595,10 +599,11 @@ export class AuthorityStore {
     })
   }
 
-  settleAttempt(attemptId: string, input: Budget, artifacts: Candidate[] = []): Attempt {
+  settleAttempt(attemptId: string, input: Budget, artifacts: Candidate[] = [], measurement?: z.infer<typeof measured>): Attempt {
     const usage = parse(budget, input, 'invalid-budget')
     const items = parse(z.array(candidate), artifacts)
-    const digest = hash([usage, items])
+    const meter = measurement && parse(measured, measurement)
+    const digest = hash(meter ? [usage, items, meter] : [usage, items])
     return this.write(() => {
       const attempt = this.getAttempt(attemptId)
       const { runId, plan } = attempt
@@ -626,10 +631,65 @@ export class AuthorityStore {
             a.tree, run.criteriaVersion) === 1, 'artifact-conflict')
         }
       }
-      this.finish(attempt, stale ? 'quarantined' : 'settled', 'effect_confirmed', usage, digest, stale ? [] : items)
+      const retain = !!meter?.retainLease && !stale
+      if (retain) {
+        check(!items.length && plan.work.length === 1 && attempt.drainState === 'active', 'invalid-edit')
+        this.live(run, attempt, attempt.fence)
+      }
+      this.finish(attempt, stale ? 'quarantined' : 'settled', 'effect_confirmed', usage, digest, stale ? [] : items, retain)
       this.updateStop(run)
-      this.event(run, stale ? 'quarantined' : 'settled', plan.audience, { attemptId, usage, digest })
+      this.event(run, stale ? 'quarantined' : 'settled', plan.audience, { attemptId, usage, digest, meter })
       return this.getAttempt(attemptId)
+    })
+  }
+
+  stageEdit(attemptId: string, input: Candidate): void {
+    const item = parse(candidate, input)
+    this.write(() => {
+      const attempt = this.getAttempt(attemptId)
+      const { runId, plan, fence } = attempt
+      this.allow({ runId, action: 'lease', plan })
+      const run = this.getRun(runId)
+      this.live(run, attempt, fence)
+      const work = plan.work[0]
+      check(attempt.state === 'settled' && plan.work.length === 1 && item.workId === work.workId &&
+        !this.one('SELECT 1 FROM artifacts WHERE attemptId=?', attemptId), 'invalid-edit')
+      this.exec('INSERT INTO artifacts VALUES(?,?,?,?,?,?,?,?,?,?,?)', runId, item.artifactId, item.version,
+        attemptId, work.workId, work.rev, plan.audience, item.digest, run.baseline, item.tree, run.criteriaVersion)
+      this.event(run, 'candidate', plan.audience, item)
+    })
+  }
+
+  recordPublication(attemptId: string, opId: string, target: string, commit?: string): void {
+    this.write(() => {
+      const attempt = this.getAttempt(attemptId)
+      const { runId, plan } = attempt
+      const run = this.getRun(runId)
+      this.allow({ runId, action: 'receipt', opId, plan })
+      const row = this.one<Artifact>('SELECT * FROM evidence WHERE attemptId=?', attemptId)
+      check(row?.status === 'checked' && !row.invalidated && attempt.epoch === run.epoch &&
+        run.state === 'active', 'stale-artifact')
+      if (!commit) this.live(run, attempt, attempt.fence)
+      const pending = this.one<{ type: string }>(
+        "SELECT type FROM events WHERE runId=? AND type IN ('publishing','published') AND json_extract(details,'$.opId')=? ORDER BY seq DESC LIMIT 1",
+        runId, opId)
+      check(commit ? pending?.type === 'publishing' : !pending, 'receipt-transition')
+      this.event(run, commit ? 'published' : 'publishing', plan.audience,
+        { attemptId, opId, target, tree: row.tree, commit })
+    })
+  }
+
+  finishEdit(attemptId: string): void {
+    this.write(() => {
+      const attempt = this.getAttempt(attemptId)
+      const { runId, plan } = attempt
+      this.allow({ runId, action: 'drain', plan })
+      check(attempt.state === 'settled' && attempt.drainState !== 'released', 'not-drainable')
+      this.exec("UPDATE work_items SET claim=NULL,state='ready' WHERE claim=?", attemptId)
+      this.setDrain(attemptId, 'released')
+      const run = this.getRun(runId)
+      this.updateStop(run)
+      this.event(run, 'drained', plan.audience, { attemptId })
     })
   }
 
