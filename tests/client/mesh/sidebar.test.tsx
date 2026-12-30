@@ -1,4 +1,5 @@
 import './mission-control.test.tsx'
+import './fullstack-wire.test.tsx'
 import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
