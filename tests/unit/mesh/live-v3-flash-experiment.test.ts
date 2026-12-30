@@ -55,6 +55,28 @@ test('one-shot guard counts only one outbound POST, captures status and blocks a
   assert.equal(gate.status, 429)
 })
 
+test('a Free worker outside dispatch may fetch metadata but cannot POST', async () => {
+  let calls = 0
+  const gate = onePost(async () => { calls++; return new Response(null) }, null)
+  await gate.fetch('https://fixture.invalid/')
+  await assert.rejects(gate.fetch('https://fixture.invalid/', { method: 'POST' }))
+  assert.equal(calls, 1)
+})
+
+test('a late preparation cannot start a stream after the 45 second deadline', async t => {
+  const controller = new AbortController()
+  let timeout = 0, streams = 0
+  t.mock.method(AbortSignal, 'timeout', (ms: number) => { timeout = ms; return controller.signal })
+  const llm = { async prepareCall(config: unknown) {
+    controller.abort()
+    return { config, async *stream() { streams++; yield { type: 'finish', reason: { kind: 'stop' } } } }
+  } } as unknown as Runtime
+  const result = await probe(llm, route)
+  assert.equal(timeout, 45000)
+  assert.equal(streams, 0)
+  assert.equal(result.code, 'TIMEOUT')
+})
+
 test('separate Free workers share one dispatch allowance and publish only HTTP status', async t => {
   mkdirSync('.artifacts/mesh', { recursive: true })
   const dir = mkdtempSync('.artifacts/mesh/gate-')
