@@ -49,10 +49,13 @@ export class Rational {
   static from(value: number | bigint): Rational {
     if (typeof value === 'bigint') return new Rational(value, 1n)
     if (!Number.isFinite(value)) throw new RangeError('non-finite quantity')
-    if (Number.isInteger(value)) return new Rational(BigInt(value), 1n)
+    if (Number.isSafeInteger(value)) return new Rational(BigInt(value), 1n)
     const [mantissa, exponent = '0'] = value.toString().split('e')
     const places = (mantissa.split('.')[1]?.length ?? 0) - Number(exponent)
-    return new Rational(BigInt(mantissa.replace('.', '')), 10n ** BigInt(places))
+    const digits = BigInt(mantissa.replace('.', ''))
+    return places < 0
+      ? new Rational(digits * 10n ** BigInt(-places), 1n)
+      : new Rational(digits, 10n ** BigInt(places))
   }
 
   private static reduced(n: bigint, d: bigint): Rational {
@@ -109,7 +112,7 @@ function validateProfile(profile: ModelTierProfile) {
 }
 
 /** Null means a well-formed request exceeds physical context capacity. */
-export function effectiveCost(profile: ModelTierProfile, work: TokenWorkload): Rational | null {
+export function effectiveCost(profile: ModelTierProfile, work: TokenWorkload) {
   validateProfile(profile)
   if (!['isolated', 'append-only'].includes(work.mode) || !work.turns.length) {
     throw new RangeError('invalid workload')
@@ -118,7 +121,8 @@ export function effectiveCost(profile: ModelTierProfile, work: TokenWorkload): R
   probability(work.cacheHitRate)
   const discount = one.minus(exact(profile.cachedInputDiscount))
   let history = 0n
-  let input = zero
+  let rawInput = 0n
+  let cached = zero
   let output = 0n
   let fits = true
   for (const turn of work.turns) {
@@ -127,19 +131,23 @@ export function effectiveCost(profile: ModelTierProfile, work: TokenWorkload): R
     const generated = BigInt(count(turn.outputTokens))
     const raw = history + dynamic + generated
     if (BigInt(prefix) + raw > profile.maxContextTokens) fits = false
-    input = input.plus(exact(prefix).times(one.minus(hit.times(discount)))).plus(exact(history + dynamic))
+    rawInput += BigInt(prefix) + history + dynamic
+    cached = cached.plus(exact(prefix).times(hit))
     output += generated
     if (work.mode === 'append-only') history = raw
   }
-  const cost = input.times(exact(profile.inputWeight)).plus(exact(output).times(exact(profile.outputWeight)))
-  if (!cost.compare(zero)) throw new RangeError('empty work')
-  return fits ? cost : null
+  if (!rawInput && !output) throw new RangeError('empty work')
+  if (!fits) return null
+  const inputWeight = exact(profile.inputWeight)
+  const reserve = exact(rawInput).times(inputWeight).plus(exact(output).times(exact(profile.outputWeight)))
+  const expected = reserve.minus(cached.times(discount).times(inputWeight))
+  return { expected, reserve }
 }
 
 export function computeEffectiveTokens(profile: ModelTierProfile, work: TokenWorkload): number {
   const cost = effectiveCost(profile, work)
   if (!cost) throw new RangeError('context exceeded')
-  return cost.toNumber()
+  return cost.expected.toNumber()
 }
 
 interface Score {
@@ -168,7 +176,7 @@ interface ReplaySession extends Turn {
 function firstTurn(session: ReplaySession): Rational {
   const cost = effectiveCost(session.profile, { ...session, mode: 'isolated', turns: [session] })
   if (!cost) throw new RangeError('context exceeded')
-  return cost
+  return cost.expected
 }
 
 export function estimateReplayCrossover(input: {

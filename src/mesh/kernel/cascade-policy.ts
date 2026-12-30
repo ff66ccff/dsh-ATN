@@ -81,6 +81,18 @@ export class AdaptiveTierTracker {
       }
       tracker.#rows.set(id, { key: [...key], hits, total })
     }
+    // Each verified label contributes at most one review in its outcome stratum.
+    const remaining = new Map<string, number>()
+    for (const { key, total } of tracker.#rows.values()) {
+      if (key.length === 2) continue
+      const [model, task, , passed] = key
+      const labels = tracker.#rows.get(keyOf([model, task]))
+      if (!labels) throw new RangeError('missing calibration labels')
+      const group = JSON.stringify([model, task, passed])
+      const available = remaining.get(group) ?? (passed ? labels.hits : labels.total - labels.hits)
+      if (total > available) throw new RangeError('inconsistent calibration counters')
+      remaining.set(group, available - total)
+    }
     return tracker
   }
 }
@@ -98,6 +110,8 @@ export type TopologyOption = {
   tokensPerEdge: number
   fixedTokens?: number
   yieldFactor?: number
+  /** Override context layout or cache alignment for this communication pattern. */
+  workByModel?: Readonly<Record<string, Omit<ModelOffer, 'profile'>>>
 } & (
   | { kind: 'dag' }
   | { kind: 'star', hub: string }
@@ -120,6 +134,7 @@ export interface ExecutionRequest {
 }
 
 interface Topology {
+  optionIndex: number
   kind: TopologyOption['kind']
   edges: Edge[]
 }
@@ -189,7 +204,7 @@ function communicationOptions(graph?: Graph): Communication[] {
   const required = dependencies(graph, ids)
   const demands = links(ids, required)
   const result: Communication[] = []
-  for (const option of graph.options) {
+  for (const [optionIndex, option] of graph.options.entries()) {
     const fixed = exact(nonnegative(option.fixedTokens ?? 0))
     const perEdge = exact(nonnegative(option.tokensPerEdge))
     const yieldFactor = exact(probability(option.yieldFactor ?? 1))
@@ -223,7 +238,7 @@ function communicationOptions(graph?: Graph): Communication[] {
     if (!feasible) continue
     const unique = [...network].flatMap(([a, targets]) => [...targets].map(b => [a, b] as const))
     result.push({
-      topology: { kind: option.kind, edges: unique },
+      topology: { optionIndex, kind: option.kind, edges: unique },
       cost: fixed.plus(perEdge.times(exact(unique.length))), yieldFactor,
     })
   }
@@ -232,34 +247,40 @@ function communicationOptions(graph?: Graph): Communication[] {
 
 interface PricedModel {
   profile: ModelTierProfile
-  cost: Rational | null
-  review: Rational | null
+  cost: ReturnType<typeof effectiveCost>
+  review: ReturnType<typeof effectiveCost>
   pass: Rational
 }
 
 type Conditions = Omit<ExecutionRequest, 'graph'>
 
-function priceFleet({ taskClass, risk, fleet, remainingTokens, tracker }: Conditions): PricedModel[] {
+function priceFleet({ taskClass, risk, fleet, remainingTokens, tracker }: Conditions,
+  overrides?: TopologyOption['workByModel']): PricedModel[] {
   if (!taskClass.trim()) throw new RangeError('missing task class')
   probability(risk.minimumSuccess)
   probability(risk.maxFalseAccept)
   nonnegative(risk.reworkTokens)
   nonnegative(remainingTokens)
   const ids = new Set<string>()
-  return fleet.map(({ profile, work, review }) => {
+  const models = fleet.map(offer => {
+    const { profile } = offer
     const { id, priorSuccessByClass } = profile
     if (ids.has(id) || !Object.hasOwn(priorSuccessByClass, taskClass)) {
       throw new RangeError('duplicate model or missing prior')
     }
     ids.add(id)
-    const cost = effectiveCost(profile, work)
+    const layout = overrides && Object.hasOwn(overrides, id) ? overrides[id] : offer
+    const cost = effectiveCost(profile, layout.work)
+    const review = layout.review ?? offer.review
     const prior = exact(probability(priorSuccessByClass[taskClass]))
     return {
       profile, cost,
       review: review ? effectiveCost(profile, review) : profile.tier === 'verifier' ? cost : null,
       pass: tracker?.posterior([id, taskClass], prior) ?? prior,
     }
-  }).sort((a, b) => a.profile.id < b.profile.id ? -1 : 1)
+  })
+  if (overrides && Object.keys(overrides).some(id => !ids.has(id))) throw new RangeError('unknown model')
+  return models.sort((a, b) => a.profile.id < b.profile.id ? -1 : 1)
 }
 
 type Strategy = 'direct-fast' | 'direct-strong' | 'cascade-fast-verify-escalate' | 'dual-family-verified'
@@ -284,7 +305,8 @@ function* executionPaths(models: PricedModel[], { taskClass, tracker }: Conditio
     const producer = profile.id
     yield {
       strategy: profile.tier === 'fast' ? 'direct-fast' : 'direct-strong',
-      producer, escalation: zero, success: pass, falseAccept: one.minus(pass), cost, reserve: cost,
+      producer, escalation: zero, success: pass, falseAccept: one.minus(pass),
+      cost: cost.expected, reserve: cost.reserve,
     }
     for (const reviewer of reviewers) {
       const verifier = reviewer.profile.id
@@ -299,11 +321,12 @@ function* executionPaths(models: PricedModel[], { taskClass, tracker }: Conditio
       const accepted = pass.times(one.minus(rejectGood))
       const missed = one.minus(pass).times(one.minus(rejectBad))
       const reject = one.minus(accepted).minus(missed)
-      const checked = cost.plus(reviewer.review!)
+      const checked = cost.expected.plus(reviewer.review!.expected)
+      const reserved = cost.reserve.plus(reviewer.review!.reserve)
       if (cross) {
         yield {
           strategy: 'dual-family-verified', producer, verifier, escalation: zero,
-          success: accepted, falseAccept: missed, cost: checked, reserve: checked,
+          success: accepted, falseAccept: missed, cost: checked, reserve: reserved,
         }
       }
       if (profile.tier !== 'fast') continue
@@ -313,8 +336,8 @@ function* executionPaths(models: PricedModel[], { taskClass, tracker }: Conditio
           escalation: reject,
           success: accepted.plus(reject.times(fallback.pass)),
           falseAccept: missed.plus(reject.times(one.minus(fallback.pass))),
-          cost: checked.plus(reject.times(fallback.cost!)),
-          reserve: checked.plus(fallback.cost!),
+          cost: checked.plus(reject.times(fallback.cost!.expected)),
+          reserve: reserved.plus(fallback.cost!.reserve),
         }
       }
     }
@@ -366,8 +389,10 @@ export function planHeterogeneousExecution(request: ExecutionRequest): Execution
   const models = priceFleet(request)
   const options = communicationOptions(request.graph)
   let best: { path: Path, score: Score, topology?: Topology } | undefined
-  for (const path of executionPaths(models, request)) {
-    for (const option of options) {
+  for (const option of options) {
+    const overrides = option.topology && request.graph?.options[option.topology.optionIndex].workByModel
+    const placed = overrides ? priceFleet(request, overrides) : models
+    for (const path of executionPaths(placed, request)) {
       const candidate = score(request, path.success, path.falseAccept, path.cost, path.reserve, option)
       if (candidate && (!best || better(candidate, best.score))) {
         best = { path, score: candidate, topology: option.topology }
@@ -399,15 +424,18 @@ export function selectFailoverTier(request: FailoverRequest) {
   const active = models.find(m => m.profile.id === current.model)
   if (!active || !['429', 'quota', 'budget'].includes(trigger)) throw new RangeError('invalid failover')
   const reason: Exclude<SwitchReason, 'operator'> = trigger === '429' ? 'capacity' : trigger
+  const currentExpected = active.cost?.expected.plus(one.minus(active.pass).times(exact(request.risk.reworkTokens)))
   let best: { route: ModelRoute, score: Score } | undefined
   for (const { profile, cost, pass } of models) {
     if (!cost || profile.id === current.model || unavailable?.includes(profile.id) ||
         (profile.tier === 'verifier') !== (active.profile.tier === 'verifier')) continue
-    if (trigger === 'budget' && active.cost && cost.compare(active.cost) >= 0) continue
     const route = { model: profile.id, effort: current.effort }
     if (allowRoute && !allowRoute(route)) continue
-    const candidate = score(request, pass, one.minus(pass), cost, cost, { cost: zero, yieldFactor: one })
-    if (candidate && (!best || better(candidate, best.score))) best = { route, score: candidate }
+    const candidate = score(request, pass, one.minus(pass), cost.expected, cost.reserve,
+      { cost: zero, yieldFactor: one })
+    if (!candidate) continue
+    if (trigger === 'budget' && currentExpected && candidate.expected.compare(currentExpected) >= 0) continue
+    if (!best || better(candidate, best.score)) best = { route, score: candidate }
   }
   return { trigger, reason, route: best?.route ?? null }
 }
