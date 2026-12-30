@@ -38,8 +38,9 @@ export async function catalog(llm: Runtime) {
 export function chooseRoute(rows: Model[]): Route | null {
   for (const provider of [go, free]) {
     for (const name of ['hy', 'hunyuan', 'deepseek', '']) {
-      const match = rows.filter(m => m.providerId === provider &&
-        m.modelId.toLowerCase().replace(/-free$/, '').replace(/[-_ .]/g, '').replace('v41', '41') === name + '41flash')
+      const match = rows.filter(m => m.providerId === provider && (
+        m.modelId.toLowerCase().replace(/-free$/, '').replace(/[-_ .]/g, '').replace('v41', '41') === name + '41flash' ||
+        (name === 'hy' && /^hy4-flash(-free)?$/.test(m.modelId) && /^hy4\.1 flash( free)?$/i.test(m.displayName))))
       if (match.length === 1) return { provider, model: match[0].modelId }
       if (match.length > 1) return null
     }
@@ -187,7 +188,8 @@ async function child(mode: string) {
     const llm: Runtime = boot.ctx.get('llm')
     const models = await catalog(llm)
     const route = chooseRoute(models)
-    const meta = { node: process.version, mounted: true, isolated: true, models, route }
+    const providers = llm.listProviders().map(p => p.id).filter(id => id === go || id === free)
+    const meta = { node: process.version, mounted: true, isolated: true, providers, models, route }
     if (mode === 'catalog') { save(mode, { ...meta, inferenceCalls: 0 }); return }
     if (!route || JSON.stringify(route) !== JSON.stringify(load('catalog').route)) throw Error('catalog-drift')
     if (mode === 'smoke') save(mode, await probe(llm, route))
