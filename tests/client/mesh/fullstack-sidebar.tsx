@@ -15,6 +15,7 @@ export async function mountSidebar(t: TestContext, sessionId: string, preset: st
   transport?: ClientTransportHooks
   namespace?: object
   resource?: object
+  observer?: object
   projection?: unknown
 }) {
   const { store, service } = await loadSidebar(process.env.SIDEBAR_PACKAGE_DIR!)
@@ -39,6 +40,7 @@ export async function mountSidebar(t: TestContext, sessionId: string, preset: st
     subscribe(listener: () => void) { listeners.add(listener); return () => listeners.delete(listener) },
   } })
   ctx.provide('betterSidebar', service)
+  if (options.observer) ctx.provide('meshObserver', options.observer)
   if (options.namespace) ctx.provide('remote:dsh-atn', options.namespace)
   if (options.resource) ctx.provide('remote:dsh-atn/mesh-v2', options.resource)
   if (options.transport) {

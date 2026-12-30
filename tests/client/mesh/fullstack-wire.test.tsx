@@ -28,9 +28,30 @@ test('DSH client Gateway mounts the alias, keeps the live roster across public r
   assert.match(h.text(), /lab\/base/)
   await h.project(structuredClone(projection))
   assert.match(h.text(), /lab\/base/)
+  const readOnly = structuredClone(projection)
+  readOnly.capabilities.tierA.remoteControls = false
+  await h.project(readOnly)
+  assert.doesNotMatch(h.text(), /紧急停止|切换模型/)
   await h.changePreset('standard')
   assert.equal(cancelled, true)
   assert.match(h.text(), /锁定/)
+})
+
+for (const source of ['resource', 'observer']) test('a generic Gateway does not displace the legacy ' + source, sidebar, async t => {
+  const unexpected: string[] = []
+  const h = await mountSidebar(t, 'A', 'autonomous-mesh', {
+    resource: source === 'resource' ? { async getSnapshot(id: string) { return mission(id) } } : undefined,
+    observer: source === 'observer' ? {
+      subscribe: () => () => {},
+      snapshot: async () => ({ contacts: [], reads: [{ by: 'reader', material: 'Legacy only', version: '1' }] }),
+    } : undefined,
+    transport: { rpc: {
+      async call(_, endpoint) { unexpected.push(endpoint); return { ok: true, value: null } },
+      async *open(_, endpoint) { unexpected.push(endpoint) },
+    } },
+  })
+  assert.deepEqual(unexpected, [])
+  assert.match(h.text(), source === 'resource' ? /Independent work/ : /Legacy only/)
 })
 
 test('Mesh prefers the single-segment namespace and treats a null Gateway control result as denial', sidebar, async t => {

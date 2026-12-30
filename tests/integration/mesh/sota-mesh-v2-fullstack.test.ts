@@ -183,8 +183,6 @@ async function reviewedBranch(k: Awaited<ReturnType<typeof host>>) {
   await settle(k)
   assert.equal(requests(), before + 1)
   assert.equal(run.snapshot().board[0].evidenceRefs[0].verified, true)
-  // Submission and sleep both release write authority. Review needs a new live fence.
-  run.acquire(id, ['edit.txt'])
   return id
 }
 
@@ -247,6 +245,8 @@ test('Better Sidebar → Connection → Typert → Mesh v2 → reviewed Git inte
   const ref = 'refs/mesh/wire/integration'
   assert.equal(git(repo, 'rev-parse', ref), base)
   const { h, commands, endpoints, settled, frames } = await connect(t, k)
+  // The tab is already open when the host grants a new fence after submit and sleep.
+  run.acquire(worker, ['edit.txt'])
   await h.click('成员')
   await h.click('切换模型 ' + worker)
   h.input('模型', 'alternate')
@@ -260,9 +260,11 @@ test('Better Sidebar → Connection → Typert → Mesh v2 → reviewed Git inte
   assert.match(h.text(), /alternate · high/)
   await h.click('工作区')
   await h.click('批准合并 ' + worker)
+  await settled(3, () => h.text().includes('确认合并'))
+  assert.equal(endpoints.at(-1), 'dsh-atn/getSnapshot', 'read the review before the operator confirms')
   assert.equal(git(repo, 'rev-parse', ref), base)
   await h.click('确认合并')
-  await settled(3, () => h.text().includes('merged'))
+  await settled(4, () => h.text().includes('merged'))
   assert.notEqual(git(repo, 'rev-parse', ref), base)
   assert.equal(git(repo, 'show', ref + ':edit.txt'), 'verified edit')
   assert.equal(git(repo, 'rev-parse', 'HEAD'), base)
@@ -270,10 +272,11 @@ test('Better Sidebar → Connection → Typert → Mesh v2 → reviewed Git inte
   assert.match(h.text(), /merged/)
   await h.click('紧急停止')
   await h.click('确认停止全部')
-  await settled(4, () => h.text().includes('停止屏障已启用'))
+  await settled(5, () => h.text().includes('停止屏障已启用'))
   assert.ok(run.stopBarrierActive)
   assert.match(h.text(), /停止屏障已启用/)
   assert.deepEqual(commands, ['switchModel', 'approveMerge', 'stopAll'])
+  assert.equal(endpoints.filter(name => name === 'dsh-atn/getSnapshot').length, 2)
   assert.equal(endpoints.filter(name => name === 'dsh-atn/executeControl').length, 3)
   await assert.rejects(ctx.agentPresets.select(agent, 'standard'), { code: 'agent-preset/locked' })
   await h.hide()
