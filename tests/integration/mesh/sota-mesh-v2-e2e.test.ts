@@ -105,10 +105,10 @@ test('real scoped surface, live projection, route override and honest capabiliti
   checkMeshV2('capabilities', snapshot!.capabilities)
   await ctx.agentTeams.setEnabled(agent, false)
   assert.equal(surface(agent).length, 4)
-  await rpc('executeControl', { action: { kind: 'overrideRoute', mode: 'solo' } })
+  await rpc('executeControl', { action: { type: 'overrideRoute', mode: 'solo' } })
   checkMeshV2('routing', { solo: surface(agent), mesh: names })
-  assert.equal(projection()?.preference, 'solo')
-  await rpc('executeControl', { action: { kind: 'overrideRoute', mode: 'auto' } })
+  assert.equal(projection()?.route.mode, 'solo')
+  await rpc('executeControl', { action: { type: 'overrideRoute', mode: 'mesh' } })
   await drive(agent, 'inspect')
   assert.equal(k.model.toolSets[0].tools.filter(n => n.startsWith('mesh_')).length, 4)
   assert.match(JSON.stringify(k.model.requests[0].options.messages), /Cite owned evidence/)
@@ -208,16 +208,17 @@ test('native spawn, fork, wake and live route retain the child session and ACL-f
   const first = model.requests.find(r => r.sessionId === worker.childId)
   assert.equal(first?.options.model, 'second')
   assert.equal(first.options.reasoningEffort, 'high')
-  await rpc('executeControl', { action: { kind: 'switchModel', id: worker.id, route: { model: 'deterministic', effort: 'low' } } })
+  await rpc('executeControl', { action: { type: 'switchModel', actorId: worker.id, model: 'deterministic', effort: 'low', reason: 'test' } })
   checkMeshV2('switch', { before, after: run.kernel.roster.get(worker.id) })
   assert.equal((await call('mesh_open', { ref: 'manifest@1' })).isError, false)
-  await rpc('executeControl', { action: { kind: 'postBoard', post: {
-    topic: 'team', kind: 'claim', text: '@' + worker.id + ' verify', refs: [ref], audience: ['lead', worker.id],
-  } } })
+  run.kernel.board.define('review', ['lead', worker.id])
+  await rpc('executeControl', { action: { type: 'postBoard',
+    channel: 'review', body: '@' + worker.id + ' verify', evidenceIds: ['manifest@1'], mentions: [worker.id],
+  } })
   await settle(k)
   const requests = model.requests.filter(r => r.sessionId === worker.childId)
-  checkMeshV2('board', { visible: run.kernel.board.read(worker.id, 'team'),
-    hidden: run.kernel.board.read(fork.id, 'team'), wakes: requests.length - 1 })
+  checkMeshV2('board', { visible: run.kernel.board.read(worker.id, 'review'),
+    hidden: run.kernel.board.read(fork.id, 'review'), wakes: requests.length - 1 })
   assert.equal(requests.at(-1)?.options.model, 'deterministic')
   assert.equal(requests.at(-1)?.options.reasoningEffort, 'low')
   assert.ok((await run.wal.query(run.scope)).some(r => r.state === 'accepted'))
@@ -234,9 +235,16 @@ test('linked trees stay isolated, approved merge moves only integration and conf
     writeFileSync(join(tree.cwd, 'owned.txt'), id + '\n')
     git(tree.cwd, 'commit', '-qam', id)
     assert.equal(leases.detectMergeConflicts(id), id === 'b')
-    const action = { kind: 'approveMerge', id, review: leases.inspectDiff(id) }
+    const action = { type: 'approveMerge', workspaceId: id }
+    assert.equal(await rpc('executeControl', { action }), null, 'approval needs a prior review')
+    assert.ok(await rpc('getSnapshot'))
+    if (id === 'a') {
+      leases.acquire(id, ['owned.txt'])
+      assert.equal(await rpc('executeControl', { action }), null, 'stale review fence')
+      assert.ok(await rpc('getSnapshot'))
+    }
     const result = await rpc('executeControl', { action })
-    if (id === 'a') assert.deepEqual(result, { accepted: true })
+    if (id === 'a') assert.deepEqual(result, { ok: true, accepted: true })
     else assert.equal(result, null)
   }
   assert.equal(git(repo, 'rev-parse', 'HEAD'), base)
@@ -246,7 +254,7 @@ test('linked trees stay isolated, approved merge moves only integration and conf
 
 test('policy checks every Gateway method on every call, including live preset switch', async t => {
   const { ctx, agent, proof, epochs, rpc, projection, owner } = await setup(t)
-  const action = { kind: 'overrideRoute', mode: 'solo' }
+  const action = { type: 'overrideRoute', mode: 'solo' }
   async function subscribe() {
     const stream = await ctx.typertGateway.stream({ peer: owner, namespace: 'dsh-atn', method: 'subscribe',
       args: { sessionId: 'root' } })
@@ -262,7 +270,7 @@ test('policy checks every Gateway method on every call, including live preset sw
     rpc('mesh-v2', { method: 'getSnapshot' })])
   const allowed = await calls()
   assert.ok(allowed.every(Boolean))
-  assert.equal(((await live.next()).value as { preference: string }).preference, 'solo')
+  assert.equal(((await live.next()).value as { route: { mode: string } }).route.mode, 'solo')
   const deny = async () => assert.deepEqual(await calls(), [null, null, null, null])
   proof.origin = 'remote'
   await deny()
@@ -299,7 +307,7 @@ test('pre-step stop barriers are latched before step/start even across cooldowns
     const k = await setup(t, config, { now: () => now,
       waits: () => reason === 'deadlock' ? [{ from: 'a', to: 'b' }, { from: 'b', to: 'a' }] : [] })
     if (reason === 'stalled') now += 70000
-    if (reason === 'stop') await k.rpc('executeControl', { action: { kind: 'stopAll' } })
+    if (reason === 'stop') await k.rpc('executeControl', { action: { type: 'stopAll' } })
     for (let i = 0; i < 3; i++) await drive(k.agent, 'step')
     const steps = k.agent.session.snapshotEvents().filter(e => e.type === 'step/start').length
     assert.equal(k.model.requests.length, steps)
@@ -307,4 +315,55 @@ test('pre-step stop barriers are latched before step/start even across cooldowns
     outcomes[reason] = steps
   }
   checkMeshV2('barrier', outcomes)
+})
+
+test('frozen Mission Control shape, scoped authority and type-based actions', async t => {
+  const { run, rpc, projection, proof } = await setup(t)
+  const view = await rpc('getSnapshot') as NonNullable<ReturnType<typeof projection>>
+  assert.deepEqual(Object.keys(view).sort(), ['schemaVersion', 'sessionId', 'presetId', 'authorized', 'generatedAt',
+    'route', 'capabilities', 'roster', 'topology', 'tasks', 'board', 'workspaces', 'custody', 'budget', 'monitor'].sort())
+  assert.equal(view.presetId, 'mesh-v2')
+  assert.equal(view.authorized, true)
+  assert.equal(view.roster[0].actorId, 'lead')
+  assert.equal(view.route.mode, 'mesh')
+  assert.equal(view.budget.stopBarrierActive, false)
+  assert.deepEqual(projection()?.roster, [])
+  assert.equal(await rpc('executeControl', { action: { type: 'stopAll', actorId: 'spoof' } }), null)
+  const send = (body: string, evidenceIds: string[]) => rpc('executeControl', {
+    action: { type: 'postBoard', channel: 'team', body, evidenceIds, mentions: [] },
+  })
+  assert.equal(await send('unowned', ['bad@1']), null)
+  assert.deepEqual(await send('question?', []), { ok: true, accepted: true })
+  assert.equal(run.kernel.board.read('lead', 'team').length, 1)
+  assert.deepEqual(projection()?.board, [])
+  proof.workspaceId = 'other'
+  assert.equal(await send('denied', []), null)
+})
+
+test('legacy preset switch restores the other scope without retaining any Mesh tools or hooks', async t => {
+  const { ctx, agent, executed, call, model } = await setup(t)
+  await ctx.agentPresets.select(agent, 'standard')
+  assert.equal((await call('write_file', { path: 'unrelated.txt' })).isError, false)
+  assert.deepEqual(executed, ['write_file'])
+  await drive(agent, 'standard')
+  assert.equal(model.requests.length, 1)
+  assert.ok(model.requests[0].options.tools?.every(tool => !tool.name.startsWith('mesh_')))
+})
+
+test('native verifier fails closed for a forged completion outside the Mesh task bridge', async t => {
+  const { ctx, agent, run, rpc } = await setup(t)
+  const task = await ctx.agentTeams.createTask(agent, { subject: 'Verify', description: 'Independent check' })
+  const owned = await ctx.agentTeams.updateTask(agent, { action: 'claim', taskId: task.id, expectedRevision: task.revision })
+  await ctx.agentTeams.updateTask(agent, { action: 'complete', taskId: task.id, expectedRevision: owned.revision })
+  assert.throws(() => run.kernel.tasks.reconcile(), /unverified-native-task/)
+  assert.equal(await rpc('getSnapshot'), null)
+})
+
+test('pre-step uses the configured model policy and no estimate stays solo', async t => {
+  const k = await setup(t, { models: ['deterministic'] }, { estimate: { subtasks: [] } })
+  assert.equal(k.ctx.tools.getAll(k.agent).filter(x => x.name.startsWith('mesh_')).length, 0)
+  k.agent.model.select({ provider: 'atn-script', model: 'unauthorized' })
+  await drive(k.agent, 'forbidden model')
+  assert.equal(k.model.requests.length, 0)
+  assert.ok(!k.agent.session.snapshotEvents().some(e => e.type === 'step/start'))
 })
