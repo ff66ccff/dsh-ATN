@@ -492,7 +492,7 @@ async function* reply(usage: TokenUsage): AsyncIterable<StreamChunk> {
 test('N3 zero usage settles once, fallback usage counts separate cache input', async t => {
   const { run, agent } = await native(t, {}, { tokensPerStep: 12, costPerStep: 3 })
   for (const usage of [{ inputTokens: 0, outputTokens: 0, totalTokens: 0 },
-    { inputTokens: 1, outputTokens: 1, cacheReadTokens: 3, cacheWriteTokens: 2 }]) {
+    { inputTokens: 1, outputTokens: 1, cacheReadTokens: 3, cacheWriteTokens: 2, reasoningTokens: 1 }]) {
     assert.equal(run.step(agent), true)
     const published = []
     for await (const chunk of run.stream(agent, () => reply(usage))) published.push(chunk.type)
@@ -509,6 +509,7 @@ for (const [label, usage] of [
   ['infinity', { inputTokens: 1, outputTokens: Infinity }],
   ['offsetting negative input', { inputTokens: -1, outputTokens: 1 }],
   ['negative cache', { inputTokens: 1, outputTokens: 1, cacheReadTokens: -1, totalTokens: 2 }],
+  ['negative reasoning', { inputTokens: 1, outputTokens: 1, reasoningTokens: -1, totalTokens: 2 }],
   ['zero total below observed usage', { inputTokens: 1, outputTokens: 1, totalTokens: 0 }],
 ] as const) {
   test('N4 invalid stream usage fails closed with bounded settlement — ' + label, async t => {
