@@ -1,3 +1,4 @@
+import { MESH_SIDEBAR_TAB_ID } from '../../mesh/mission-control-protocol.ts'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { meshPageSchema, type MeshPage, type MeshRow } from './page.ts'
 
@@ -35,7 +36,7 @@ const stopStatus = {
   unknown: '停止状态未知',
 }
 
-export const meshTab = { id: 'dsh-atn:mesh', title: '协作', single: true } as const
+export const meshTab = { id: MESH_SIDEBAR_TAB_ID, title: '协作', single: true } as const
 
 /** A replaceable Better Sidebar descriptor for a single observer provider. */
 export function createMeshTab(source: MeshSource) {
