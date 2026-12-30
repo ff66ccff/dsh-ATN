@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
+import { load } from 'js-yaml'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const readJson = async relative => JSON.parse(await readFile(join(root, relative), 'utf8'))
@@ -10,6 +11,8 @@ const FIXED_DSH_VERSION = '0.4.1-alpha.1'
 const FIXED_SIDEBAR_VERSION = '0.37.0'
 
 const project = await readJson('package.json')
+const ci = await readFile(join(root, '.github/workflows/ci.yml'), 'utf8')
+const { jobs } = load(ci)
 const dshDevDependencies = Object.keys(project.devDependencies ?? {})
   .filter(name => name.startsWith('@deepseek-ai/dsh-'))
 
@@ -22,25 +25,43 @@ test('manifest follows the fixed latest Sidebar source version', () => {
   assert.equal(project.peerDependencies?.['dsh-better-sidebar'], FIXED_SIDEBAR_VERSION)
 })
 
-test('CI checks both reviewed Sidebar providers', async () => {
-  const ci = await readFile(join(root, '.github/workflows/ci.yml'), 'utf8')
+test('CI checks both reviewed Sidebar providers', () => {
   assert.equal(ci.match(/dsh-better-sidebar@([\d.]+)/)?.[1], FIXED_SIDEBAR_VERSION)
   assert.match(ci, /repository: omdsh-dev\/DSH-better-sidebar\s+ref: ede7f7dc2fe9ea822af932f53b7f925e0de3c03d\b/)
 })
 
-test('CI runs both required platforms and reports the upstream probes independently', async () => {
-  const ci = await readFile(join(root, '.github/workflows/ci.yml'), 'utf8')
-  const job = name => ci.split(`\n  ${name}:`)[1]?.split(/\n  \S/)[0] ?? ''
-  const verify = job('verify')
-  assert.match(verify, /fail-fast: false/)
-  assert.match(verify, /os: \[ubuntu-latest, windows-latest\]/)
-  assert.match(verify, /run: npm test\s/)
-  assert.doesNotMatch(verify, /continue-on-error: true/)
-  const probes = job('upstream-host-probes')
-  assert.match(probes, /runs-on: ubuntu-latest/)
-  assert.match(probes, /continue-on-error: true/)
-  assert.match(probes, /run: npm run test:host-probes/)
+test('CI requires verification on both platforms and all Sidebar contracts', () => {
+  const { verify } = jobs
+  assert.equal(verify.strategy['fail-fast'], false)
+  assert.deepEqual(verify.strategy.matrix.os, ['ubuntu-latest', 'windows-latest'])
+  assert.ok(verify.steps.some(step => step.run === 'npm test'))
+  for (const job of [verify, jobs['sidebar-contract']]) {
+    assert.equal(job['continue-on-error'], undefined)
+    for (const step of job.steps) assert.equal(step['continue-on-error'], undefined)
+  }
+})
+
+test('CI requires the tarball upload from the hidden artifacts directory', () => {
+  const upload = jobs.verify.steps.find(step => step.uses === 'actions/upload-artifact@v4')
+  assert.equal(upload.with.path, '.artifacts/*.tgz')
+  assert.equal(upload.with['include-hidden-files'], true)
+  assert.equal(upload.with['if-no-files-found'], 'error')
+})
+
+test('CI tolerates only the live upstream probe step and reports its raw outcome', () => {
+  const job = jobs['upstream-host-probes']
+  assert.equal(job['runs-on'], 'ubuntu-latest')
+  assert.equal(job['continue-on-error'], undefined)
+  const probes = job.steps.find(step => step.id === 'probes')
+  assert.equal(probes.if, undefined)
+  assert.equal(probes.run, 'npm run test:host-probes')
+  assert.deepEqual(job.steps.filter(step => step['continue-on-error'] === true), [probes])
   assert.ok(project.scripts['test:host-probes'])
+  const report = job.steps.find(step => step.name === 'Report live host result')
+  assert.equal(report.if, 'always()')
+  assert.match(report.run, /\$\{\{ steps\.probes\.outcome \}\}.*>> "\$GITHUB_STEP_SUMMARY"/)
+  assert.match(report.run, /steps\.probes\.outcome != 'success'/)
+  assert.match(report.run, /::(?:notice|warning)::.*#17017.*\$\{\{ steps\.probes\.outcome \}\}/)
 })
 
 test('package and lockfile agree on release version and license', async () => {
