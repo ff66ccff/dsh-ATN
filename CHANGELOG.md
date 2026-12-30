@@ -1,5 +1,35 @@
 # Changelog
 
+## [0.8.0] - 2026-12-30
+
+本版引入 Clean-Slate v3，按已验收交付与实际用量衡量协作收益。默认仍提供 `atn`、`cce`、`vaf` 三个预设。`enableMeshV2`、`enableMeshV3` 均为 `false`。下面的安装与启动结果来自 `1.0.0-alpha.1` 候选包，`0.8.0` 的 npm 分发需单独核验。
+
+### 安装与兼容性
+
+- 支持从 DeepSeek Harness `0.4.0-rc.2` 和 `0.4.1-alpha.1` 的「插件 → 添加插件 → 安装第三方插件」安装。发布并同步后可指定 `dsh-atn@0.8.0`，本地包使用宿主机上的绝对 `.tgz` 路径。安装后需启用并重启 Profile。
+- [原生安装验证](README.md#evidence)覆盖两个版本各三种组合。按包名、预先启用 Better Sidebar 后按包名、本地 tarball 共 6 次安装与冷启动成功。包名测试使用本机 registry，原生 pnpm 路径无需手工补 peer。公网分发和市场收录未测。
+- 安装适配覆盖两代 Cordis 生命周期，修复 RC.2 只注册四个页签的问题。Better Sidebar `0.37.0` 为可选依赖，按会话注册 `atn-network`、`cce-mesh`、`vaf-control-plane`、`dsh-atn:mesh`、`dsh-atn:mesh-v3`。无侧栏时保留顶栏入口或引导。
+
+### Clean-Slate v3
+
+- **D1–D2** 冻结去重的带权验收清单、依赖和观察窗，撤回失效收益并保留全部消耗。分别核算原始 token、等价 token 与总费用。使用有理数 Dinkelbach 证书比较可行路由，用动态规划计算 KV 缓存与上下文分块成本。
+- **D3–D4** 引入 Node SQLite WAL 单写者，事务认领、预留 token / 微美元 / 请求数、授予写租约并保存回执。隔离 Session 刷盘回读后以空工具列表调用 `prepareCall`。在受控 Git worktree 中检查合并树，复核审批版本后通过 CAS 推进专属集成引用。
+- **D5–D6** 新增 `mesh-v3` 预设及 Typert `meshv3/snapshot`、`meshv3/subscribe`、`meshv3/control`。可信宿主须绑定 `meshV3.database`、`meshV3Authority` 和 `ctx.meshV3.open(agent, options)`。侧栏提供交付、效率、路由、上下文与可靠性五个视图，审批冲突时刷新并撤销确认。
+- **包入口** 新增 `dsh-atn/v3` 与 `dsh-atn/conformance/mesh/v3`。ATN、CCE、Mesh、v2、v3 五套[一致性检查](README.md#verify)分别含 46、13、21、9、12 项，合计 101 项。Legacy ATN 八工具固定上下文保持 7,956 字节，关闭 substrate 后为 5,910 字节。
+
+### 验证与实验
+
+- [统一发布验收](docs/specs/sota-mesh-v2/FINAL-RELEASE-REPORT.md)记录类型检查、构建、Sidebar 契约通过，v3 单元与集成 116/116、客户端 234/234。默认、仅 v2、仅 v3 的隔离 Profile 在 DSH `0.4.1-alpha.1` 上各 218/218 ACTIVE。[Chromium 独立面板](docs/specs/sota-mesh-v2/v3-d6-sidebar-report.md)测量 48 组，横向溢出 0 处。另有旧断言仍预期四个页签，接入真实提供方的额外切片为 94/95。
+- [Lean 4.36.0](README.md#proofs) 构建、fresh 重放及统一审计通过。10 个模块共 214 条显式定理、1,758 个声明，0 `sorry`。覆盖逐任务比率贪心反例、全局影子价格、级联边界、重复采样、分块、传输和确定性控制成本。
+- [付费 HY 4.1 Flash 配对实验](README.md#results)共 27/27 次 HTTP 200，22,995 token 含 1 次烟测。四道题中 Solo 因编辑格式失败及依赖跳过得 0/9。Team-v2 为 9/9、10,762 token，v3 为 8/9、5,982 token。v3 每百万 token 产出高 59.9%，但 T4 修复后仍失败，总墙钟多 23,511 ms。缺少订阅分项价格，不能推断费用优势。
+- [确定性离线五臂基准](docs/specs/sota-mesh-v2/v3-conformance-and-benchmark.md)在短输入下测得 v3 每百万估算 token 产出约 6,603。长输入的并行子任务使用 7,243 个估算 token，模拟跨度 5,342 ms。两种规模的六项总跨度均长于 Team。未与闭源产品直接对测。
+
+### 已知限制与许可
+
+- [宿主探针](README.md#boundary) T1–T4 合计 50/59，`wholeTurnAtomicRollback: false`。Git 与 SQLite 之间的中断仍须人工或宿主对账。H01–H09 尚待宿主验收，大规模真实模型 T6 尚未运行，两个 Mesh 预设继续默认关闭。
+- 已向上游发布 [deepseek-ai/deepseek-harness#17017](https://github.com/deepseek-ai/deepseek-harness/discussions/17017)，讨论整轮准入、Team 可见性、子树停止及预发布版兼容。
+- `0.8.0` 的目标发布许可为 [MIT + No Capture License (MITNC-1.1)](https://github.com/the-shop/mitnc)，`SPDX-License-Identifier: LicenseRef-MITNC-1.1`。以所用版本的 [LICENSE](LICENSE) 与 [NOTICE](NOTICE) 为准。
+
 ## 1.0.0-alpha.1 — 2026-12-06
 
 - 新增 CCE Mesh 主线：Contract–Capability–Evidence 协议、append-only journal、统一 admission broker、capability/IFC、静态 DAG/FCFS lease、Artifact/Attestation/provenance、预算账本和确定性重放。
