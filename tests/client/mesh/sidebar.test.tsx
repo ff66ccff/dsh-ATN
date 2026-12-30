@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
-import type { TabDescriptor } from 'dsh-better-sidebar'
+import type { TabDescriptor } from 'dsh-better-sidebar/client/service'
 import { JSDOM } from 'jsdom'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -115,7 +115,7 @@ async function mount(t: TestContext, sidebar: Registry | null = offlineRegistry(
   }
 }
 
-test('T5 Sidebar 0.36 registry rejects duplicate IDs and permits remount after disposal', native, async () => {
+test('T5 Sidebar 0.37 registry rejects duplicate IDs and permits remount after disposal', native, async () => {
   const { service } = await loadSidebar(sidebarDir!)
   const original = { id, title: 'Existing tab', component: () => null }
   const dispose = service.registerTab(original)
@@ -128,11 +128,11 @@ test('T5 Sidebar 0.36 registry rejects duplicate IDs and permits remount after d
   remove()
 })
 
-test('T5 Sidebar 0.36 registers a single 协作 tab, renders it, unloads and remounts', native, async t => {
+test('T5 Sidebar 0.37 registers a single 协作 tab, renders it, unloads and remounts', native, async t => {
   const { service, store } = await loadSidebar(sidebarDir!)
   const h = await mount(t, service, store)
   const tab = h.tab()
-  assert.ok(tab, '0.36 registry must contain dsh-atn:mesh')
+  assert.ok(tab, '0.37 registry must contain dsh-atn:mesh')
   assert.equal(typeof tab.title === 'function' ? tab.title() : tab.title, '协作')
   assert.equal(tab.single, true)
   assert.notEqual('bottomOnly' in tab && tab.bottomOnly, true)

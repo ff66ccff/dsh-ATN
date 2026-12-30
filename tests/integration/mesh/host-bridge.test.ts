@@ -94,6 +94,7 @@ test('native append validates the entire batch before projection publication', a
 test('Typert controls use @Remote resource admission, namespace and fiber disposal', async t => {
   const { ctx, owner, denied, rpc } = await observerHost(t)
   class Controls extends TypertRemoteService {
+    static inject = ['sessions', 'agentPresets']
     constructor(ctx: Context) { super(ctx, 'bridgeProbe') }
     @Remote({ resources: { session: request => SessionId(request.sessionId) } })
     selected(request: { sessionId: string }) {
@@ -106,5 +107,7 @@ test('Typert controls use @Remote resource admission, namespace and fiber dispos
   assert.deepEqual(await call(owner), { ok: true, value: 'autonomous-mesh' })
   assert.equal((await call(denied)).error.code, 'remote-access/denied')
   await fiber.dispose()
-  assert.equal((await call(owner)).ok, false)
+  await assert.rejects(ctx.typertGateway.invoke({
+    peer: owner, namespace: 'bridgeProbe', method: 'selected', args: { request: target },
+  }), { code: 'gateway/invocation-unavailable' })
 })

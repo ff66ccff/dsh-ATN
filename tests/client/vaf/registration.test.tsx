@@ -6,7 +6,7 @@ import { act, StrictMode, useSyncExternalStore, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { Context } from '@deepseek-ai/cordis'
 import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
-import type { TabDescriptor } from 'dsh-better-sidebar'
+import type { TabDescriptor } from 'dsh-better-sidebar/client/service'
 import {
   emptySnapshot,
   missionId,

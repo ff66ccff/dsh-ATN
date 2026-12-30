@@ -4,7 +4,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-api-session-controller/client'
 import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client'
 import { meshSnapshot } from '../../mesh/observer-schema.ts'
-import type { TabDescriptor } from 'dsh-better-sidebar'
+import type { TabDescriptor } from 'dsh-better-sidebar/client/service'
 import { createMeshTab, meshTab, type MeshSource } from './MeshSidebar.tsx'
 import { fromSnapshot, type MeshObserverLifecycle, type SnapshotObserver } from './snapshot.ts'
 

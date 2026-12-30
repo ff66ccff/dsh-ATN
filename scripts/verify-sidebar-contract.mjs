@@ -12,7 +12,7 @@ await mkdir(resolve('.scratch'), { recursive: true })
 const fixture = resolve(await mkdtemp(resolve('.scratch/sidebar-contract-')), 'check.ts')
 await writeFile(fixture, `import type { TabDescriptor as Published, TabComponentProps as PublishedProps,
   BetterSidebarService, SIDEBAR_SERVICE_VERSION } from ${JSON.stringify(declaration.replaceAll('\\', '/'))}
-import type { TabDescriptor as Projected, TabComponentProps as ProjectedProps, BetterSidebarRegistration } from 'dsh-better-sidebar'
+import type { TabDescriptor as Projected, TabComponentProps as ProjectedProps, BetterSidebarRegistration } from 'dsh-better-sidebar/client/service'
 // Structural assignability alone would silently accept a renamed optional key.
 type SupportedKeys = Pick<Published, keyof Projected>
 type SupportedPropKeys = Pick<PublishedProps, keyof ProjectedProps>
@@ -25,6 +25,10 @@ type ResolvedDescriptorFields = Assert<ConcreteFields<SupportedKeys>>
 type ResolvedProps = Assert<IsNotAny<PublishedProps>>
 type ResolvedPropFields = Assert<ConcreteFields<SupportedPropKeys>>
 type ResolvedComponentInput = Assert<IsNotAny<Parameters<Published['component']>[0]>>
+type Available = NonNullable<Published['available']>
+type ResolvedGateParams = Assert<ConcreteFields<Parameters<Available>>>
+type GateResult = Assert<IsNotAny<ReturnType<Available>>>
+type SyncGate = Assert<ReturnType<Available> extends boolean ? true : false>
 type Register = BetterSidebarService['registerTab']
 type ResolvedRegister = Assert<IsNotAny<Register>>
 type ResolvedTabInput = Assert<IsNotAny<Parameters<Register>[0]>>
@@ -46,7 +50,7 @@ void registration
 const program = ts.createProgram([fixture, projection], {
   strict: true, skipLibCheck: true, noEmit: true, module: ts.ModuleKind.NodeNext,
   moduleResolution: ts.ModuleResolutionKind.NodeNext, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2023,
-  paths: { 'dsh-better-sidebar': [projection], ...sidebarPeerTypes },
+  paths: { 'dsh-better-sidebar/client/service': [projection], ...sidebarPeerTypes },
 })
 const diagnostics = ts.getPreEmitDiagnostics(program)
 const checker = program.getTypeChecker()
@@ -74,5 +78,5 @@ if (diagnostics.length || unresolvedImports.length) {
   declarationSha256: createHash('sha256').update(await readFile(declaration)).digest('hex'),
   consumerDescriptorAssignableToPublished: true, consumerKeysExistInPublished: true,
   consumerPropsAcceptPublishedProps: true, consumerPropKeysExistInPublished: true,
-  consumerRegistrationCompatible: true,
+  consumerRegistrationCompatible: true, availableSignatureChecked: true,
   scope: 'Public tab and registration types only; not whole-provider or host activation.' }, null, 2))

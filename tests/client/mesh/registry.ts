@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { isAbsolute, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { build } from 'esbuild'
-import type { TabDescriptor } from 'dsh-better-sidebar'
+import type { TabDescriptor } from 'dsh-better-sidebar/client/service'
 
 export interface Registry {
   registerTab(tab: TabDescriptor): () => void

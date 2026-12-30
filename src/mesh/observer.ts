@@ -1,5 +1,6 @@
 /** Optional, pull-only Mesh observation over the existing DSH Gateway. */
 import type { Context } from '@deepseek-ai/cordis'
+import type {} from '@deepseek-ai/dsh-agent-preset-registry'
 import type {} from '@deepseek-ai/dsh-api-remote-access'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { Remote, TypertRemoteService, type PeerScope } from '@deepseek-ai/dsh-typert-protocol'
@@ -95,18 +96,23 @@ export class MeshObserver extends TypertRemoteService {
         || grant.loginEpoch !== epochs.loginEpoch || grant.grantEpoch !== epochs.grantEpoch
         || !grant.workspaceId || !grant.cwd || !grant.rootId || !grant.runId
         || !allowed(grant, grant.rootId) || !allowed(grant, sessionId)) return
-      return grant
+      // The creation header and the client's menu can both outlive a live preset switch.
+      const session = this.ctx.sessions.get(SessionId(sessionId))
+      if (!session || this.ctx.agentPresets.presetForSession(session) !== 'autonomous-mesh') return
+      return { grant, session }
     }
 
     try {
       const initial = authorize()
       if (!initial) return null
       // Capture scalars. A live binding can rotate in place while storage is pending.
-      const { workspaceId, cwd, rootId, runId, loginEpoch, grantEpoch, viewEpoch } = initial
+      const { workspaceId, cwd, rootId, runId, loginEpoch, grantEpoch, viewEpoch } = initial.grant
       const scope = Object.freeze({ workspaceId, cwd, rootId, runId, viewEpoch })
       const record = await source.load(sessionId, scope, signal)
-      const grant = authorize()
-      if (!grant || grant.loginEpoch !== loginEpoch || grant.grantEpoch !== grantEpoch
+      const current = authorize()
+      if (!current || current.session !== initial.session) return null
+      const { grant } = current
+      if (grant.loginEpoch !== loginEpoch || grant.grantEpoch !== grantEpoch
         || !sameScope(grant, scope) || !record || record.sessionId !== sessionId || !sameScope(record, scope)) return null
       if ((viewEpoch === undefined) !== (record.revision === undefined)) return null
 

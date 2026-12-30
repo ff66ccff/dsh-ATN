@@ -12,10 +12,10 @@ import type { GoalDocument, GoalRevision, MailRecord, ProposalRecord, TaskRecord
 import { renderGoal } from './domain.ts'
 import { PROTECTED_GOAL_FIELDS } from './governance.ts'
 
-declare module '@deepseek-ai/dsh-llm' {
+declare module '@deepseek-ai/dsh-llm/types' {
   interface MessageSourceMap {
     /** Context contributed by the ATN runtime: goal snapshots, task assignments, mail and review requests. */
-    atn: { kind: 'atn' } & import('@deepseek-ai/dsh-llm').ContextFormed
+    atn: { kind: 'atn' } & import('@deepseek-ai/dsh-llm/types').ContextFormed
   }
 }
 

@@ -5,12 +5,13 @@ import { readFile, mkdir, mkdtemp, stat } from 'node:fs/promises'
 import { isDeepStrictEqual } from 'node:util'
 import { isAbsolute, resolve } from 'node:path'
 
-export const VERIFIED_SIDEBAR_VERSIONS = ['0.36.0']
+export const VERIFIED_SIDEBAR_VERSIONS = ['0.37.0']
 export const VERIFIED_SIDEBAR_RANGE = VERIFIED_SIDEBAR_VERSIONS.join(' || ')
 // The browser shares a single Cordis and React. Resolve both peers from the
 // consumer even if the checkout happens to sit under a different node_modules.
 export const sidebarPeerTypes = {
   '@deepseek-ai/cordis': [resolve('node_modules/@deepseek-ai/cordis/lib/types/index.d.ts')],
+  '@deepseek-ai/dsh-client-ui-primitives/client': [resolve('node_modules/@deepseek-ai/dsh-client-ui-primitives/lib/types/client/index.d.ts')],
   react: [resolve('node_modules/@types/react/index.d.ts')],
   'react/jsx-runtime': [resolve('node_modules/@types/react/jsx-runtime.d.ts')],
 }
@@ -48,8 +49,11 @@ export async function verifiedSidebarPackage() {
   }
   // Check the public subpath before reading declarations. Never follow a provider-supplied redirect.
   const service = manifest.exports?.['./client/service']
-  if (manifest.type !== 'module' || manifest.engines?.dsh !== '>=0.3.0-rc.1 <0.4.0' ||
-    manifest.peerDependencies?.['@deepseek-ai/dsh-agent'] !== '^0.3.0-rc.1' ||
+  if (manifest.type !== 'module' || manifest.engines?.dsh !== '>=0.4.0-rc.1 <0.5.0' ||
+    manifest.peerDependencies?.['@deepseek-ai/dsh-agent'] !== '^0.4.0-rc.1' ||
+    manifest.engines?.node !== '^24.22.3 || >=26.13.1' ||
+    manifest.peerDependencies?.['@deepseek-ai/cordis'] !== '^4.3.0' ||
+    manifest.peerDependencies?.['@deepseek-ai/schemastery'] !== '>=3.21.0 <4' ||
     !isDeepStrictEqual(manifest.dsh, { manifestVersion: 1, bundle: { patch: './cordis.patch.yml' }, client: webClient }) ||
     !isDeepStrictEqual(manifest.exports?.['./client'], { types: './lib/types/client/index.d.ts', default: './lib/client.js' }) ||
     !isDeepStrictEqual(service, { types: './lib/types/client/service.d.ts', default: './lib/client.js' }) ||

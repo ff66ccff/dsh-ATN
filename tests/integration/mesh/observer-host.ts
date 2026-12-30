@@ -90,7 +90,7 @@ export async function observerHost(t: TestContext, mode: 'production' | 'unbound
       return record
     },
   }
-  if (mode === 'production') ctx.provide('meshObserverSource', source)
+  if (mode === 'production') await ctx.plugin(inner => { inner.provide('meshObserverSource', source) })
   assert.ok(ctx.get('atn'), 'the real host plugin must be active')
 
   // The real Connection dispatcher selects Gateway's /api interceptor and

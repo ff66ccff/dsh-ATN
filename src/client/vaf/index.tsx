@@ -2,7 +2,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
-import type {} from 'dsh-better-sidebar'
+import type {} from 'dsh-better-sidebar/client/service'
 import { registerVafHeader, type VafStoreAcquirer } from './VafAction.tsx'
 import { registerVafSidebar } from './VafSidebar.tsx'
 import { vafEn, vafZh, type VafKey } from './locales.ts'

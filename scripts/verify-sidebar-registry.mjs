@@ -31,15 +31,16 @@ const byId = {
   'atn-session': { projectionValues: { agentPreset: 'atn' } },
   'cce-session': { projectionValues: { agentPreset: 'cce' } },
   'vaf-session': { projectionValues: { agentPreset: 'vaf' } },
-  'other-session': { projectionValues: { agentPreset: 'standard' } },
+  'other-session': { projectionValues: { agentPreset: 'ptc' } },
+  'second-session': { projectionValues: { agentPreset: 'ptc' } },
 }
 const listeners = new Set<() => void>()
 ctx.provide('sessions', { list: {
   getSnapshot: () => ({ byId }),
   subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn) },
 } })
-function setPreset(preset: string) {
-  byId['other-session'].projectionValues.agentPreset = preset
+function setPreset(preset: string, id: keyof typeof byId = 'other-session') {
+  byId[id].projectionValues.agentPreset = preset
   for (const notify of [...listeners]) notify()
 }
 let rpcCalls = 0
@@ -68,6 +69,7 @@ try {
   assert.equal(vaf.available?.(ctx, { sessionId: 'other-session' }, store.getSnapshot().state), false)
   assert.equal(vaf.available?.(ctx, { sessionId: 'missing-session' }, store.getSnapshot().state), false)
   assert.throws(() => service.registerTab(tab), /already registered/)
+  assert.throws(() => service.registerTab(cce), /already registered/)
   assert.throws(() => service.registerTab(vaf), /already registered/)
   assert.deepEqual(notifications, [1, 2, 3])
   assert.equal(service.getTab('dsh-atn:mesh'), undefined)
@@ -82,7 +84,12 @@ try {
   }
   assert.throws(() => service.registerTab({ ...mesh }), /already registered/)
   assert.equal(service.getTab(mesh.id), mesh)
-  setPreset('standard')
+  setPreset('autonomous-mesh', 'second-session')
+  setPreset('ptc')
+  assert.equal(service.getTab(mesh.id), mesh)
+  assert.equal(mesh.available(ctx, { sessionId: 'other-session' }, store.getSnapshot().state), false)
+  assert.equal(mesh.available(ctx, { sessionId: 'second-session' }, store.getSnapshot().state), true)
+  setPreset('ptc', 'second-session')
   assert.equal(service.getTab(mesh.id), undefined)
   assert.equal(mesh.available(ctx, { sessionId: 'other-session' }, store.getSnapshot().state), false)
   assert.deepEqual(notifications, [1, 2, 3, 4, 3])
@@ -99,7 +106,7 @@ try {
   assert.equal(rpcCalls, 0)
   console.log('SIDEBAR_REAL_REGISTRY '+JSON.stringify({
     version: service.version, registered: true, tabIds, duplicateRejected: true, disposed: true, remounted: true,
-    presetGating: true, registryNotifications: true, bottomOnly: false, rpcCalls, modelCalls: 0,
+    presetGating: true, mixedSessions: true, registryNotifications: true, bottomOnly: false, rpcCalls, modelCalls: 0,
     implementationBasis: 'provider src/client/service.ts and src/client/shell/state.ts',
     hostUi: 'fixture-only; not rendered', hostActivation: 'not-tested-by-this-check',
   }))

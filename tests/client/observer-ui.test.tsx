@@ -15,7 +15,7 @@ import { SidebarObserver } from '../../src/client/SidebarObserver.tsx'
 import { FleetView } from '../../src/client/FleetView.tsx'
 import { ObserverHost } from '../../src/client/NetworkAction.tsx'
 import type { AtnFleetSnapshot } from '../../src/observer-schema.ts'
-import type { TabDescriptor } from 'dsh-better-sidebar'
+import type { TabDescriptor } from 'dsh-better-sidebar/client/service'
 import { registerCceViewTests } from './cce-view.test.tsx'
 import { registerCceSidebarTests } from './cce-sidebar.test.tsx'
 

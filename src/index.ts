@@ -10,6 +10,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { assertConfigRelations, Config, type Config as AtnConfig } from './config.ts'
 import { AtnRuntime } from './runtime.ts'
 import { AtnObserver } from './observer.ts'
+import { createHostBridge } from './mesh/dsh/host-bridge.ts'
 import { MeshObserver } from './mesh/observer.ts'
 
 export { default as CcePlugin } from './cce/index.ts'
@@ -60,6 +61,8 @@ export type {
 } from './mesh/index.ts'
 export { createCustodyGuard, meshLogExclusion, installMeshCustodyMiddleware } from './mesh/index.ts'
 export type { Claim, CustodyPolicy, CustodyChannel, CustodyVerdict, MeshCustodyPolicyForSession } from './mesh/index.ts'
+export { createHostBridge }
+export type { HostCapabilityReport } from './mesh/dsh/host-bridge.ts'
 export type { MeshObserverSource, MeshObserverBinding, MeshObserverHistory } from './mesh/observer.ts'
 export type { MeshSnapshot } from './mesh/observer-schema.ts'
 export {
@@ -96,6 +99,8 @@ export default class AtnRuntimePlugin extends AtnRuntime {
     assertConfigRelations(config)
     super(ctx, config)
     ctx.inject(['typert'], inner => { inner.plugin(AtnObserver) })
-    ctx.inject(['typert', 'remoteAccess', 'meshObserverSource'], inner => { inner.plugin(MeshObserver) })
+    ctx.inject(['typert', 'remoteAccess', 'meshObserverSource', 'sessions', 'agentPresets'], inner => {
+      createHostBridge(inner).mountControls(MeshObserver)
+    })
   }
 }
