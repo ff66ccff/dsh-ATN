@@ -1,6 +1,6 @@
 /** Desktop-only opt-in adapter. Invocations are separate so discovery can never spend quota. */
 import { spawnSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import {
   copyFileSync, createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync,
   readdirSync, realpathSync, rmSync, writeFileSync,
@@ -61,16 +61,21 @@ export function ledger(u?: TokenUsage): Ledger | null {
 }
 
 // Never inspect headers, URL, request body or response body. A second transport attempt is denied.
-export function onePost(send: typeof fetch) {
+export function onePost(send: typeof fetch, marker?: string) {
   const gate = {
     status: null as number | null, sent: 0, blocked: 0,
     fetch: (async (input, init) => {
       const method = init?.method ?? (input instanceof Request ? input.method : 'GET')
       if (method.toUpperCase() !== 'POST') return send(input, init)
       if (gate.sent) { gate.blocked++; throw Error('replay-blocked') }
+      if (marker) {
+        try { writeFileSync(marker, '', { flag: 'wx' }) }
+        catch { writeFileSync(marker + '.blocked', '1'); throw Error('replay-blocked') }
+      }
       gate.sent++
       const response = await send(input, { ...init, redirect: 'error' })
       gate.status = response.status
+      if (marker) writeFileSync(marker, String(response.status))
       return response
     }) as typeof fetch,
   }
@@ -106,21 +111,50 @@ async function exchange(llm: Runtime, route: Route, maxTokens: number, messages:
     effort: c.reasoningEffort ?? null }
 }
 
+// The Free adapter executes fetch in a separate bundled Bun worker. Preload this same
+// guard there without editing the plugin or looking at its IPC payload.
+let activeMarker: string | undefined
+if (process.versions.bun && process.env.MESH_POST_MARKER) {
+  globalThis.fetch = onePost(globalThis.fetch, process.env.MESH_POST_MARKER).fetch
+}
+async function watchFreeWorker() {
+  const cp: typeof import('node:child_process') = createRequire(import.meta.url)('node:child_process')
+  cp.spawn = new Proxy(cp.spawn, {
+    apply(target, self, args) {
+      const [, argv, options] = args
+      if (Array.isArray(argv) && /[/\\]free-http-worker\.js$/.test(argv.at(-1))) {
+        args[1] = ['--preload', import.meta.filename, ...argv]
+        args[2] = { ...options, env: { ...options.env, MESH_POST_MARKER: activeMarker ?? join(root, 'smoke.lock') } }
+      }
+      return Reflect.apply(target, self, args)
+    },
+  })
+  ;(await import('node:module')).syncBuiltinESMExports()
+}
+
 async function guarded<T>(timeoutMs: number, run: (signal: AbortSignal) => Promise<T>) {
   const original = globalThis.fetch
-  const gate = onePost(original)
+  const marker = process.argv[2] === '--child' ? join(root, randomUUID() + '.http') : undefined
+  activeMarker = marker
+  const gate = onePost(original, marker)
+  function counts() {
+    if (marker && existsSync(marker)) return { posts: 1, blocked: Number(existsSync(marker + '.blocked')),
+      status: Number(readFileSync(marker, 'utf8')) || null }
+    return { posts: gate.sent, blocked: gate.blocked, status: gate.status }
+  }
   globalThis.fetch = gate.fetch
   const signal = AbortSignal.timeout(timeoutMs)
   const started = performance.now()
   try {
     const result = await Promise.race([run(signal), new Promise<never>((_, reject) =>
       signal.addEventListener('abort', () => reject(Error('timeout')), { once: true }))])
-    return { result, status: gate.status, posts: gate.sent, blocked: gate.blocked, ms: Math.round(performance.now() - started) }
+    return { result, code: null, ...counts(), ms: Math.round(performance.now() - started) }
   } catch (error) {
     const f = failure(error)
-    return { result: null, status: gate.status ?? f.status, code: signal.aborted ? 'TIMEOUT' : f.code,
-      posts: gate.sent, blocked: gate.blocked, ms: Math.round(performance.now() - started) }
-  } finally { globalThis.fetch = original }
+    const seen = counts()
+    return { result: null, ...seen, status: seen.status ?? f.status, code: signal.aborted ? 'TIMEOUT' : f.code,
+      ms: Math.round(performance.now() - started) }
+  } finally { activeMarker = undefined; globalThis.fetch = original }
 }
 
 export async function probe(llm: Runtime, route: Route) {
@@ -172,6 +206,7 @@ function copyTree(from: string, to: string) {
 const save = (name: string, value: unknown) => writeFileSync(join(root, name + '.json'), JSON.stringify(value, null, 2) + '\n')
 const load = (name: string) => JSON.parse(readFileSync(join(root, name + '.json'), 'utf8'))
 async function child(mode: string) {
+  if (mode !== 'catalog') await watchFreeWorker()
   const home = process.env.DSH_HOME!
   const req = createRequire(join(desktop, 'resources/app.asar/dsh/package.json'))
   const { runProfile } = req('@deepseek-ai/dsh/lib/profile-boot.js')
