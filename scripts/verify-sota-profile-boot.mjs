@@ -431,7 +431,7 @@ async function bundleRegistry(dir, packageDir) {
   await build({ ...options, entryPoints: [primitives], format: 'cjs', outfile: join(dir, 'primitives.cjs') })
 }
 
-function npmCommand() {
+export function npmCommand() {
   if (process.platform !== 'win32') return ['npm']
   const cli = [process.env.npm_execpath, ...[dirname(process.execPath), ...process.env.PATH.split(delimiter)]
     .map(dir => join(dir, 'node_modules/npm/bin/npm-cli.js'))].find(path => path && existsSync(path))
