@@ -32,6 +32,7 @@ test('all 24 paired cells are reproducible, including live kernel calls and trac
   const replay = t.mock.method(SharedBoard.prototype, 'replay')
   const observe = t.mock.method(MeshMonitor.prototype, 'observe')
   const reserve = t.mock.method(ResourceLedger.prototype, 'reserve')
+  const inputs = new Map<string, string>()
   let audits = 0
   const repeat = runBenchmark({ seed, audit(r, trace) {
     audits++
@@ -41,6 +42,17 @@ test('all 24 paired cells are reproducible, including live kernel calls and trac
     assert.equal(total.pointerBytes, r.pointerBytes)
     assert.equal(total.copyBytes, r.copyBytes)
     assert.equal(total.toolCalls, r.calls)
+    if (r.scenario === 'parallel') {
+      const work = trace.events.filter(e => e.op === 'work' && e.kind === 'prompt')
+      assert.equal(work.length, 4)
+      for (const [i, event] of work.entries()) {
+        const id = `t${i + 1}`
+        const fixture = event.text!.slice(event.text!.lastIndexOf(`{"id":"${id}"`))
+        assert.ok(fixture.includes('"examples":'))
+        if (inputs.has(id)) assert.equal(fixture, inputs.get(id))
+        else inputs.set(id, fixture)
+      }
+    }
   } })
   assert.equal(audits, 24)
   assert.deepEqual(repeat, rows)
@@ -135,7 +147,18 @@ test('contested writes are denied before tools, then serialized and integrated',
     assert.equal(r.conflicts, 2)
     assert.ok(r.reworkTokens > 0)
     assert.equal(r.lockDenials, 0)
+    // Both retries read a refreshed registry. The second must wait for the first.
+    assert.ok(r.spanMs >= 3 * 5000 + 300 + 4 * 120)
   }
+})
+
+test('fixed surface costs can reverse the yield comparison for small jobs', () => {
+  const small = runBenchmark({ seed, samples: 8, scenarios: ['parallel'] })
+  const base = small.find(r => r.arm === solo)!
+  const auto = small.find(r => r.arm === mesh)!
+  assert.equal(auto.accepted, base.accepted)
+  assert.ok(auto.yPerK < base.yPerK)
+  assert.equal(auto.toolBytes, row('parallel', mesh).toolBytes)
 })
 
 test('forged completion and self-review cannot release a dependent task', () => {
