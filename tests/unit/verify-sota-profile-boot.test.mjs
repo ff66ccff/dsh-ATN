@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs'
 import { readFile, rm, writeFile } from 'node:fs/promises'
 import { join, resolve, sep } from 'node:path'
 import { test } from 'node:test'
+import * as verifier from '../../scripts/verify-sota-profile-boot.mjs'
 import {
   assertBoot, assertPacked, assertSidebar, installPeers, isolatedEnv, withScratch,
 } from '../../scripts/verify-sota-profile-boot.mjs'
@@ -47,9 +48,22 @@ test('keeping scratch is explicit', async () => {
   await rm(kept, { recursive: true })
 })
 
+test('build, pack and packaged rebuild use disposable output and a local npm log directory', async () => {
+  await withScratch(async dir => {
+    const cwd = await verifier.buildView(dir)
+    assert.ok(cwd.startsWith(dir + sep))
+    assert.ok(!existsSync(join(cwd, 'lib')))
+    for (const file of ['package.json', 'tsconfig.build.json', 'src/index.ts', 'scripts/verify-packaged.mjs',
+      'conformance/mesh/v3.mjs', 'cordis.patch.yml']) {
+      assert.deepEqual(await readFile(join(cwd, file)), await readFile(file))
+    }
+    assert.ok(isolatedEnv(dir).npm_config_logs_dir.startsWith(dir + sep))
+  })
+})
+
 test('tarball requires every runtime, declaration, browser entry and actual bundle patch', async () => {
   const manifest = JSON.parse(await readFile('package.json', 'utf8'))
-  const keys = ['.', './mesh', './conformance/mesh/v2', './conformance/mesh', './client']
+  const keys = ['.', './mesh', './v3', './conformance/mesh/v3', './conformance/mesh/v2', './conformance/mesh', './client']
   const files = ['package.json', 'cordis.patch.yml',
     ...keys.flatMap(key => Object.values(manifest.exports[key]).map(path => path.slice(2))),
   ].map(path => ({ path }))
@@ -68,58 +82,96 @@ test('tarball requires every runtime, declaration, browser entry and actual bund
   assert.throws(() => assertPacked(pack, manifest))
 })
 
+test('installed v3 barrel and all twelve distinct public conformance cases are required', () => {
+  const names = ['checklist', 'accounting', 'routing', 'partition', 'transport', 'cutoffs',
+    'waiting', 'writes', 'evidence', 'quarantine', 'sidebar', 'boundary']
+  const api = { installMeshV3() {}, NativeMeshV3() {}, MeshV3Controls() {} }
+  const suite = { meshV3Cases: names, runMeshV3Conformance() {}, checkMeshV3() {} }
+  assert.deepEqual(verifier.assertV3Exports(api, suite), names)
+  for (const name of Object.keys(api)) {
+    assert.throws(() => verifier.assertV3Exports({ ...api, [name]: undefined }, suite))
+  }
+  for (const change of [{ runMeshV3Conformance: null }, { checkMeshV3: null },
+    { meshV3Cases: names.slice(1) }, { meshV3Cases: [...names.slice(1), 'boundary'] }]) {
+    assert.throws(() => verifier.assertV3Exports(api, { ...suite, ...change }))
+  }
+})
+
+test('default preserves bundle defaults, v2 and v3 opt in separately with a fresh local SQLite target', async () => {
+  await withScratch(async dir => {
+    assert.deepEqual(verifier.meshOverlay('default', dir), [])
+    assert.deepEqual(verifier.meshOverlay('v2', dir), [{ id: 'atn', config: { enableMeshV2: true } }])
+    const database = join(dir, 'mesh-v3.sqlite')
+    assert.deepEqual(verifier.meshOverlay('v3', dir), [
+      { id: 'atn', config: { enableMeshV3: true, meshV3: { database } } },
+    ])
+    await writeFile(database, 'never reuse')
+    assert.throws(() => verifier.meshOverlay('v3', dir))
+    assert.throws(() => verifier.meshOverlay('unknown', dir))
+  })
+})
+
 const rows = ['atn', 'preset-atn', 'cce', 'preset-cce', 'vaf', 'preset-vaf', 'better-sidebar']
 const endpoints = ['dsh-atn/getSnapshot', 'dsh-atn/executeControl', 'dsh-atn/subscribe', 'dsh-atn/mesh-v2']
-function boot(enabled) {
-  const presets = ['atn', 'cce', 'vaf', ...(enabled ? ['mesh-v2', 'atn-mesh'] : [])]
+const modes = ['default', 'v2', 'v3']
+function boot(mode) {
+  const v3 = mode === 'v3'
+  const v2 = mode === 'v2'
+  const presets = ['atn', 'cce', 'vaf', ...(v2 ? ['mesh-v2', 'atn-mesh'] : v3 ? ['mesh-v3'] : [])]
   return {
     runtime: '0.4.1-alpha.1',
     started: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', 'dsh-better-sidebar', 'dsh-atn'],
     skipped: [], enabledEntries: 7, inactiveEntries: [], outsideWrites: 0, fibers: rows.map(id => ({ id, state: 2, disabled: false })),
     presets, broken: [], offered: presets.filter(id => id !== 'atn-mesh'),
-    projections: enabled ? ['dsh-atn:mesh-v2'] : [], endpoints: enabled ? endpoints : [],
+    projections: v2 ? ['dsh-atn:mesh-v2'] : v3 ? ['dsh-atn:mesh-v3'] : [],
+    endpoints: v2 ? endpoints : v3 ? ['meshv3/snapshot', 'meshv3/subscribe', 'meshv3/control'] : [],
+    sqliteWal: v3,
     modelCalls: 0, networkAttempts: 0, remaining: [], listening: 0,
   }
 }
 
-test('requires real active, enabled bundle rows and a clean, quiescent alpha runtime', () => {
-  const good = boot(true)
-  assertBoot(good, true)
+for (const mode of modes) test(mode + ' requires active bundle rows and a clean, quiescent alpha runtime', () => {
+  const good = boot(mode)
+  assertBoot(good, mode)
   for (const id of rows) {
     const others = good.fibers.filter(row => row.id !== id)
     for (const fibers of [others, [...others, { id, state: 1, disabled: false }],
       [...others, { id, state: 2, disabled: true }]]) {
-      assert.throws(() => assertBoot({ ...good, fibers }, true), /fiber/)
+      assert.throws(() => assertBoot({ ...good, fibers }, mode), /fiber/)
     }
   }
   for (const change of [
     { runtime: '0.4.0' }, { skipped: ['dsh-atn'] }, { started: good.started.slice(0, 2) },
-    { inactiveEntries: ['workspace'] }, { enabledEntries: 0 }, { outsideWrites: 1 },
+    { inactiveEntries: ['workspace'] }, { enabledEntries: 0 }, { outsideWrites: 1 }, { sqliteWal: !good.sqliteWal },
     { remaining: ['TCPServerWrap'] }, { listening: 1 }, { modelCalls: 1 }, { networkAttempts: 1 },
-  ]) assert.throws(() => assertBoot({ ...good, ...change }, true))
+  ]) assert.throws(() => assertBoot({ ...good, ...change }, mode))
 })
 
-test('checks native discovery, picker visibility, opt-in projection and all Typert endpoints both ways', () => {
-  for (const enabled of [false, true]) {
-    const good = boot(enabled)
-    assertBoot(good, enabled)
+test('checks discovery, picker visibility, public projection and each Typert endpoint in all three modes', () => {
+  for (const mode of modes) {
+    const good = boot(mode)
+    assertBoot(good, mode)
     for (const field of ['presets', 'offered', 'projections', 'endpoints']) {
       for (const value of good[field]) {
-        assert.throws(() => assertBoot({ ...good, [field]: good[field].filter(v => v !== value) }, enabled))
+        assert.throws(() => assertBoot({ ...good, [field]: good[field].filter(v => v !== value) }, mode))
       }
-      assert.throws(() => assertBoot({ ...good, [field]: boot(!enabled)[field] }, enabled))
+      for (const other of modes.filter(m => m !== mode)) {
+        assert.throws(() => assertBoot({ ...good, [field]: boot(other)[field] }, mode))
+        const mixed = [...new Set([...good[field], ...boot(other)[field]])]
+        if (mixed.length > good[field].length) assert.throws(() => assertBoot({ ...good, [field]: mixed }, mode))
+      }
     }
-    assert.throws(() => assertBoot({ ...good, broken: ['atn'] }, enabled))
-    assert.throws(() => assertBoot({ ...good, offered: [...good.offered, 'atn-mesh'] }, enabled))
+    assert.throws(() => assertBoot({ ...good, broken: ['atn'] }, mode))
+    assert.throws(() => assertBoot({ ...good, offered: [...good.offered, 'atn-mesh'] }, mode))
   }
 })
 
-test('Sidebar 0.37.0 must actually accept all four tabs without RPC or generation and release them', () => {
-  const tabIds = ['atn-network', 'cce-mesh', 'vaf-control-plane', 'dsh-atn:mesh']
+test('Sidebar 0.37.0 accepts all five tabs without RPC or generation and releases them', () => {
+  const tabIds = ['atn-network', 'cce-mesh', 'vaf-control-plane', 'dsh-atn:mesh', 'dsh-atn:mesh-v3']
   const good = { version: '0.37.0', tabIds, rpcCalls: 0, modelCalls: 0, disposed: true }
   assertSidebar(good)
   for (const change of [{ version: '0.36.0' }, { rpcCalls: 1 }, { modelCalls: 1 }, { disposed: false },
-    ...tabIds.map(id => ({ tabIds: tabIds.filter(tab => tab !== id) }))]) {
+    { tabIds: [...tabIds, tabIds[0]] }, ...tabIds.map(id => ({ tabIds: tabIds.filter(tab => tab !== id) }))]) {
     assert.throws(() => assertSidebar({ ...good, ...change }))
   }
 })
