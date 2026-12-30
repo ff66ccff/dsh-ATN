@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
 import {
   catalog, chooseRoute, ledger, onePost, probe, type Runtime,
 } from '../../../experiments/mesh/live-v3-flash-experiment.ts'
@@ -47,6 +49,17 @@ test('one-shot guard counts only one outbound POST, captures status and blocks a
   await assert.rejects(gate.fetch('https://fixture.invalid/', { method: 'POST' }))
   assert.equal(sent, 1)
   assert.equal(gate.status, 429)
+})
+
+test('separate Free workers share one dispatch allowance and publish only HTTP status', async t => {
+  mkdirSync('.artifacts/mesh', { recursive: true })
+  const dir = mkdtempSync('.artifacts/mesh/gate-')
+  t.after(() => rmSync(dir, { recursive: true }))
+  const marker = join(dir, 'probe')
+  const send = async () => new Response(null, { status: 200 })
+  await onePost(send, marker).fetch('https://fixture.invalid/', { method: 'POST' })
+  await assert.rejects(onePost(send, marker).fetch('https://fixture.invalid/', { method: 'POST' }))
+  assert.equal(readFileSync(marker, 'utf8'), '200')
 })
 
 test('bounded smoke runs once, drops raw failure text and does not retry or change route', async () => {
