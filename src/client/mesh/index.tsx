@@ -138,11 +138,11 @@ export function apply(ctx: Context): void {
       }, 'mesh: bind snapshot source')
     })
 
-    let remote: { service: MeshRemote; epoch: number } | undefined
+    let remote: { service: MeshRemote; epoch: number; nativeOnly: boolean } | undefined
     let providerEpoch = 0
-    bindMeshRemote(inner, service => {
+    bindMeshRemote(inner, (service, nativeOnly) => {
       if (remote?.service === service) return
-      remote = service && { service, epoch: ++providerEpoch }
+      remote = service && { service, nativeOnly, epoch: ++providerEpoch }
       notifyPanels()
     })
 
@@ -154,7 +154,8 @@ export function apply(ctx: Context): void {
       const membership = useSyncExternalStore(subscribe, () => membershipOf(sessionId))
       const seenV2 = useRef(false)
       const Panel = useSyncExternalStore(subscribe, () => panel)
-      const provider = useSyncExternalStore(subscribe, () => remote)
+      const current = useSyncExternalStore(subscribe, () => remote)
+      const provider = membership?.preset === 'autonomous-mesh' && current?.nativeOnly ? undefined : current
       const raw = useSyncExternalStore(subscribe, () => projection(sessions.getSnapshot(), sessionId))
       const v2 = !!provider || raw !== undefined
       useEffect(() => { if (v2) seenV2.current = true }, [v2])
@@ -167,7 +168,7 @@ export function apply(ctx: Context): void {
         if (view === null) return <p role="status">无权限或快照不可用，控制已锁定。</p>
         function inScope() {
           return membershipOf(sessionId) === membership &&
-            provider === remote && projection(sessions.getSnapshot(), sessionId) === raw
+            current === remote && projection(sessions.getSnapshot(), sessionId) === raw
         }
         const key = [generation, provider?.epoch, raw !== undefined].join('/')
         return <MissionSession key={key} sessionId={sessionId} preset={preset} remote={provider?.service}

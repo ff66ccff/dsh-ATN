@@ -14,7 +14,10 @@ export function Confirm({ label, target, description, confirm, controls, action,
   const [open, setOpen] = useState(false)
   const disabled = action.type === 'stopAll' ? controls.pending === 'stopAll' : !!controls.pending
   if (!open) return <button type="button" className={danger ? 'mc-danger' : undefined}
-    aria-label={target ? label + ' ' + target : label} disabled={disabled} onClick={() => setOpen(true)}>{label}</button>
+    aria-label={target ? label + ' ' + target : label} disabled={disabled} onClick={async () => {
+      if (action.type === 'approveMerge' && controls.reviewMerge && !await controls.reviewMerge(action.workspaceId)) return
+      setOpen(true)
+    }}>{label}</button>
   return <div className="mc-review" role="group" aria-label={label}>
     <p>{description}</p>
     <div className="mc-line">

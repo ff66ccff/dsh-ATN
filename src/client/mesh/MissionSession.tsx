@@ -43,9 +43,14 @@ const contribution: TypertRemoteContribution = {
   })),
 }
 
-export function bindMeshRemote(ctx: Context, changed: (service?: MeshRemote) => void) {
+export function bindMeshRemote(ctx: Context, changed: (service: MeshRemote | undefined, nativeOnly: boolean) => void) {
   const providers = new Map<string, MeshRemote>()
-  const sync = () => changed(providers.get(namespaceKey) ?? providers.get(resourceKey))
+  let mountedHere = false
+  function sync() {
+    const namespace = providers.get(namespaceKey)
+    const fallback = providers.get(resourceKey)
+    changed(mountedHere && fallback ? fallback : namespace ?? fallback, mountedHere && !fallback)
+  }
   for (const key of [namespaceKey, resourceKey]) {
     ctx.inject([key], bound => {
       const service = bound.get(key) as MeshRemote | undefined
@@ -58,7 +63,14 @@ export function bindMeshRemote(ctx: Context, changed: (service?: MeshRemote) => 
     })
   }
   ctx.inject(['remote'], async bound => {
-    if (!bound.get(namespaceKey)) await bound.remote.$mount(contribution)
+    if (bound.get(namespaceKey) || bound.get(resourceKey)) return
+    // The source Host only serves native presets. Installing its descriptors
+    // must not suppress the read-only legacy observer in a mixed session list.
+    bound.effect(() => {
+      mountedHere = true
+      return () => { mountedHere = false }
+    })
+    await bound.remote.$mount(contribution)
   })
 }
 
@@ -71,6 +83,7 @@ export function authorizedSnapshot(value: unknown, sessionId: string, preset: st
 
 export interface Controls {
   pending?: Action['type']
+  reviewMerge?(workspaceId: string): Promise<boolean>
   send(action: MeshMissionControlInput): Promise<boolean>
 }
 
@@ -165,7 +178,8 @@ export function MissionSession({ sessionId, preset, remote, projection, view, in
     // A stream may already have revoked or replaced the view before React commits it.
     return epoch === grant.current && latest.current === update
   }
-  return <AuthorizedView key={epoch} snapshot={reading} remote={remote} recheck={recheck} />
+  const readOnly = view && (!view.capabilities.tierA.remoteControls || view.budget.stopBarrierActive)
+  return <AuthorizedView key={epoch} snapshot={reading} remote={readOnly ? undefined : remote} recheck={recheck} />
 }
 
 function AuthorizedView({ snapshot, remote, recheck }: {
@@ -183,7 +197,7 @@ function AuthorizedView({ snapshot, remote, recheck }: {
   const enabled = typeof remote?.executeControl === 'function' &&
     snapshot.capabilities.tierA.remoteControls && !snapshot.budget.stopBarrierActive
 
-  async function send(action: MeshMissionControlInput) {
+  async function send(action: MeshMissionControlInput, review = false) {
     if (!enabled || !remote || !live.current) return false
     const commands = active.current
     // Never queue emergency stop behind a delayed worker, model, or board request.
@@ -197,6 +211,19 @@ function AuthorizedView({ snapshot, remote, recheck }: {
     setPending(action.type)
     setError('')
     try {
+      if (review && action.type === 'approveMerge') {
+        // Acquire the peer's review at the first click. Never refresh the
+        // fence on confirmation: a subsequent change must fail at the Host.
+        const reply = await remote.getSnapshot(snapshot.sessionId)
+        if (!live.current || !recheck()) return false
+        const value = reply && 'ok' in reply ? reply.ok && reply.value : reply
+        const current = authorizedSnapshot(value, snapshot.sessionId, snapshot.presetId)
+        const workspace = current?.workspaces.find(w => w.workspaceId === action.workspaceId)
+        if (current?.capabilities.tierA.remoteControls && !current.budget.stopBarrierActive &&
+          workspace?.mode === 'branch' && workspace.mergeState === 'pending_review' && !workspace.conflictFiles.length) return true
+        setError('无法确认当前审查版本，请检查工作区状态。')
+        return false
+      }
       const reply = await remote.executeControl(snapshot.sessionId, action)
       if (!live.current) return false
       if (reply && (!reply.ok || reply.value === null || (typeof reply.value === 'object'
@@ -214,5 +241,7 @@ function AuthorizedView({ snapshot, remote, recheck }: {
     }
   }
 
-  return <MissionControl snapshot={snapshot} controls={enabled ? { pending, send } : undefined} error={error} />
+  const reviewMerge = snapshot.presetId === 'autonomous-mesh' ? undefined
+    : (workspaceId: string) => send({ type: 'approveMerge', workspaceId }, true)
+  return <MissionControl snapshot={snapshot} controls={enabled ? { pending, send, reviewMerge } : undefined} error={error} />
 }
