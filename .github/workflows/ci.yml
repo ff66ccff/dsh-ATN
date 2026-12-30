@@ -27,9 +27,10 @@ jobs:
         with:
           name: dsh-atn-${{ matrix.os }}
           path: .artifacts/*.tgz
+          include-hidden-files: true
+          if-no-files-found: error
   upstream-host-probes:
     runs-on: ubuntu-latest
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -38,11 +39,15 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts
       - id: probes
+        continue-on-error: true
         run: npm run test:host-probes
       - name: Report live host result
         if: always()
         run: |
           echo 'Upstream DSH [RFC #17017](https://github.com/deepseek-ai/deepseek-harness/discussions/17017) probes **${{ steps.probes.outcome }}** (informational)' >> "$GITHUB_STEP_SUMMARY"
+          if ${{ steps.probes.outcome != 'success' }}; then
+            echo "::notice::Upstream DSH RFC #17017 probes reported ${{ steps.probes.outcome }}. See the live probe log for details."
+          fi
   sidebar-contract:
     strategy:
       matrix:
