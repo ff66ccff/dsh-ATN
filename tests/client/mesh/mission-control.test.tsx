@@ -441,3 +441,76 @@ test('v2 native Better Sidebar 0.37.0 mounts the same typed descriptor and dispa
     await h.click('切换至 Solo')
     assert.deepEqual(h.calls, [['B', { type: 'overrideRoute', mode: 'solo' }]])
   })
+
+test('v2 health and active guards use distinct warning and success colors', async t => {
+  const h = await mount(t, { projection: mission() })
+  await h.show()
+  const color = (level: string) => window.getComputedStyle(h.main.querySelector('.mc-badge[data-level=' + level + ']')!).color
+  assert.notEqual(color('ok'), color('warn'))
+})
+
+test('v2 emergency stop remains available during a stalled worker command and does not double-send', async t => {
+  const pause = deferred<unknown>()
+  const stop = deferred<unknown>()
+  const h = await mount(t, { remote: true, execute: async action => action.type === 'pause' ? pause.promise : stop.promise })
+  await h.show()
+  await h.click('成员')
+  await h.click('暂停 w0')
+  assert.equal(h.button('紧急停止').disabled, false)
+  await h.click('紧急停止')
+  await h.click('确认停止全部')
+  await h.click('确认停止全部')
+  assert.deepEqual(h.calls.map(([, action]) => action.type), ['pause', 'stopAll'])
+  await act(async () => stop.resolve({ ok: true, value: true }))
+  assert.ok(h.button('暂停 w0').disabled)
+  await act(async () => pause.resolve({ ok: true, value: true }))
+})
+
+test('v2 in-place projection revocation immediately removes the mounted view and controls', async t => {
+  const snapshot = mission()
+  const h = await mount(t, { projection: snapshot, remote: true })
+  await h.show()
+  await act(async () => { snapshot.authorized = false; h.notify() })
+  assert.doesNotMatch(h.text(), /Independent work|紧急停止/)
+  assert.ok(h.streams[0].disposed)
+})
+
+test('v2 revocation and regrant batched in one tick cannot preserve drafts or pending errors', async t => {
+  const pending = deferred<unknown>()
+  const h = await mount(t, { projection: mission(), remote: true, execute: () => pending.promise })
+  await h.show()
+  await h.click('看板')
+  await h.input('正文', 'draft before regrant')
+  await h.click('切换至 Solo')
+  await act(async () => {
+    h.values[key] = { ...mission(), authorized: false }
+    h.notify()
+    h.values[key] = mission()
+    h.notify()
+  })
+  await act(async () => pending.reject(new Error('late failure')))
+  await h.click('看板')
+  assert.equal(h.main.querySelector('textarea')!.value, '')
+  assert.doesNotMatch(h.text(), /操作失败|处理中/)
+})
+
+test('v2 projection-only session switching away removes facts and still explains the lock', async t => {
+  const h = await mount(t, { projection: mission() })
+  await h.show()
+  await act(async () => { delete h.values[key]; h.setPreset('ptc') })
+  assert.match(h.text(), /锁定|切换/)
+  assert.doesNotMatch(h.text(), /Independent work/)
+})
+
+test('v2 stream denial clears the session and late command failures cannot follow a new grant', async t => {
+  const pending = deferred<unknown>()
+  const h = await mount(t, { remote: true, execute: () => pending.promise })
+  await h.show()
+  await h.click('切换至 Solo')
+  await act(async () => h.streams[0].push({ ...mission(), authorized: false }))
+  assert.doesNotMatch(h.text(), /Independent work/)
+  await act(async () => h.streams[0].push(mission()))
+  await act(async () => pending.reject(new Error('old grant')))
+  assert.match(h.text(), /Independent work/)
+  assert.doesNotMatch(h.text(), /操作失败|处理中/)
+})
