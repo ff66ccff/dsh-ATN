@@ -1,15 +1,13 @@
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import type { TestContext } from 'node:test'
-import { Context } from '@deepseek-ai/cordis'
-import TypertGateway from '@deepseek-ai/dsh-api-gateway'
-import RemoteAccess from '@deepseek-ai/dsh-api-remote-access'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
 import * as Connection from '@deepseek-ai/dsh-client-connection'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import type { PeerScope } from '@deepseek-ai/dsh-typert-protocol'
-import TypertRegistry from '@deepseek-ai/dsh-typert-registry'
-import AtnRuntimePlugin from '../../../src/index.ts'
-import { testConfig } from '../../fixtures/network.ts'
+import { bootKernel, createHostAgent } from '../../fixtures/kernel.ts'
 
 declare module '@deepseek-ai/dsh-typert-protocol' {
   interface PrincipalMap {
@@ -45,16 +43,19 @@ function proof(origin: 'local' | 'remote' | 'api', loginEpoch: number) {
 export async function observerHost(t: TestContext, mode: 'production' | 'unbound' = 'production') {
   const require = createRequire(import.meta.url)
   for (const name of ['api-gateway', 'api-remote-access', 'client-connection', 'typert-protocol', 'typert-registry']) {
-    assert.equal(require(`@deepseek-ai/dsh-${name}/package.json`).version, '0.4.0-alpha.1', name)
+    assert.equal(require(`@deepseek-ai/dsh-${name}/package.json`).version, '0.4.1-alpha.1', name)
   }
-  const ctx = new Context()
+  const scratch = await mkdtemp(join(tmpdir(), 'mesh-observer-'))
+  t.after(() => rm(scratch, { recursive: true, force: true }))
+  const kernel = await bootKernel(scratch, { presets: true })
+  const { ctx } = kernel
   t.after(async () => { await ctx.fiber.dispose() })
-  await ctx.plugin(TypertRegistry)
-  await ctx.plugin(RemoteAccess)
-  await ctx.plugin(TypertGateway)
+  await ctx.agentPresets.register({ id: 'autonomous-mesh', plugins: [] })
+  const agent = await createHostAgent(kernel, target.sessionId, 'standard')
+  await ctx.agentPresets.select(agent, 'autonomous-mesh')
   await ctx.plugin(Connection)
 
-  const state = { loginEpoch: 2, grantEpoch: 1, loads: [] as string[], afterRead: undefined as (() => void) | undefined }
+  const state = { loginEpoch: 2, grantEpoch: 1, loads: [] as string[], afterRead: undefined as (() => void | Promise<void>) | undefined }
   const bindings = new WeakMap<PeerScope, ReturnType<typeof proof>>()
   function peer(origin: 'local' | 'remote' | 'api', reader?: string) {
     const client = ctx.connection.createPeer({
@@ -85,14 +86,11 @@ export async function observerHost(t: TestContext, mode: 'production' | 'unbound
       await Promise.resolve()
       const interleave = state.afterRead
       state.afterRead = undefined
-      interleave?.()
+      await interleave?.()
       return record
     },
   }
   if (mode === 'production') ctx.provide('meshObserverSource', source)
-  // Runtime injection points are idle here. Observation must not run a turn.
-  for (const key of ['agents', 'tools', 'sessions']) ctx.provide(key, {})
-  await ctx.plugin(AtnRuntimePlugin, testConfig())
   assert.ok(ctx.get('atn'), 'the real host plugin must be active')
 
   // The real Connection dispatcher selects Gateway's /api interceptor and
@@ -109,5 +107,5 @@ export async function observerHost(t: TestContext, mode: 'production' | 'unbound
     assert.match(response.headers.get('content-type') ?? '', /^application\/json/)
     return raw
   }
-  return { ctx, rpc, owner, peer, granted, denied, state, bindings, selected, records, source }
+  return { ctx, agent, rpc, owner, peer, granted, denied, state, bindings, selected, records, source }
 }

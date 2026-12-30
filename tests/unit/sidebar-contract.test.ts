@@ -11,9 +11,9 @@ import { join, dirname, resolve, basename } from 'node:path'
 // published package, they import React types without shipping @types/react.
 const fixtureScope = 'export interface SessionScope { sessionId: string; cwd?: string }'
 const fixtureManifest = {
-  name: 'dsh-better-sidebar', version: '0.36.0', type: 'module',
-  engines: { dsh: '>=0.3.0-rc.1 <0.4.0', node: '>=20' },
-  peerDependencies: { '@deepseek-ai/dsh-agent': '^0.3.0-rc.1' },
+  name: 'dsh-better-sidebar', version: '0.37.0', type: 'module',
+  engines: { dsh: '>=0.4.0-rc.1 <0.5.0', node: '^24.22.3 || >=26.13.1' },
+  peerDependencies: { '@deepseek-ai/dsh-agent': '^0.4.0-rc.1', '@deepseek-ai/cordis': '^4.3.0', '@deepseek-ai/schemastery': '>=3.21.0 <4' },
   exports: {
     './client': { types: './lib/types/client/index.d.ts', default: './lib/client.js' },
     './client/service': { types: './lib/types/client/service.d.ts', default: './lib/client.js' },
@@ -41,7 +41,7 @@ const fixtureService = `import type { SessionScope } from './scope.ts'
   export interface BetterSidebarService {
     registerTab: (descriptor: TabDescriptor) => () => void
   }
-  export declare const SIDEBAR_SERVICE_VERSION: '0.36.0'`
+  export declare const SIDEBAR_SERVICE_VERSION: '0.37.0'`
 
 function installReactRuntimeFixture(provider: string) {
   const directory = join(provider, 'node_modules/react')
@@ -55,9 +55,9 @@ test('SIDEBAR-PACKAGE: provider is an optional peer with no installation or runt
   const verified = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e',
     "import { VERIFIED_SIDEBAR_VERSIONS, VERIFIED_SIDEBAR_RANGE } from './scripts/sidebar-compatibility.mjs'; console.log(JSON.stringify({ versions: VERIFIED_SIDEBAR_VERSIONS, range: VERIFIED_SIDEBAR_RANGE }))"],
   { cwd: new URL('../../', import.meta.url), encoding: 'utf8' }))
-  assert.deepEqual(verified.versions, ['0.36.0'])
+  assert.deepEqual(verified.versions, ['0.37.0'])
   const verifiedRange = verified.range
-  assert.equal(verifiedRange, '0.36.0')
+  assert.equal(verifiedRange, '0.37.0')
   assert.equal(manifest.peerDependencies['dsh-better-sidebar'], verifiedRange)
   const lock = JSON.parse(readFileSync(new URL('../../package-lock.json', import.meta.url), 'utf8')).packages['']
   assert.equal(lock.peerDependencies['dsh-better-sidebar'], verifiedRange)
@@ -95,9 +95,9 @@ test('SIDEBAR-SOURCE: source-only compatibility rejects drift and unreviewed rel
     assert.match(matching.stdout, /"consumerPropsAcceptPublishedProps": true/)
     assert.match(matching.stdout, /not whole-provider or host activation/)
     for (const changed of [service.replace('id: string; title:', 'tabId: string; title:'),
-      service.replace('description?:', 'summary?:'), service.replace('visible: boolean', 'visible: string'),
+      service.replace('description?:', 'summary?:'), service.replace('available?:', 'enabled?:'), service.replace('visible: boolean', 'visible: string'),
       service.replace('registerTab:', 'registerPanel:'), service.replace('=> () => void', '=> void'),
-      service.replace("'0.36.0'", "'0.36.1'")]) {
+      service.replace("'0.37.0'", "'0.37.1'")]) {
       writeFileSync(join(provider, 'src/client/service.ts'), changed)
       const drift = check()
       assert.equal(drift.status, 1)
@@ -113,7 +113,7 @@ test('SIDEBAR-SOURCE: source-only compatibility rejects drift and unreviewed rel
     const invalid = check()
     assert.equal(invalid.status, 1)
     assert.match(invalid.stderr, /源码声明编译失败/)
-    for (const version of ['0.34.0-alpha.2', '0.34.0-alpha.3', '0.34.0-alpha.4', '0.36.0-beta.1', '0.36.1']) {
+    for (const version of ['0.34.0-alpha.2', '0.34.0-alpha.3', '0.34.0-alpha.4', '0.36.0', '0.37.0-beta.1', '0.37.1']) {
       writeFileSync(join(provider, 'package.json'), JSON.stringify({ ...fixtureManifest, version }))
       const unverified = check()
       assert.equal(unverified.status, 1)
@@ -171,6 +171,8 @@ test('SIDEBAR-PUBLISHED: shipped declarations override source and reject transit
       (m: typeof fixtureManifest) => { m.dsh.client.inject.push('unknown-module') },
       (m: typeof fixtureManifest) => { m.dsh.client.platform = 'desktop' },
       (m: typeof fixtureManifest) => { m.engines.dsh = '>=0.4.0' },
+      (m: typeof fixtureManifest) => { m.peerDependencies['@deepseek-ai/cordis'] = '^4.3.0-alpha.1' },
+      (m: typeof fixtureManifest) => { m.peerDependencies['@deepseek-ai/schemastery'] = '*' },
       (m: typeof fixtureManifest) => { m.peerDependencies['@deepseek-ai/dsh-agent'] = '*' },
     ]) {
       const manifest = structuredClone(fixtureManifest)

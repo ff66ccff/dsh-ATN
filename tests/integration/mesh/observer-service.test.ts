@@ -140,3 +140,18 @@ for (const change of ['origin', 'target', 'sender', 'recipient'] as const) {
     assert.deepEqual(state.loads, [target.sessionId])
   })
 }
+
+test('host rechecks the live session preset before loading and before releasing a snapshot', async t => {
+  const { ctx, agent, state, rpc, owner } = await observerHost(t)
+  assert.ok(ctx.get('connection:authentication'))
+  assert.equal(agent.session.header.agentPreset, 'standard')
+  assert.equal(ctx.agentPresets.presetForSession(agent.session), 'autonomous-mesh')
+  assert.deepEqual(JSON.parse(await rpc(owner)), reply(visible))
+  await ctx.agentPresets.select(agent, 'standard')
+  assert.deepEqual(JSON.parse(await rpc(owner)), reply(null))
+  assert.deepEqual(state.loads, [target.sessionId])
+  await ctx.agentPresets.select(agent, 'autonomous-mesh')
+  state.afterRead = async () => { await ctx.agentPresets.select(agent, 'standard') }
+  assert.deepEqual(JSON.parse(await rpc(owner)), reply(null))
+  assert.deepEqual(state.loads, [target.sessionId, target.sessionId])
+})

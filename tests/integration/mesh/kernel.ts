@@ -86,7 +86,7 @@ export class Script extends LlmAdapter {
 
 export async function host(t: TestContext, maxDepth = 1) {
   assert.equal(createRequire(import.meta.url)('@deepseek-ai/dsh-agent-loop/package.json').version,
-    '0.4.0-alpha.1', 'Run npm ci --ignore-scripts --prefix tests/integration/mesh')
+    '0.4.1-alpha.1', 'Run npm ci --ignore-scripts --prefix tests/integration/mesh')
   const home = await mkdtemp(join(tmpdir(), 'mesh-admission-'))
   const cwd = join(home, 'workspace')
   const root = join(home, 'sessions')

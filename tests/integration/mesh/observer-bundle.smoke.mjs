@@ -1,4 +1,4 @@
-/** Run after npm run build with SIDEBAR_PACKAGE_DIR set to the 0.36.0 checkout. */
+/** Run after npm run build with SIDEBAR_PACKAGE_DIR set to the 0.37.0 checkout. */
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import test from 'node:test'

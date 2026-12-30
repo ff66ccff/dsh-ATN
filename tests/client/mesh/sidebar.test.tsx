@@ -11,7 +11,7 @@ import { loadSidebar, type Registry } from './registry.ts'
 const id = 'dsh-atn:mesh'
 const client = await import(new URL('./mesh-client.mjs', import.meta.url).href)
 const sidebarDir = process.env.SIDEBAR_PACKAGE_DIR
-const native = { skip: sidebarDir ? false : 'set SIDEBAR_PACKAGE_DIR to the 0.36.0 checkout' }
+const native = { skip: sidebarDir ? false : 'set SIDEBAR_PACKAGE_DIR to the 0.37.0 checkout' }
 const response = (material: string) => ({
   contacts: [{ from: 'Bravo', to: 'Alpha', acceptedAt: new Date(2026, 0, 2, 11, 23).getTime() }],
   reads: [{ by: 'Reader', material, version: 'rev-42' }],

@@ -15,7 +15,7 @@ export async function loadSidebar(directory: string) {
   assert.ok(isAbsolute(directory), 'SIDEBAR_PACKAGE_DIR must be absolute')
   const manifest = JSON.parse(await readFile(join(directory, 'package.json'), 'utf8'))
   assert.equal(manifest.name, 'dsh-better-sidebar')
-  assert.equal(manifest.version, '0.36.0')
+  assert.equal(manifest.version, '0.37.0')
   const outfile = resolve('.artifacts/tests-client/mesh-registry.mjs')
   await build({
     stdin: {
