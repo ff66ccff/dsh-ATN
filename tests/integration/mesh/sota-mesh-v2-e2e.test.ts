@@ -244,12 +244,24 @@ test('linked trees stay isolated, approved merge moves only integration and conf
 })
 
 test('policy checks every Gateway method on every call, including live preset switch', async t => {
-  const { ctx, agent, proof, epochs, rpc, projection } = await setup(t)
+  const { ctx, agent, proof, epochs, rpc, projection, owner } = await setup(t)
   const action = { kind: 'overrideRoute', mode: 'solo' }
-  const calls = () => Promise.all([rpc('getSnapshot'), rpc('executeControl', { action }), rpc('subscribe'),
+  async function subscribe() {
+    const stream = await ctx.typertGateway.stream({ peer: owner, namespace: 'dsh-atn', method: 'subscribe',
+      args: { sessionId: 'root' } })
+    return stream[Symbol.asyncIterator]()
+  }
+  async function firstUpdate() {
+    const it = await subscribe()
+    try { return (await it.next()).value ?? null } finally { await it.return?.() }
+  }
+  const live = await subscribe()
+  assert.ok((await live.next()).value)
+  const calls = () => Promise.all([rpc('getSnapshot'), rpc('executeControl', { action }), firstUpdate(),
     rpc('mesh-v2', { method: 'getSnapshot' })])
   const allowed = await calls()
   assert.ok(allowed.every(Boolean))
+  assert.equal(((await live.next()).value as { preference: string }).preference, 'solo')
   const deny = async () => assert.deepEqual(await calls(), [null, null, null, null])
   proof.origin = 'remote'
   await deny()
@@ -271,6 +283,7 @@ test('policy checks every Gateway method on every call, including live preset sw
   assert.equal(await rpc('getSnapshot', {}, unbound), null)
   assert.ok(await rpc('getSnapshot'))
   await ctx.agentPresets.select(agent, 'standard')
+  assert.equal((await live.next()).done, true)
   checkMeshV2('lockout', { allowed, denied: await calls() })
   assert.equal(projection(), null)
 })
