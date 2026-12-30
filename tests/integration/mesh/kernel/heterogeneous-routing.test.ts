@@ -225,3 +225,56 @@ test('budget downshift filters by cost, risk, context and role and never silentl
   assert.equal(selectFailoverTier({ ...args, fleet: [solve, tiny] }).route, null)
   assert.throws(() => selectFailoverTier({ ...args, remainingTokens: NaN }))
 })
+
+test('cold-cache admission covers direct, review and escalation even at high predicted hit rates', () => {
+  const prefix = { ...draft.work, prefixTokens: 100, cacheHitRate: 0.5 }
+  const warm = { ...draft, work: prefix }
+  const direct = plan({ fleet: [warm], remainingTokens: 110 })
+  assert.equal(direct?.effectiveTokens, 65)
+  assert.equal(direct?.reservedTokens, 110)
+  assert.equal(plan({ fleet: [warm], remainingTokens: 109 }), null)
+  const best = plan({
+    fleet: [draft, solve, { ...check, work: { ...check.work, prefixTokens: 50, cacheHitRate: 1 } }],
+    risk: guarded,
+  })
+  assert.equal(best?.strategy, 'cascade-fast-verify-escalate')
+  assert.equal(best?.effectiveTokens, 51)
+  assert.equal(best?.reservedTokens, 164)
+  const failover = selectFailoverTier({
+    ...request, current: { model: 'solve', effort: 'low' }, fleet: [solve, warm],
+    trigger: 'quota', remainingTokens: 109,
+  })
+  assert.equal(failover.route, null)
+})
+
+test('compare placement-specific aligned, isolated prompts jointly with edge costs and window limits', () => {
+  const turns = Array(4).fill({ dynamicTokens: 10, outputTokens: 5 })
+  const replay = { ...draft, work: { ...draft.work, mode: 'append-only', turns } } as const
+  const isolated = { ...draft.work, turns, prefixTokens: 20, cacheHitRate: 1 }
+  const aligned = { ...sparse, workByModel: { draft: { work: isolated } } }
+  const options = [dag, aligned]
+  const chosen = plan({ fleet: [replay], graph: graph(options) })
+  assert.equal(chosen?.topology?.kind, 'sparse-mesh')
+  assert.equal(chosen?.topology?.optionIndex, 1)
+  assert.equal(chosen?.effectiveTokens, 72)
+  assert.equal(chosen?.reservedTokens, 144)
+  const cold = { ...aligned, workByModel: { draft: { work: { ...isolated, cacheHitRate: 0 } } } }
+  assert.equal(plan({ fleet: [replay], graph: graph([dag, cold]) })?.topology?.kind, 'sparse-mesh')
+  const tight = { ...replay, profile: { ...draft.profile, maxContextTokens: 35 } }
+  assert.equal(plan({ fleet: [tight], graph: graph([dag]) }), null)
+  assert.equal(plan({ fleet: [tight], graph: graph(options) })?.topology?.kind, 'sparse-mesh')
+  const shifted = { ...isolated, prefixTokens: 25, cacheHitRate: 0 }
+  const stable = { ...aligned, workByModel: { draft: { work: { ...shifted, cacheHitRate: 1 } } } }
+  assert.equal(plan({ fleet: [replay], graph: graph([dag, stable]) })?.topology?.kind, 'sparse-mesh')
+  const broken = { ...aligned, workByModel: { draft: { work: shifted } } }
+  assert.equal(plan({ fleet: [replay], graph: graph([dag, broken]) })?.topology?.kind, 'dag')
+  assert.throws(() => plan({ graph: graph([{ ...dag, workByModel: { unknown: { work: isolated } } }]) }))
+})
+
+test('budget pressure cannot select a cheaper call that increases expected rework cost', () => {
+  const result = selectFailoverTier({
+    ...request, risk: { ...risk, reworkTokens: 1000 }, trigger: 'budget',
+    current: { model: 'solve', effort: 'medium' },
+  })
+  assert.equal(result.route, null)
+})

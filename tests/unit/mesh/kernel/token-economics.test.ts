@@ -194,3 +194,19 @@ test('tracker rejects invalid weights, labels, corrupt counters and duplicate ob
     assert.throws(() => AdaptiveTierTracker.restore({ weight: 10, rows: [{ ...rows[0], hits }] }))
   }
 })
+
+test('decimal exponent notation preserves identical ratios above the safe integer range', () => {
+  assert.equal(compareYieldPerToken(
+    { expectedYield: 1e30, effectiveTokens: 1e29 },
+    { expectedYield: 10n, effectiveTokens: 1n },
+  ), 0)
+})
+
+test('recovery rejects review counts inconsistent with verified labels', () => {
+  const tracker = new AdaptiveTierTracker(10)
+  tracker.record('x', 'a', { passed: false, review: { verifierId: 'v', escalated: true } })
+  const { weight, rows } = tracker.snapshot()
+  assert.throws(() => AdaptiveTierTracker.restore({ weight, rows: [rows[1]] }))
+  assert.throws(() => AdaptiveTierTracker.restore({ weight, rows: [rows[0], { ...rows[1], total: 2 }] }))
+  assert.throws(() => AdaptiveTierTracker.restore({ weight, rows: [{ ...rows[0], hits: 1 }, rows[1]] }))
+})
