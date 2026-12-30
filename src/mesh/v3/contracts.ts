@@ -254,7 +254,7 @@ export function parseCandidateOutput(value: unknown, owned: ReadonlyMap<string, 
   const candidate = CandidateOutput.parse(value)
   if ('evidence' in candidate) {
     for (const { refId, range } of candidate.evidence) {
-      const ref = owned.get(refId)
+      const ref = ArtifactRef.safeParse(owned.get(refId)).data
       if (!ref || (ref.range && (range.start < ref.range.start || range.end > ref.range.end))) {
         throw new Error('evidence-not-owned')
       }
@@ -281,7 +281,7 @@ export const EfficiencySummary = z.object({
   if (!s.total && (s.yPerMillionT !== null || s.yPerMillionTeq != null || s.yPerUsd != null)) return false
   if ((!s.equivalentTokens && s.yPerMillionTeq != null) || (!s.observedCost && s.yPerUsd != null)) return false
   if (s.uncached === null || s.read === null || s.write === null || s.output === null) {
-    return s.equivalentTokens === null
+    return s.equivalentTokens === null && s.observedCost === null
   }
   return s.total === s.uncached + s.read + s.write + s.output
 }, 'Inconsistent efficiency coverage or denominator')
@@ -312,7 +312,12 @@ const projection = {
   summary: z.object({
     delivery: DeliverySummary, efficiency: EfficiencySummary, routing: z.array(RoutingDecisionView).max(128),
     contextCache: ContextCacheSummary, reliability: ReliabilitySummary, partial: z.boolean().optional(),
-  }).strict(),
+  }).strict().refine(({ efficiency, contextCache }) => {
+    const { uncached, read, write } = efficiency
+    if (uncached === null || read === null || write === null) return contextCache.hitShare === null
+    const inputs = uncached + read + write
+    return contextCache.hitShare === (inputs ? read / inputs : null)
+  }, 'Cache share requires the same measured input buckets'),
   items: z.array(z.object({
     runId: id, criterionId: id,
     status: z.enum(['blocked', 'ready', 'active', 'provisional', 'accepted', 'failed', 'reverted', 'unresolved']),
