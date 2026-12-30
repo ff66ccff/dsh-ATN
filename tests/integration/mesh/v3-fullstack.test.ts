@@ -141,7 +141,7 @@ async function setup(t: TestContext, preferPro = false) {
         return readFileSync(join(root, 'answer'), 'utf8') === 'verified'
       },
     },
-    criteria: criteria.map(c => ({ criterionId: c.id, checkId: 'check', effectId: c.id,
+    criteria: criteria.map(c => ({ criterionId: c.id, checkId: 'check', effectId: c.id, mandatory: true,
       dependsOn: c.id === 'derived' ? ['base'] : [] })),
     materials: [{ id: 'e1', text: 'synthetic public task', version: 'v1', family: 'deepseek', visibility: 'public' }],
     owned: () => owned,
@@ -599,4 +599,45 @@ test('D5 regression: incoherent held dimensions or cache share cannot cross the 
   for (const change of [{ held: 1 }, { hitShare: 1 }, { rawInput: 'untrusted' }]) {
     assert.equal(MeshV3WireSnapshot.safeParse({ ...view, summary: { ...view.summary, ...change } }).success, false)
   }
+})
+
+test('D5 restart: the exclusive host quarantines an interrupted dispatch when reopening the shared WAL', async t => {
+  const home = mkdtempSync(join(process.cwd(), '.d5-'))
+  const database = join(home, 'authority.db')
+  const store = new AuthorityStore(database, { authorize: () => true })
+  store.createRun({ runId: 'lost', repoKey: 'repo', target: 'refs/mesh-v3/lost/integration',
+    baseline: 'base', policyVersion: 'p1', budget: max, criteria: [{ criterionId: 'a', checks: ['c'], weight: 1 }] })
+  store.addWork('lost', { workId: 'edit', writes: [{ path: 'answer' }], scope: 'sandbox' }, 1, 1)
+  store.admitPlan('lost', { attemptId: 'lost', audience: 'sandbox', payloadDigest: 'digest', route: 'pro',
+    priceVersion: 'p1', outputLimit: 512, expiry: Date.now() + 60000, max, unheldMandatoryTail: zero,
+    work: [{ workId: 'edit', rev: 1 }] }, 2, 1, 'lost')
+  store.markDispatching('lost')
+  store.close()
+  const { ctx, model } = await bootKernel(home, { presets: true, config: { enableMeshV3: true, meshV3: { database } } })
+  const reader = new AuthorityStore(database, { authorize: () => false })
+  t.after(async () => {
+    reader.close()
+    await ctx.fiber.dispose()
+    rmSync(home, { recursive: true, force: true, maxRetries: 4 })
+  })
+  assert.ok(ctx.meshV3)
+  const attempt = reader.getAttempt('lost')
+  assert.equal(attempt.state, 'unknown')
+  assert.equal(attempt.receipt, 'unknown')
+  assert.deepEqual(reader.getRun('lost').held, max)
+  assert.equal(model.requests.length, 0)
+})
+
+test('D5 custody: operator input cannot supply an unregistered criterion or omit a mandatory check', async t => {
+  const f = await setup(t)
+  for (const items of [criteria.slice(0, 1), [...criteria, { id: 'unknown', weight: 2 }]]) {
+    const result = await f.control({ ...f.start, opId: randomUUID(), args: { criteria: items } })
+    assert.equal(result.ok, false)
+    assert.equal(f.scalar('SELECT count(*) FROM runs'), 0)
+  }
+  f.owned.clear()
+  const result = await f.control(f.start)
+  assert.ok(!result.ok && result.code === 'evidence-not-owned')
+  assert.equal(f.scalar('SELECT count(*) FROM runs'), 0)
+  assert.equal(f.model.trace.length, 0)
 })
