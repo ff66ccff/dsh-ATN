@@ -253,7 +253,8 @@ test('linked trees stay isolated, approved merge moves only integration and conf
 })
 
 test('policy checks every Gateway method on every call, including live preset switch', async t => {
-  const { ctx, agent, proof, epochs, rpc, projection, owner } = await setup(t)
+  const { ctx, agent, proof, epochs, rpc, projection, owner, run } = await setup(t)
+  assert.equal(proof.cwd, run.cwd, 'the local grant must identify the canonical host workspace')
   const action = { type: 'overrideRoute', mode: 'solo' }
   async function subscribe() {
     const stream = await ctx.typertGateway.stream({ peer: owner, namespace: 'dsh-atn', method: 'subscribe',
