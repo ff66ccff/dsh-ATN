@@ -4,8 +4,8 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
-import { MESH_V2_PROJECTION_KEY, MESH_V2_REMOTE_RESOURCE } from '../../mesh/mission-control-protocol.ts'
-import { MissionSession, authorizedSnapshot, type MeshRemote } from './MissionSession.tsx'
+import { MESH_V2_PROJECTION_KEY } from '../../mesh/mission-control-protocol.ts'
+import { MissionSession, authorizedSnapshot, bindMeshRemote, isMeshPreset, type MeshRemote } from './MissionSession.tsx'
 import type { ConnectionHandle } from '@deepseek-ai/dsh-client-connection/client'
 import { meshSnapshot } from '../../mesh/observer-schema.ts'
 import type { TabComponentProps, TabDescriptor } from 'dsh-better-sidebar/client/service'
@@ -25,11 +25,10 @@ export const inject: readonly string[] = []
 
 type SessionScope = TabComponentProps['scope']
 type SessionId = SessionListState['ids'][number]
-const preset = 'autonomous-mesh'
-const serviceKey = `remote:${MESH_V2_REMOTE_RESOURCE}`
 
-function matches(list: SessionListState, id: string) {
-  return !!id.trim() && list.byId[id as SessionId]?.projectionValues?.agentPreset === preset
+function selectedPreset(list: SessionListState, id: string) {
+  const preset = list.byId[id as SessionId]?.projectionValues?.agentPreset
+  return id.trim() && isMeshPreset(preset) ? preset : undefined
 }
 
 // Absence permits the old observer. An explicitly unavailable view must fail closed.
@@ -43,7 +42,7 @@ function projection(list: SessionListState, id: string): unknown {
   const raw: unknown = Reflect.get(values, key)
   // A host may revoke a grant in place. Convert that to an observable change in identity.
   if (!raw || typeof raw !== 'object' || !('authorized' in raw) || raw.authorized !== true ||
-    !('sessionId' in raw) || raw.sessionId !== id || !('presetId' in raw) || raw.presetId !== preset) return null
+    !('sessionId' in raw) || raw.sessionId !== id || !('presetId' in raw) || raw.presetId !== selectedPreset(list, id)) return null
   return raw
 }
 
@@ -55,14 +54,14 @@ function registerFallback(ctx: Context) {
     let remove: (() => void) | undefined
     function Banner({ sessionId }: PropsRuntime<'conversation.session.header.actions'>) {
       const visible = useSyncExternalStore(listener => sessions.subscribe(listener),
-        () => !hasSidebar && matches(sessions.getSnapshot(), sessionId))
+        () => !hasSidebar && !!selectedPreset(sessions.getSnapshot(), sessionId))
       return visible ? <span role="status" title="启用 Better Sidebar 0.37.0 后可打开协作面板。">
         Mesh · Better Sidebar 未启用
       </span> : null
     }
     function sync() {
       const list = sessions.getSnapshot()
-      if (!hasSidebar && Object.keys(list.byId).some(id => matches(list, id))) {
+      if (!hasSidebar && Object.keys(list.byId).some(id => selectedPreset(list, id))) {
         remove ??= slots.inject('conversation.session.header.actions', () => slots.register({
           name: 'conversation.session.header.actions', id: 'dsh-atn:mesh-fallback', order: 13,
         }, Banner))
@@ -109,7 +108,8 @@ export function apply(ctx: Context): void {
   ctx.inject(['betterSidebar', 'sessions'], inner => {
     const sessions = inner.sessions.list
     let generation = 0
-    let active = new Map<string, number>()
+    type Membership = { preset: string; generation: number }
+    let active = new Map<string, Membership>()
 
     // Keep the tab registered across provider changes. A new component also resets
     // the previous provider's requests and revision, even if its epoch is reused.
@@ -140,22 +140,18 @@ export function apply(ctx: Context): void {
 
     let remote: { service: MeshRemote; epoch: number } | undefined
     let providerEpoch = 0
-    inner.inject([serviceKey], bound => {
-      const service = bound.get(serviceKey) as MeshRemote | undefined
-      if (!service || typeof service.getSnapshot !== 'function') return
-      bound.effect(() => {
-        remote = { service, epoch: ++providerEpoch }
-        notifyPanels()
-        return () => {
-          remote = undefined
-          notifyPanels()
-        }
-      }, 'mesh: bind native remote')
+    bindMeshRemote(inner, service => {
+      if (remote?.service === service) return
+      remote = service && { service, epoch: ++providerEpoch }
+      notifyPanels()
     })
 
+    function membershipOf(id: string) {
+      const current = active.get(id)
+      return current?.preset === selectedPreset(sessions.getSnapshot(), id) ? current : undefined
+    }
     function VisibleTab({ sessionId }: SessionScope) {
-      const membership = useSyncExternalStore(subscribe, () =>
-        matches(sessions.getSnapshot(), sessionId) ? active.get(sessionId) : undefined)
+      const membership = useSyncExternalStore(subscribe, () => membershipOf(sessionId))
       const seenV2 = useRef(false)
       const Panel = useSyncExternalStore(subscribe, () => panel)
       const provider = useSyncExternalStore(subscribe, () => remote)
@@ -166,19 +162,19 @@ export function apply(ctx: Context): void {
         return v2 || seenV2.current ? <p role="status">会话已切换，控制已锁定。</p> : null
       }
       if (v2) {
-        const view = raw === undefined ? undefined : authorizedSnapshot(raw, sessionId)
+        const { preset, generation } = membership
+        const view = raw === undefined ? undefined : authorizedSnapshot(raw, sessionId, preset)
         if (view === null) return <p role="status">无权限或快照不可用，控制已锁定。</p>
         function inScope() {
-          const list = sessions.getSnapshot()
-          return active.get(sessionId) === membership && matches(list, sessionId) &&
-            provider === remote && projection(list, sessionId) === raw
+          return membershipOf(sessionId) === membership &&
+            provider === remote && projection(sessions.getSnapshot(), sessionId) === raw
         }
-        const key = [membership, provider?.epoch, raw !== undefined].join('/')
-        return <MissionSession key={key} sessionId={sessionId} remote={provider?.service}
+        const key = [generation, provider?.epoch, raw !== undefined].join('/')
+        return <MissionSession key={key} sessionId={sessionId} preset={preset} remote={provider?.service}
           projection={raw} view={view} inScope={inScope} />
       }
-      return Panel
-        ? <Panel key={membership} scope={{ sessionId }} visible />
+      return Panel && membership.preset === 'autonomous-mesh'
+        ? <Panel key={membership.generation} scope={{ sessionId }} visible />
         : <p role="status">协作记录暂不可用。</p>
     }
 
@@ -186,20 +182,21 @@ export function apply(ctx: Context): void {
       ...meshTab,
       description: 'Mesh Mission Control · 协作与审计',
       order: 52,
-      available: (_host, scope) => active.has(scope.sessionId) && matches(sessions.getSnapshot(), scope.sessionId),
+      available: (_host, scope) => !!membershipOf(scope.sessionId),
       component: ({ scope, visible }: TabComponentProps) => visible ? <VisibleTab key={scope.sessionId} {...scope} /> : null,
     }
     inner.effect(() => {
       let unregister: (() => void) | undefined
       const sync = () => {
         // Record every exit, even if React batches it with a re-entry under the same ID.
-        const next = new Map<string, number>()
+        const next = new Map<string, Membership>()
         const list = sessions.getSnapshot()
         for (const id of Object.keys(list.byId)) {
-          if (matches(list, id)) {
+          const preset = selectedPreset(list, id)
+          if (preset) {
             // A denial between two renders must invalidate drafts even if the ID is reused.
             const previous = projection(list, id) === null ? undefined : active.get(id)
-            next.set(id, previous ?? ++generation)
+            next.set(id, previous?.preset === preset ? previous : { preset, generation: ++generation })
           }
         }
         active = next

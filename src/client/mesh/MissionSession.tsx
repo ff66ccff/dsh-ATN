@@ -1,6 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import type { Context } from '@deepseek-ai/cordis'
+import type {} from '@deepseek-ai/dsh-api-gateway/client'
+import type { TypertRemoteContribution } from '@deepseek-ai/dsh-typert-protocol'
+import { z } from 'zod'
 import {
-  meshMissionControlSnapshotSchema, validateControlAction,
+  MESH_V2_REMOTE_NAMESPACE, MESH_V2_REMOTE_RESOURCE, meshMissionControlActionSchema,
+  meshMissionControlSnapshotSchema, validateControlAction, type MeshMissionControlInput,
   type MeshMissionControlAction as Action, type MeshMissionControlSnapshot as Snapshot,
 } from '../../mesh/mission-control-protocol.ts'
 import { MissionControl } from './MissionControl.tsx'
@@ -15,20 +20,63 @@ export interface MeshRemote {
   subscribe(sessionId: string): Subscription
 }
 
-export function authorizedSnapshot(value: unknown, sessionId: string): Snapshot | null {
+export function isMeshPreset(value: unknown): value is 'mesh-v2' | 'atn-mesh' | 'autonomous-mesh' {
+  return value === 'mesh-v2' || value === 'atn-mesh' || value === 'autonomous-mesh'
+}
+
+const namespaceKey = `remote:${MESH_V2_REMOTE_NAMESPACE}`
+const resourceKey = `remote:${MESH_V2_REMOTE_RESOURCE}`
+
+// Source @Remote methods are discoverable on the Host. The Client Gateway
+// separately needs their named arguments and stream mode to build its service.
+const contribution: TypertRemoteContribution = {
+  package: 'dsh-atn',
+  descriptors: ['getSnapshot', 'executeControl', 'subscribe'].map(method => ({
+    id: `dsh-atn#${MESH_V2_REMOTE_NAMESPACE}/${method}`, namespace: MESH_V2_REMOTE_NAMESPACE,
+    service: 'meshV2Controls', method, invocation: { kind: 'direct' },
+    ...(method === 'subscribe' && { mode: 'stream' as const }),
+    parameters: (method === 'executeControl' ? ['sessionId', 'action'] : ['sessionId']).map(name => ({
+      name, wire: name, source: 'json', codec: { mode: 'strict', typeSymbol: name,
+        create: () => name === 'action' ? meshMissionControlActionSchema : z.string() },
+    })),
+    result: { mode: 'src-json' },
+  })),
+}
+
+export function bindMeshRemote(ctx: Context, changed: (service?: MeshRemote) => void) {
+  const providers = new Map<string, MeshRemote>()
+  const sync = () => changed(providers.get(namespaceKey) ?? providers.get(resourceKey))
+  for (const key of [namespaceKey, resourceKey]) {
+    ctx.inject([key], bound => {
+      const service = bound.get(key) as MeshRemote | undefined
+      if (typeof service?.getSnapshot !== 'function') return
+      bound.effect(() => {
+        providers.set(key, service)
+        sync()
+        return () => { providers.delete(key); sync() }
+      }, 'mesh: bind native remote')
+    })
+  }
+  ctx.inject(['remote'], async bound => {
+    if (!bound.get(namespaceKey)) await bound.remote.$mount(contribution)
+  })
+}
+
+export function authorizedSnapshot(value: unknown, sessionId: string, preset: string): Snapshot | null {
   const result = meshMissionControlSnapshotSchema.safeParse(value)
   if (!result.success) return null
   const view = result.data
-  return view.authorized && view.sessionId === sessionId && view.presetId === 'autonomous-mesh' ? view : null
+  return view.authorized && view.sessionId === sessionId && view.presetId === preset && isMeshPreset(preset) ? view : null
 }
 
 export interface Controls {
   pending?: Action['type']
-  send(action: Action): Promise<boolean>
+  send(action: MeshMissionControlInput): Promise<boolean>
 }
 
 interface Props {
   sessionId: string
+  preset: string
   remote?: MeshRemote
   projection: unknown
   view?: Snapshot
@@ -38,7 +86,7 @@ interface Props {
 type Reading = Snapshot | 'failed' | 'locked'
 type Update = { base: unknown; reading: Reading }
 
-export function MissionSession({ sessionId, remote, projection, view, inScope }: Props) {
+export function MissionSession({ sessionId, preset, remote, projection, view, inScope }: Props) {
   const [attempt, retry] = useState(0)
   const [update, setUpdate] = useState<Update>()
   const latest = useRef<Update>()
@@ -46,7 +94,10 @@ export function MissionSession({ sessionId, remote, projection, view, inScope }:
   const projected = view !== undefined
   const base = useRef(projection)
   useLayoutEffect(() => { base.current = projection }, [projection])
-  const reading = update && update.base === projection ? update.reading : view
+  // Native projections omit private rows. A public refresh must not replace
+  // the peer's live view. The parent invalidates the grant on any denial.
+  const native = preset !== 'autonomous-mesh'
+  const reading = update && (native || update.base === projection) ? update.reading : view
 
   useEffect(() => {
     if (!remote) return
@@ -66,7 +117,7 @@ export function MissionSession({ sessionId, remote, projection, view, inScope }:
         if (disposed || streamed) return
         if (reply && 'ok' in reply && !reply.ok) return publish('failed')
         const snapshot = reply && 'ok' in reply ? reply.value : reply
-        publish(authorizedSnapshot(snapshot, sessionId) ?? 'locked')
+        publish(authorizedSnapshot(snapshot, sessionId, preset) ?? 'locked')
       } catch {
         if (!streamed) publish('failed')
       }
@@ -77,21 +128,24 @@ export function MissionSession({ sessionId, remote, projection, view, inScope }:
         for await (const item of stream) {
           if (disposed) return
           streamed = true
-          publish(authorizedSnapshot(item, sessionId) ?? 'locked')
+          publish(authorizedSnapshot(item, sessionId, preset) ?? 'locked')
         }
+        streamed = true
+        publish('locked')
       } catch {
         // The transport can include private host details. Only show a local failure state.
+        streamed = true
+        publish('failed')
       }
-      streamed = true
-      publish('failed')
     }
     if (typeof provider.subscribe === 'function') void listen()
-    if (!projected) void read()
+    // Only getSnapshot establishes the peer's reviewed Git fence.
+    if (native || !projected) void read()
     return () => {
       disposed = true
       stream?.dispose()
     }
-  }, [remote, sessionId, projected, attempt])
+  }, [remote, sessionId, preset, native, projected, attempt])
 
   if (!inScope()) return <p role="status">会话已切换，控制已锁定。</p>
   if (!reading) return <p role="status">正在加载 Mesh 快照…</p>
@@ -102,7 +156,7 @@ export function MissionSession({ sessionId, remote, projection, view, inScope }:
 
   const epoch = grant.current
   function recheck() {
-    const checked = projection === undefined ? undefined : authorizedSnapshot(projection, sessionId)
+    const checked = projection === undefined ? undefined : authorizedSnapshot(projection, sessionId, preset)
     if (!inScope() || checked === null || (checked &&
       (!checked.capabilities.tierA.remoteControls || checked.budget.stopBarrierActive))) {
       setUpdate({ base: base.current, reading: 'locked' })
@@ -129,7 +183,7 @@ function AuthorizedView({ snapshot, remote, recheck }: {
   const enabled = typeof remote?.executeControl === 'function' &&
     snapshot.capabilities.tierA.remoteControls && !snapshot.budget.stopBarrierActive
 
-  async function send(action: Action) {
+  async function send(action: MeshMissionControlInput) {
     if (!enabled || !remote || !live.current) return false
     const commands = active.current
     // Never queue emergency stop behind a delayed worker, model, or board request.
@@ -145,7 +199,7 @@ function AuthorizedView({ snapshot, remote, recheck }: {
     try {
       const reply = await remote.executeControl(snapshot.sessionId, action)
       if (!live.current) return false
-      if (reply && (!reply.ok || (typeof reply.value === 'object' && reply.value !== null
+      if (reply && (!reply.ok || reply.value === null || (typeof reply.value === 'object'
         && 'ok' in reply.value && reply.value.ok === false))) {
         setError('操作失败，请检查权限和当前状态。')
         return false

@@ -2,7 +2,8 @@
 import { z } from 'zod'
 
 export const MESH_V2_PROJECTION_KEY = 'dsh-atn:mesh-v2'
-export const MESH_V2_REMOTE_RESOURCE = 'dsh-atn/mesh-v2'
+export const MESH_V2_REMOTE_NAMESPACE = 'dsh-atn'
+export const MESH_V2_REMOTE_RESOURCE = `${MESH_V2_REMOTE_NAMESPACE}/mesh-v2`
 export const MESH_SIDEBAR_TAB_ID = 'dsh-atn:mesh'
 
 const id = z.string().regex(/\S/)
@@ -74,19 +75,23 @@ export const meshMissionControlSnapshotSchema = z.strictObject({
 
 export type MeshMissionControlSnapshot = z.infer<typeof meshMissionControlSnapshotSchema>
 
+const target = z.string().trim().min(1).max(128)
 export const meshMissionControlActionSchema = z.discriminatedUnion('type', [
-  z.strictObject({ type: z.literal('pause'), actorId: id }),
-  z.strictObject({ type: z.literal('resume'), actorId: id }),
-  z.strictObject({ type: z.literal('wake'), actorId: id }),
-  z.strictObject({ type: z.literal('retire'), actorId: id }),
-  z.strictObject({ type: z.literal('switchModel'), actorId: id, model: id, effort: id, reason: id }),
-  z.strictObject({ type: z.literal('postBoard'), channel: id, body: id, mentions: ids, evidenceIds: ids }),
-  z.strictObject({ type: z.literal('approveMerge'), workspaceId: id }),
-  z.strictObject({ type: z.literal('abortMerge'), workspaceId: id }),
+  z.strictObject({ type: z.literal('pause'), actorId: target }),
+  z.strictObject({ type: z.literal('resume'), actorId: target }),
+  z.strictObject({ type: z.literal('wake'), actorId: target }),
+  z.strictObject({ type: z.literal('retire'), actorId: target }),
+  z.strictObject({ type: z.literal('switchModel'), actorId: target, model: target,
+    effort: z.string().pipe(z.enum(['low', 'medium', 'high', 'max'])), reason: id }),
+  z.strictObject({ type: z.literal('postBoard'), channel: target, body: id.max(4096),
+    mentions: z.array(target).max(8), evidenceIds: z.array(target).max(4) }),
+  z.strictObject({ type: z.literal('approveMerge'), workspaceId: target }),
+  z.strictObject({ type: z.literal('abortMerge'), workspaceId: target }),
   z.strictObject({ type: z.literal('overrideRoute'), mode: routeMode }),
   z.strictObject({ type: z.literal('stopAll') }),
 ])
 
+export type MeshMissionControlInput = z.input<typeof meshMissionControlActionSchema>
 export type MeshMissionControlAction = z.infer<typeof meshMissionControlActionSchema>
 
 /** A session is a separate RPC argument. Reject even otherwise valid actions carrying extra keys. */

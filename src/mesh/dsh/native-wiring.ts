@@ -8,15 +8,17 @@ import type { SessionProjectionSummaryExcluded } from '@deepseek-ai/dsh-session-
 import { Remote, TypertRemoteService, type PeerScope } from '@deepseek-ai/dsh-typert-protocol'
 import { z } from 'zod'
 import type { ControlAction, Review } from '../kernel/index.ts'
+import {
+  MESH_V2_PROJECTION_KEY as projectionKey, MESH_V2_REMOTE_NAMESPACE, MESH_V2_REMOTE_RESOURCE as remoteResource,
+  meshMissionControlActionSchema, meshMissionControlSnapshotSchema,
+  type MeshMissionControlAction, type MeshMissionControlSnapshot,
+} from '../mission-control-protocol.ts'
 import type { MeshSettings } from '../preset.ts'
 import { createHostBridge } from './host-bridge.ts'
 import { NativeRun, parseAlias, type RunOptions } from './native-run.ts'
 
-export const projectionKey = 'dsh-atn:mesh-v2'
-export const remoteResource = 'dsh-atn/mesh-v2'
+export { projectionKey, remoteResource, type MeshMissionControlAction, type MeshMissionControlSnapshot }
 
-// Structural boundary shared with Mission Control without importing the client.
-export interface MeshMissionControlSnapshot extends ReturnType<NativeRun['snapshot']> {}
 interface Epochs { grantEpoch: number, loginEpoch: number }
 interface Binding extends Epochs {
   origin: 'local' | 'remote' | 'api'
@@ -38,22 +40,9 @@ declare module '@deepseek-ai/dsh-session/types' {
 }
 declare module '@deepseek-ai/dsh-session-projection/types' {
   interface SessionProjectionMap {
-    'dsh-atn:mesh-v2': SessionProjectionSummaryExcluded<MeshMissionControlSnapshot> | null
+    [projectionKey]: SessionProjectionSummaryExcluded<MeshMissionControlSnapshot> | null
   }
 }
-
-const id = z.string().trim().min(1).max(128)
-const actionSchema = z.discriminatedUnion('type', [
-  z.strictObject({ type: z.enum(['pause', 'resume', 'retire', 'wake']), actorId: id }),
-  z.strictObject({ type: z.enum(['approveMerge', 'abortMerge']), workspaceId: id }),
-  z.strictObject({ type: z.literal('switchModel'), actorId: id, model: id,
-    effort: z.enum(['low', 'medium', 'high', 'max']), reason: z.string().trim().min(1) }),
-  z.strictObject({ type: z.literal('overrideRoute'), mode: z.enum(['mesh', 'solo']) }),
-  z.strictObject({ type: z.literal('stopAll') }),
-  z.strictObject({ type: z.literal('postBoard'), channel: id, body: z.string().max(4096),
-    mentions: z.array(id).max(8), evidenceIds: z.array(id).max(4) }),
-])
-export type MeshMissionControlAction = z.infer<typeof actionSchema>
 
 interface Reviewed {
   run: NativeRun
@@ -92,7 +81,7 @@ function notification() {
 class Controls extends TypertRemoteService {
   static inject = ['meshV2', 'sessions', 'remoteAccess']
   private readonly reviewed = new WeakMap<PeerScope, Reviewed>()
-  constructor(ctx: Context) { super(ctx, 'meshV2Controls', { namespace: 'dsh-atn' }) }
+  constructor(ctx: Context) { super(ctx, 'meshV2Controls', { namespace: MESH_V2_REMOTE_NAMESPACE }) }
 
   private access(sessionId: string) {
     const call = this.ctx.invocation
@@ -122,7 +111,7 @@ class Controls extends TypertRemoteService {
     try {
       const { run, recheck, loginEpoch, grantEpoch } = this.access(sessionId)
       const reviews = new Map<string, Review>()
-      const view = run.snapshot('lead', reviews)
+      const view = meshMissionControlSnapshotSchema.parse(run.snapshot('lead', reviews))
       recheck()
       this.reviewed.set(this.ctx.invocation!.peer, { run, reviews, loginEpoch, grantEpoch })
       return view
@@ -136,7 +125,7 @@ class Controls extends TypertRemoteService {
       const seen = this.reviewed.get(this.ctx.invocation!.peer)
       const reviews = seen?.run === run && seen.loginEpoch === loginEpoch && seen.grantEpoch === grantEpoch
         ? seen.reviews : undefined
-      const result = await run.control(toControl(actionSchema.parse(action), reviews), recheck)
+      const result = await run.control(toControl(meshMissionControlActionSchema.parse(action), reviews), recheck)
       return { ok: true, ...result }
     } catch { return null }
   }
@@ -160,7 +149,7 @@ class Controls extends TypertRemoteService {
       try {
         while (!signal.aborted) {
           recheck()
-          const view = run.snapshot()
+          const view = meshMissionControlSnapshotSchema.parse(run.snapshot())
           recheck()
           yield view
           await pending.promise
@@ -248,7 +237,7 @@ export class NativeMesh {
       init: header => ({ session: header.id }),
       apply: (state, event) => ['plugin:dsh-atn/mesh-update', 'agent-preset/selected', 'tool/result', 'step/start',
         'step/end', 'team/task', 'team/mode', 'workspace-root/change'].includes(event.type) ? { ...state } : state,
-      wire: { summary: false, viewSchema: z.custom<MeshMissionControlSnapshot>().nullable(),
+      wire: { summary: false, viewSchema: meshMissionControlSnapshotSchema.nullable(),
         view: state => {
           try {
             const run = this.runs.get(state.session)

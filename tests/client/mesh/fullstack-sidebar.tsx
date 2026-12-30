@@ -56,6 +56,7 @@ export async function mountSidebar(t: TestContext, sessionId: string, preset: st
     tab={{ id: 'page', type: descriptor.id, title: '协作' }} visible />))
   return {
     text: () => main.textContent ?? '',
+    hide: () => act(async () => root.render(null)),
     tab,
     project: (snapshot: unknown) => act(async () => {
       Object.assign(values, { 'dsh-atn:mesh-v2': snapshot })

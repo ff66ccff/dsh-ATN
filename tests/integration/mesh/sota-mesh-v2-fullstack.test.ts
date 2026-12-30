@@ -5,6 +5,7 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
 import { act } from 'react'
 import { tsImport } from 'tsx/esm/api'
 import type { Agent } from '@deepseek-ai/dsh-agent'
@@ -187,24 +188,19 @@ async function reviewedBranch(k: Awaited<ReturnType<typeof host>>) {
   return id
 }
 
-test('Better Sidebar → Connection → Typert → Mesh v2 → reviewed Git integration and live revocation', {
+const sidebar = {
   skip: process.env.SIDEBAR_PACKAGE_DIR ? false : 'requires Better Sidebar 0.37.0', timeout: 120000,
-}, async t => {
-  const k = await host(t)
-  const { ctx, repo, run, agent, owner, transport } = k
-  const base = git(repo, 'rev-parse', 'HEAD')
-  assert.equal(run.snapshot().route.mode, 'mesh')
-  assert.equal(run.snapshot().route.autoRouted, true)
-  const worker = await reviewedBranch(k)
-  const ref = 'refs/mesh/wire/integration'
-  assert.equal(git(repo, 'rev-parse', ref), base)
+}
+
+async function connect(t: TestContext, { ctx, agent, owner, transport }: Awaited<ReturnType<typeof host>>) {
   const projection = ctx.sessionProjections.getProjections(agent.session).values[projectionKey]
   assert.deepEqual(projection?.roster, [])
   const { mountSidebar } = await tsImport('../../client/mesh/fullstack-sidebar.tsx', {
-    parentURL: import.meta.url, tsconfig: 'tsconfig.client.json',
+    parentURL: import.meta.url, tsconfig: 'tsconfig.client-test.json',
   })
   const endpoints: string[] = []
   const commands: string[] = []
+  let replies = 0
   let frames = 0
   let ended = false
   const h = await mountSidebar(t, agent.id, projection!.presetId, { projection, transport: {
@@ -213,7 +209,9 @@ test('Better Sidebar → Connection → Typert → Mesh v2 → reviewed Git inte
       const { method, payload } = await request.clone().json()
       endpoints.push(method)
       if (payload.args.action) commands.push(payload.args.action.type)
-      return transport.fetch(request, owner)
+      const response = await transport.fetch(request, owner)
+      replies++
+      return response
     },
     async *openStream(endpoint: string, payload: unknown, signal: AbortSignal, uplink: AsyncIterable<unknown>) {
       endpoints.push(endpoint)
@@ -225,22 +223,46 @@ test('Better Sidebar → Connection → Typert → Mesh v2 → reviewed Git inte
       ended = true
     },
   } })
+  // Real model selection and Session persistence can outlive the click's React batch.
+  async function settled(expectedReplies: number, ready: () => boolean) {
+    const deadline = Date.now() + 15000
+    while (replies < expectedReplies || h.text().includes('处理中') || !ready()) {
+      assert.doesNotMatch(h.text(), /加载失败|操作失败/)
+      assert.ok(Date.now() < deadline, 'timed out waiting for response and stream update ' + expectedReplies)
+      await act(async () => { await delay(20) })
+    }
+  }
+  await settled(1, () => frames > 0)
   assert.deepEqual(endpoints.sort(), ['dsh-atn/getSnapshot', 'dsh-atn/subscribe'])
-  assert.ok(frames > 0)
+  return { h, commands, endpoints, settled, frames: () => frames, ended: () => ended }
+}
+
+test('Better Sidebar → Connection → Typert → Mesh v2 → reviewed Git integration and stop', sidebar, async t => {
+  const k = await host(t)
+  const { ctx, repo, run, agent } = k
+  const base = git(repo, 'rev-parse', 'HEAD')
+  assert.equal(run.snapshot().route.mode, 'mesh')
+  assert.equal(run.snapshot().route.autoRouted, true)
+  const worker = await reviewedBranch(k)
+  const ref = 'refs/mesh/wire/integration'
+  assert.equal(git(repo, 'rev-parse', ref), base)
+  const { h, commands, endpoints, settled, frames } = await connect(t, k)
   await h.click('成员')
   await h.click('切换模型 ' + worker)
   h.input('模型', 'alternate')
   h.input('推理强度', 'high')
   h.input('原因', 'Review')
-  const initialFrames = frames
+  const initialFrames = frames()
   await h.click('应用模型')
+  await settled(2, () => h.text().includes('alternate · high'))
   assert.deepEqual(run.kernel.roster.get(worker).route, { model: 'alternate', effort: 'high' })
-  assert.ok(frames > initialFrames)
+  assert.ok(frames() > initialFrames)
   assert.match(h.text(), /alternate · high/)
   await h.click('工作区')
   await h.click('批准合并 ' + worker)
   assert.equal(git(repo, 'rev-parse', ref), base)
   await h.click('确认合并')
+  await settled(3, () => h.text().includes('merged'))
   assert.notEqual(git(repo, 'rev-parse', ref), base)
   assert.equal(git(repo, 'show', ref + ':edit.txt'), 'verified edit')
   assert.equal(git(repo, 'rev-parse', 'HEAD'), base)
@@ -248,13 +270,24 @@ test('Better Sidebar → Connection → Typert → Mesh v2 → reviewed Git inte
   assert.match(h.text(), /merged/)
   await h.click('紧急停止')
   await h.click('确认停止全部')
+  await settled(4, () => h.text().includes('停止屏障已启用'))
   assert.ok(run.stopBarrierActive)
   assert.match(h.text(), /停止屏障已启用/)
   assert.deepEqual(commands, ['switchModel', 'approveMerge', 'stopAll'])
   assert.equal(endpoints.filter(name => name === 'dsh-atn/executeControl').length, 3)
+  await assert.rejects(ctx.agentPresets.select(agent, 'standard'), { code: 'agent-preset/locked' })
+  await h.hide()
+})
+
+test('an allowed pre-turn preset switch ends the Gateway stream before the client list refreshes', sidebar, async t => {
+  const k = await host(t)
+  const { ctx, agent } = k
+  const { h, ended } = await connect(t, k)
+  assert.match(h.text(), /紧急停止/)
+  assert.equal(ended(), false)
   // Keep the list stale until the Gateway itself has ended the active stream.
   await act(async () => { await ctx.agentPresets.select(agent, 'standard') })
-  assert.equal(ended, true)
+  assert.equal(ended(), true)
   assert.match(h.text(), /锁定/)
   assert.doesNotMatch(h.text(), /Mission Control|紧急停止/)
   await h.changePreset('standard')
