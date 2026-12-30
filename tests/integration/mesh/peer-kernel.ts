@@ -103,6 +103,8 @@ export async function play(t: TestContext, { native = false, cold = false, scena
   ctx.on('session/event', (session, event) => {
     const name = names.get(session.id)!
     events.push({ name, type: event.type, at: ++tick })
+    // Revoke after C finishes its response, before DSH notifies the parent.
+    if (scenario === 'settlement-body' && name === C && event.type === 'turn/end') grant.abort()
     if (event.type === 'tool/result') {
       const { message, meta } = event.data
       if (scenario === 'history' && name === A && JSON.stringify(message.content).includes(body)) grant.abort()
@@ -180,6 +182,7 @@ export async function play(t: TestContext, { native = false, cold = false, scena
       }
     },
   } satisfies MeshPolicy<Agent>
+  let childSettlement: Promise<unknown> | undefined
   const mesh = new MeshRuntime<Agent>({
     resolveName: async (caller, name, signal) => {
       if (scenario === 'cancel' && names.get(caller.id) === B) {
@@ -193,6 +196,7 @@ export async function play(t: TestContext, { native = false, cold = false, scena
       const child = await ctx.subagents.startActivation({
         provider: 'spawn', parent, label, signal, maxDepth, prompt: prompt as never, delivery: 'parent',
       })
+      if (scenario === 'settlement-body' && names.get(parent.id) === A) childSettlement = child.result
       child.result.catch(error => errors.push(String(error)))
       return child
     },
@@ -266,6 +270,8 @@ export async function play(t: TestContext, { native = false, cold = false, scena
         return open()
       }
       if (step === 2 && input.includes(body)) return invite('Check the loader independently.')
+      // Keep A live until C's native settlement has had a chance to reach its inbox.
+      if (childSettlement) await childSettlement
     }
     if (name === B) {
       if (step === 0) {

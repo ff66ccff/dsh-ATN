@@ -46,10 +46,12 @@ export async function observerHost(t: TestContext, mode: 'production' | 'unbound
     assert.equal(require(`@deepseek-ai/dsh-${name}/package.json`).version, '0.4.1-alpha.1', name)
   }
   const scratch = await mkdtemp(join(tmpdir(), 'mesh-observer-'))
-  t.after(() => rm(scratch, { recursive: true, force: true }))
-  const kernel = await bootKernel(scratch, { presets: true })
+  let kernel: Awaited<ReturnType<typeof bootKernel>> | undefined
+  t.after(async () => {
+    try { await kernel?.ctx.fiber.dispose() } finally { await rm(scratch, { recursive: true, force: true }) }
+  })
+  kernel = await bootKernel(scratch, { presets: true })
   const { ctx } = kernel
-  t.after(async () => { await ctx.fiber.dispose() })
   await ctx.agentPresets.register({ id: 'autonomous-mesh', plugins: [] })
   const agent = await createHostAgent(kernel, target.sessionId, 'standard')
   await ctx.agentPresets.select(agent, 'autonomous-mesh')

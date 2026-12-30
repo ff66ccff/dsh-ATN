@@ -265,7 +265,11 @@ export async function boot(t: TestContext) {
     for (const entry of await readdir(root, { recursive: true, withFileTypes: true })) {
       if (entry.isFile()) {
         const path = join(entry.parentPath, entry.name)
-        files[path] = await readFile(path, 'utf8')
+        const contents = await readFile(path, 'utf8')
+        // DSH uses an empty lease file on POSIX and a semaphore on Windows.
+        // Keep any unexpected bytes or additional files observable.
+        if (entry.name === 'session.lock' && contents === '') continue
+        files[path] = contents
       }
     }
     const history = await session.readEvents()
