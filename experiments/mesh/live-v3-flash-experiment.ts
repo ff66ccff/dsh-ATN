@@ -83,13 +83,13 @@ export function scoreCell<T>(artifact: T, checks: readonly ((artifact: T) => boo
 }
 
 // Never inspect headers, URL, request body or response body. A second transport attempt is denied.
-export function onePost(send: typeof fetch, marker?: string) {
+export function onePost(send: typeof fetch, marker?: string | null) {
   const gate = {
     status: null as number | null, sent: 0, blocked: 0,
     fetch: (async (input, init) => {
       const method = init?.method ?? (input instanceof Request ? input.method : 'GET')
       if (method.toUpperCase() !== 'POST') return send(input, init)
-      if (gate.sent) { gate.blocked++; throw Error('replay-blocked') }
+      if (marker === null || gate.sent) { gate.blocked++; throw Error('replay-blocked') }
       if (marker) {
         try { writeFileSync(marker, '', { flag: 'wx' }) }
         catch { writeFileSync(marker + '.blocked', '1'); throw Error('replay-blocked') }
@@ -114,6 +114,7 @@ const user = (text: string): GenerateOptions['messages'][number] => ({ role: 'us
 async function exchange(llm: Runtime, route: Route, maxTokens: number, messages: GenerateOptions['messages'],
   tools: GenerateOptions['tools'], signal: AbortSignal) {
   const prepared = await llm.prepareCall({ ...route, maxTokens }, signal)
+  signal.throwIfAborted()
   const c = prepared.config
   if (c.model !== route.model || c.provider !== route.provider || c.maxTokens !== maxTokens) throw Error('route-drift')
   let text = '', delta = '', finish = '', code: string | null = null, status: number | null = null
@@ -137,7 +138,8 @@ async function exchange(llm: Runtime, route: Route, maxTokens: number, messages:
 // guard there without editing the plugin or looking at its IPC payload.
 let activeMarker: string | undefined
 if (process.versions.bun && process.env.MESH_POST_MARKER) {
-  globalThis.fetch = onePost(globalThis.fetch, process.env.MESH_POST_MARKER).fetch
+  const marker = process.env.MESH_POST_MARKER
+  globalThis.fetch = onePost(globalThis.fetch, marker === 'disabled' ? null : marker).fetch
 }
 async function watchFreeWorker() {
   const cp: typeof import('node:child_process') = createRequire(import.meta.url)('node:child_process')
@@ -146,7 +148,7 @@ async function watchFreeWorker() {
       const [, argv, options] = args
       if (Array.isArray(argv) && /[/\\]free-http-worker\.js$/.test(argv.at(-1))) {
         args[1] = ['--preload', import.meta.filename, ...argv]
-        args[2] = { ...options, env: { ...options.env, MESH_POST_MARKER: activeMarker ?? join(root, 'smoke.lock') } }
+        args[2] = { ...options, env: { ...options.env, MESH_POST_MARKER: activeMarker ?? 'disabled' } }
       }
       return Reflect.apply(target, self, args)
     },
@@ -161,7 +163,7 @@ async function guarded<T>(timeoutMs: number, run: (signal: AbortSignal) => Promi
   activeMarker = marker
   const gate = onePost(original, marker)
   function counts() {
-    if (marker && existsSync(marker)) return { posts: 1, blocked: Number(existsSync(marker + '.blocked')),
+    if (marker && existsSync(marker)) return { posts: 1, blocked: gate.blocked + Number(existsSync(marker + '.blocked')),
       status: Number(readFileSync(marker, 'utf8')) || null }
     return { posts: gate.sent, blocked: gate.blocked, status: gate.status }
   }
@@ -169,8 +171,9 @@ async function guarded<T>(timeoutMs: number, run: (signal: AbortSignal) => Promi
   const signal = AbortSignal.timeout(timeoutMs)
   const started = performance.now()
   try {
-    const result = await Promise.race([run(signal), new Promise<never>((_, reject) =>
-      signal.addEventListener('abort', () => reject(Error('timeout')), { once: true }))])
+    const timeout = new Promise<never>((_, reject) =>
+      signal.addEventListener('abort', () => reject(Error('timeout')), { once: true }))
+    const result = await Promise.race([run(signal), timeout])
     return { result, code: null, ...counts(), ms: Math.round(performance.now() - started) }
   } catch (error) {
     const f = failure(error)
