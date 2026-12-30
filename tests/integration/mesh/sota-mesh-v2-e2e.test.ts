@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test, { type TestContext } from 'node:test'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createRequire } from 'node:module'
@@ -66,7 +66,7 @@ async function setup(t: TestContext, config: MeshOptions = {}, options: RunOptio
     materials: new Map([['manifest@1', 'verified fixture']]), write: true, ...options,
   })
   const owner = ctx.connection.createPeer({ principal: { kind: 'owner' } })
-  const proof = { workspaceId: 'workspace', cwd: repo, rootId: 'root', runId: 'fixture',
+  const proof = { workspaceId: 'workspace', cwd: realpathSync.native(repo), rootId: 'root', runId: 'fixture',
     sessions: new Set<string>(['root']), loginEpoch: 1, grantEpoch: 1, origin: 'local' as 'local' | 'remote' }
   const epochs = { loginEpoch: 1, grantEpoch: 1 }
   ctx.provide('meshV2Authority', { connectionOf: peer => peer === owner ? proof : undefined, currentEpochs: () => epochs })
