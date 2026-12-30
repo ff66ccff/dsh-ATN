@@ -110,3 +110,52 @@ test('topology feedback ranks visible available peers within the adaptive degree
   kernel.executeControlAction(scope, { kind: 'retire', id: 'd' })
   assert.deepEqual(kernel.getMissionControlSnapshot(scope).peers, ['b', 'c'])
 })
+
+test('a revoked pointer cannot mask another valid wake and a hidden author cannot leak a thread parent', () => {
+  const kernel = new SotaMeshKernel({ ...policy, authorize: (_, __, id) => id !== 'hidden',
+    canWake: (_, pointer) => pointer !== 'denied' })
+  kernel.roster.spawn('a', 'chat-a', route)
+  kernel.roster.start('a')
+  kernel.roster.sleep('a')
+  kernel.tasks.create('one')
+  for (const id of ['denied', 'allowed']) {
+    kernel.tasks.create(id, ['one'])
+    kernel.watchTask('a', id)
+  }
+  kernel.tasks.claim('one', 'b', 0)
+  kernel.tasks.start('one', 'b', 1)
+  kernel.tasks.submit('one', 'b', 2, [{ id: 'proof', version: '1' }])
+  kernel.tasks.verify('one', 'reviewer', 3)
+  assert.deepEqual(kernel.processWakes(), ['a'])
+  kernel.board.define('dev', ['a', 'hidden'])
+  const parent = kernel.board.post('hidden', { topic: 'dev', text: 'context' })
+  kernel.board.post('a', { topic: 'dev', parent: parent.id, text: 'reply' })
+  assert.equal(JSON.stringify(kernel.getMissionControlSnapshot(scope)).includes(parent.id), false)
+})
+
+test('a budget limit is observable even when the host has no delivery transport', async () => {
+  const { ResourceLedger } = await import('../../../../src/mesh/ledger/index.ts')
+  const limits = { tokens: 5, requests: 1, derivations: 0, childSlots: 0, externalCost: 0 }
+  const ledger = new ResourceLedger({ limits })
+  ledger.reserve({ scope: { treeId: 'root', actorId: 'a', runId: 'run' },
+    operationId: 'model', kind: 'model.request', payload: {}, upperBound: limits })
+  const kernel = new SotaMeshKernel({ ...policy, authorize: () => true, ledger })
+  assert.equal(kernel.inspect()[0].kind, 'stop-barrier')
+  assert.deepEqual(kernel.getMissionControlSnapshot(scope).budget?.held, limits)
+})
+
+test('mission control filters workspace rows and stopAll fences outstanding leases even before spawn', () => {
+  const kernel = new SotaMeshKernel({ ...policy, authorize: (_, __, id) => id !== 'hidden',
+    workspace: { repo: process.cwd() } })
+  const work = kernel.workspaces!
+  work.createWorkspace('a', 'inherit')
+  work.createWorkspace('hidden', 'inherit')
+  work.acquire('a', ['pkg-a/**'])
+  work.acquire('hidden', ['pkg-b/**'])
+  const view = kernel.getMissionControlSnapshot(scope)
+  assert.deepEqual(view.workspaces.map(row => row.id), ['a'])
+  assert.equal(JSON.stringify(view).includes(process.cwd()), false)
+  kernel.executeControlAction(scope, { kind: 'stopAll' })
+  assert.throws(() => work.authorizeWrite('a', 'pkg-a/file'))
+  assert.throws(() => work.authorizeWrite('hidden', 'pkg-b/file'))
+})

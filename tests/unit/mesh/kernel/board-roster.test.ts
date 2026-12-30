@@ -86,3 +86,33 @@ test('fork has an independent conversation, sleeping has zero calls and route ch
   assert.equal(roster.fail('b').state, 'failed')
   assert.throws(() => roster.start('b'))
 })
+
+test('embedded JSON evidence uses the same ownership checks, including decoded tags and invalid ranges', () => {
+  const wakes = new WakeQueue()
+  const board = new SharedBoard({ owns, wakes })
+  board.define('dev', ['a', 'b'])
+  board.subscribe('b', 'dev')
+  const denied = [{ id: 'absent', version: 'v1' }]
+  for (const text of [JSON.stringify({ refs: denied }), JSON.stringify({ arguments: JSON.stringify({ refs: denied }) }),
+    JSON.stringify({ refs: [{ ...refs[0], start: 2, end: 1 }] }), '[source:missing]']) {
+    assert.throws(() => board.post('a', { topic: 'dev', text }), /evidence-not-owned/)
+  }
+  assert.deepEqual(board.replay('b'), [])
+  assert.deepEqual(wakes.take(), [])
+  const post = board.post('a', { topic: 'dev', text: JSON.stringify({ refs }) })
+  assert.deepEqual(post.refs, refs)
+})
+
+test('quota and capacity pressure use an allowed replacement without losing the task or conversation', () => {
+  const roster = new Roster({ allowRoute: (_, r) => r.model !== 'blocked' })
+  roster.spawn('a', 'chat', route)
+  roster.start('a')
+  roster.assign('a', 'one')
+  const blocked = { ...route, model: 'blocked' }
+  const cheap = { model: 'cheap', effort: 'low' as const }
+  assert.throws(() => roster.reroute('a', [blocked], 'capacity'), /route-denied/)
+  assert.deepEqual(roster.audit(), [])
+  const worker = roster.reroute('a', [blocked, cheap], 'quota')
+  assert.deepEqual([worker.route, worker.task, worker.conversationId], [cheap, 'one', 'chat'])
+  assert.equal(roster.audit()[0].reason, 'quota')
+})

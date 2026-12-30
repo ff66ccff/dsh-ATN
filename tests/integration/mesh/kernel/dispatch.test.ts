@@ -67,3 +67,22 @@ test('interruption after WAL claim stays uncertain until host proof, never autom
   assert.equal((await wal.query(scope)).length, 2)
   assert.equal(ledger.snapshot().spent.requests, 2)
 })
+
+test('recipient authorization is refreshed after delivery and before each durable read or acknowledgment', async t => {
+  const dir = mkdtempSync(join(import.meta.dirname, 'wal-'))
+  const wal = await ReceiptWal.create(join(dir, 'journal'), () => true)
+  t.after(async () => { await wal.close(); rmSync(dir, { recursive: true, force: true }) })
+  let allowed = true
+  const ledger = new ResourceLedger({ limits })
+  const dispatch = await ReceiptDispatch.connect({ scope, wal, ledger, deliver: () => 'delivered',
+    canReceive: (actor, key) => allowed && actor === 'b' && !!key })
+  const { key } = await dispatch.send(msg)
+  allowed = false
+  await assert.rejects(dispatch.mark('b', key, 'read'), /forbidden/)
+  assert.equal((await wal.query(scope))[0].state, 'accepted')
+  allowed = true
+  await dispatch.mark('b', key, 'read')
+  allowed = false
+  await assert.rejects(dispatch.mark('b', key, 'acknowledged'), /forbidden/)
+  assert.equal((await wal.query(scope))[0].state, 'opened')
+})

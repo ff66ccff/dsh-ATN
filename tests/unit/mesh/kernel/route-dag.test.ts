@@ -144,3 +144,26 @@ test('native Team bridge reconciles snapshots and stale graph commits never muta
   assert.throws(() => a.reconcile(), /cycle/)
   assert.deepEqual(a.list(), b.list())
 })
+
+test('reconciliation refuses impossible host state and a reentrant verifier cannot overwrite a newer revision', () => {
+  let native: TeamSnapshot = { revision: 0, tasks: [] }
+  const bridge: TeamTaskBridgePort = {
+    read: () => native,
+    compareAndSwap(_, next) { native = next; return true },
+  }
+  const dag = new TaskDag({ owns, bridge, verify: actor => {
+    if (actor === 'slow') dag.verify('one', 'other', 3)
+    return actor === 'slow'
+  } })
+  dag.create('one')
+  const clean = native
+  native = { revision: 2, tasks: native.tasks.map(t => ({ ...t, state: 'claimed', owner: null })) }
+  assert.throws(() => dag.reconcile(), /invalid-task/)
+  native = clean
+  dag.claim('one', 'a', 0)
+  dag.start('one', 'a', 1)
+  dag.submit('one', 'a', 2, refs)
+  assert.throws(() => dag.verify('one', 'slow', 3), /revision/)
+  assert.equal(dag.get('one').state, 'rejected')
+  assert.equal(dag.get('one').verifier, 'other')
+})
