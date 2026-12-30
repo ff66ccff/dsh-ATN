@@ -306,3 +306,79 @@ test('viewer cursors bind run and authorization generation and expose no hidden 
   allow = false
   assert.throws(() => db.readAuthorizedEventsSince('r', viewer, last.cursor), /unauthorized/)
 })
+
+test('invalidation retires derived evidence transitively without disturbing independent work', t => {
+  const { db, add, admit, plan, run, edge, verdict } = fixture(t)
+  for (const id of ['a', 'b', 'c', 'd', 'independent']) add(id)
+  edge('b', 'a', 1)
+  edge('c', 'b', 2)
+  edge('d', 'c', 3)
+  const build = (workId: string, version: number) => {
+    admit(plan(workId, workId, { max: { ...cost, tokens: 3 } }))
+    db.markDispatching(workId)
+    db.settleAttempt(workId, { ...cost, tokens: 3 }, [{ ...candidate, workId, version }])
+    verdict('checked', version)
+    verdict('integrated', version)
+  }
+  build('a', 1)
+  verdict('accepted', 1)
+  build('b', 2)
+  verdict('accepted', 2)
+  build('c', 3)
+  db.invalidateArtifact('r', 'patch', 1, run().rev, run().epoch)
+  assert.throws(() => verdict('accepted', 3), /stale-artifact/)
+  assert.equal(db.getWork('r', 'b').state, 'blocked')
+  assert.equal(db.getWork('r', 'c').state, 'blocked')
+  assert.equal(db.getWork('r', 'd').state, 'blocked')
+  assert.equal(db.getWork('r', 'independent').state, 'ready')
+  assert.equal(db.getArtifact('r', 'patch', 2).status, 'accepted')
+  assert.deepEqual(run().settled, { tokens: 9, microUsd: 9, requests: 3 })
+})
+
+test('invalidating a historical failed candidate cannot reopen its accepted replacement', t => {
+  const { db, add, admit, plan, run, verdict } = fixture(t)
+  add('a')
+  for (const version of [1, 2]) {
+    const attemptId = 'attempt-' + version
+    admit(plan('a', attemptId))
+    db.markDispatching(attemptId)
+    db.settleAttempt(attemptId, cost, [{ ...candidate, version }])
+    if (version === 1) verdict('failed_check')
+  }
+  verdict('checked', 2)
+  verdict('integrated', 2)
+  verdict('accepted', 2)
+  db.invalidateArtifact('r', 'patch', 1, run().rev, run().epoch)
+  assert.equal(db.getWork('r', 'a').state, 'accepted')
+  db.setRunState('r', 'completed', run().rev, run().epoch)
+  assert.equal(run().state, 'completed')
+})
+
+test('dispatch authorization can check the persisted operation against the host flush record', t => {
+  const { db, add, admit, plan } = fixture(t, req =>
+    req.action !== 'dispatch' || ('opId' in req && req.opId === 'op-flushed'))
+  add('a')
+  add('b')
+  admit(plan('a', 'pending'))
+  assert.throws(() => db.markDispatching('pending'), /unauthorized/)
+  admit(plan('b', 'flushed'))
+  db.markDispatching('flushed')
+  assert.equal(db.getAttempt('flushed').state, 'dispatching')
+})
+
+test('whole work group is reserved together, replay binds the exact digest and versions', t => {
+  const { db, add, plan, admit, run } = fixture(t)
+  add('a', { writes: [{ path: 'first' }] })
+  add('b', { writes: [{ path: 'second' }] })
+  const work = ['a', 'b'].map(workId => ({ workId, rev: 1 }))
+  const both = plan('a', 'x', { work })
+  admit(both)
+  assert.equal(db.getWork('r', 'a').claim, 'x')
+  assert.equal(db.getWork('r', 'b').claim, 'x')
+  assert.throws(() => admit({ ...both, payloadDigest: both.payloadDigest + ' ' }), /op-id-conflict/)
+  assert.throws(() => admit({ ...both, work: [work[0]] }), /op-id-conflict/)
+  db.releaseHold('x')
+  assert.equal(db.getWork('r', 'a').claim, null)
+  assert.equal(db.getWork('r', 'b').claim, null)
+  assert.deepEqual(run().held, zero)
+})
