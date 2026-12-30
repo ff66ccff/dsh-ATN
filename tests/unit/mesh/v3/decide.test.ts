@@ -420,3 +420,33 @@ test('stable deadline/path priority, deduplication, 32-plan hard cap and measure
   const duplicate = snapshot({ actions: [base, action('a'), action('z', { workKey: 'a' })] })
   assert.equal(decide(duplicate, policy).evaluated, 2)
 })
+
+test('malformed certificate witnesses are rejected without crashing the verifier', () => {
+  const { certificate } = solveDinkelbachOptimal(fleet)
+  for (const change of [
+    { margins: [undefined, r(-1, 5)] }, { policy: undefined }, { shadowPrice: { n: 0n, d: 0n } },
+    { T: { n: 0n, d: 0n } },
+  ]) {
+    const malformed = { ...certificate, ...change } as unknown as typeof certificate
+    assert.equal(verifyOptimalityCertificate(fleet, malformed), false)
+  }
+})
+
+test('incomplete host inputs fail closed and only explicitly optional evidence may be omitted', () => {
+  for (const key of ['allowedRoutes', 'minPassByClass', 'maxMissByRisk', 'maxRequests', 'maxMicros', 'maxTokens']) {
+    assert.equal(decide(snapshot(), { ...policy, [key]: undefined }).reason, 'blocked')
+  }
+  assert.equal(selectEdgeTransport({ ...edge, essential: undefined, window: 9n } as unknown as typeof edge), null)
+  assert.equal(selectEdgeTransport({ ...edge, essential: false, retainValue: r(101) })?.mode, 'push_full')
+})
+
+test('wait must leave time for both the action and joint continuation after wakeup', () => {
+  const wait = action('w', { tier: 'host', stage: 'wait', wakeAt: 95, newMax: budget() })
+  const s = snapshot({ actions: [wait], forecast: () => forecast(0, { criticalPath: 1 }) })
+  assert.equal(decide(s, policy).reason, 'blocked')
+})
+
+test('fractional repetition estimates cannot substitute for a hard bound', () => {
+  assert.throws(() => selectEdgeTransport({ ...edge, l: r(3, 2) }))
+  assert.equal(selectEdgeTransport({ ...edge, l: r(3, 2), maxReads: 2n, budget: 150n })?.mode, 'host_deref_ref')
+})
