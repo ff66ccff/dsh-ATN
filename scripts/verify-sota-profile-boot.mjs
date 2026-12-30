@@ -8,7 +8,7 @@ import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import dgram from 'node:dgram'
 import { existsSync } from 'node:fs'
-import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { copyFile, cp, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { createRequire, syncBuiltinESMExports } from 'node:module'
 import { Server, Socket } from 'node:net'
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
@@ -21,10 +21,18 @@ const sidebar = '0.37.0'
 const bundles = ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', 'dsh-better-sidebar', 'dsh-atn']
 const rows = ['atn', 'preset-atn', 'cce', 'preset-cce', 'vaf', 'preset-vaf', 'better-sidebar']
 const legacy = ['atn', 'cce', 'vaf']
-const presets = [...legacy, 'mesh-v2', 'atn-mesh']
-const projection = 'dsh-atn:mesh-v2'
-const endpoints = ['dsh-atn/getSnapshot', 'dsh-atn/executeControl', 'dsh-atn/subscribe', 'dsh-atn/mesh-v2']
-const entries = ['.', './mesh', './conformance/mesh/v2', './conformance/mesh', './client']
+const modes = {
+  default: { presets: legacy, projections: [], endpoints: [] },
+  v2: { presets: [...legacy, 'mesh-v2', 'atn-mesh'], projections: ['dsh-atn:mesh-v2'],
+    endpoints: ['dsh-atn/getSnapshot', 'dsh-atn/executeControl', 'dsh-atn/subscribe', 'dsh-atn/mesh-v2'] },
+  v3: { presets: [...legacy, 'mesh-v3'], projections: ['dsh-atn:mesh-v3'],
+    endpoints: ['meshv3/snapshot', 'meshv3/subscribe', 'meshv3/control'] },
+}
+const presets = [...new Set(Object.values(modes).flatMap(mode => mode.presets))]
+const projections = Object.values(modes).flatMap(mode => mode.projections)
+const endpoints = Object.values(modes).flatMap(mode => mode.endpoints)
+const entries = ['.', './mesh', './v3', './conformance/mesh/v3', './conformance/mesh/v2', './conformance/mesh', './client']
+const tabs = ['atn-network', 'cce-mesh', 'vaf-control-plane', 'dsh-atn:mesh', 'dsh-atn:mesh-v3']
 const readJson = async path => JSON.parse(await readFile(path, 'utf8'))
 const sha256 = async path => createHash('sha256').update(await readFile(path)).digest('hex')
 
@@ -49,6 +57,7 @@ export function isolatedEnv(dir, parent = process.env) {
     ...env, HOME: home, USERPROFILE: home, DSH_HOME: join(home, 'dsh'),
     APPDATA: join(home, 'roaming'), LOCALAPPDATA: join(home, 'local'),
     TMPDIR: home, TEMP: home, TMP: home, DSH_TELEMETRY_DISABLED: '1',
+    npm_config_logs_dir: join(dir, 'npm-logs'),
   }
 }
 
@@ -67,32 +76,56 @@ export function assertPacked(pack, manifest) {
   }
 }
 
-export function assertBoot(result, enabled) {
-  assert.equal(result.runtime, dsh)
-  assert.deepEqual(result.started, bundles)
-  assert.deepEqual(result.skipped, [])
-  assert.ok(result.enabledEntries >= rows.length)
-  assert.deepEqual(result.inactiveEntries, [])
+export function assertV3Exports(api, suite) {
+  for (const name of ['installMeshV3', 'NativeMeshV3', 'MeshV3Controls']) assert.equal(typeof api[name], 'function')
+  assert.equal(typeof suite.runMeshV3Conformance, 'function')
+  assert.equal(typeof suite.checkMeshV3, 'function')
+  assert.deepEqual(suite.meshV3Cases, ['checklist', 'accounting', 'routing', 'partition', 'transport', 'cutoffs',
+    'waiting', 'writes', 'evidence', 'quarantine', 'sidebar', 'boundary'])
+  return suite.meshV3Cases
+}
+
+export function meshOverlay(mode, cwd) {
+  if (mode === 'default') return []
+  if (mode === 'v2') return [{ id: 'atn', config: { enableMeshV2: true } }]
+  assert.equal(mode, 'v3')
+  const database = resolve(cwd, 'mesh-v3.sqlite')
+  assert.ok(!existsSync(database), 'expected fresh SQLite target')
+  return [{ id: 'atn', config: { enableMeshV3: true, meshV3: { database } } }]
+}
+
+function assertQuiescent(result) {
   assert.equal(result.outsideWrites, 0)
-  assert.equal(result.fibers.length, rows.length, 'bundle fiber count')
-  for (const id of rows) {
-    const row = result.fibers.find(row => row.id === id)
-    assert.ok(row?.state === 2 && row.disabled === false, 'inactive fiber ' + id)
-  }
-  assert.deepEqual(result.broken, [])
-  assert.deepEqual(result.presets, enabled ? presets : legacy)
-  assert.deepEqual(result.offered, enabled ? [...legacy, 'mesh-v2'] : legacy)
-  assert.deepEqual(result.projections, enabled ? [projection] : [])
-  assert.deepEqual(result.endpoints, enabled ? endpoints : [])
   assert.equal(result.modelCalls, 0)
   assert.equal(result.networkAttempts, 0)
   assert.equal(result.listening, 0)
   assert.deepEqual(result.remaining, [])
 }
 
+export function assertBoot(result, mode) {
+  const expected = modes[mode]
+  assert.equal(result.runtime, dsh)
+  assert.deepEqual(result.started, bundles)
+  assert.deepEqual(result.skipped, [])
+  assert.ok(result.enabledEntries >= rows.length)
+  assert.deepEqual(result.inactiveEntries, [])
+  assertQuiescent(result)
+  assert.equal(result.fibers.length, rows.length, 'bundle fiber count')
+  for (const id of rows) {
+    const row = result.fibers.find(row => row.id === id)
+    assert.ok(row?.state === 2 && row.disabled === false, 'inactive fiber ' + id)
+  }
+  assert.deepEqual(result.broken, [])
+  assert.deepEqual(result.presets, expected.presets)
+  assert.deepEqual(result.offered, expected.presets.filter(id => id !== 'atn-mesh'))
+  assert.deepEqual(result.projections, expected.projections)
+  assert.deepEqual(result.endpoints, expected.endpoints)
+  assert.equal(result.sqliteWal, mode === 'v3')
+}
+
 export function assertSidebar(result) {
   assert.equal(result.version, sidebar)
-  assert.deepEqual([...result.tabIds].sort(), ['atn-network', 'cce-mesh', 'dsh-atn:mesh', 'vaf-control-plane'])
+  assert.deepEqual([...result.tabIds].sort(), [...tabs].sort())
   assert.equal(result.rpcCalls, 0)
   assert.equal(result.modelCalls, 0)
   assert.equal(result.disposed, true)
@@ -158,14 +191,14 @@ async function readRuntime(ctx, profile, LlmRuntime) {
     }
   }
   const session = await ctx.sessionData.create('profile-boot-check', { cwd: process.cwd() })
-  let projections
+  let registered
   try {
-    const snapshot = ctx.sessionProjections.getProjections(session.readonlyView(), [projection])
+    const snapshot = ctx.sessionProjections.getProjections(session.readonlyView(), projections)
     if (snapshot.failure) throw new Error('projection failed')
-    projections = Object.keys(snapshot.values)
-    if (projections.length) {
+    registered = Object.keys(snapshot.values)
+    for (const projection of registered) {
       assert.equal(snapshot.meta[projection].registered, true)
-      assert.equal(snapshot.values[projection], null)
+      assert.deepEqual(snapshot.values[projection], projection === 'dsh-atn:mesh-v3' ? { available: false } : null)
       assert.equal(ctx.sessionProjections.summaryKeys().has(projection), false)
     }
   } finally { await session.close() }
@@ -179,6 +212,10 @@ async function readRuntime(ctx, profile, LlmRuntime) {
       const args = { sessionId: 'no-such-session' }
       if (method === 'executeControl') args.action = { type: 'stopAll' }
       if (method === 'mesh-v2') args.method = 'getSnapshot'
+      if (key === 'meshv3/subscribe') args.cursor = 'unbound'
+      if (key === 'meshv3/control') Object.assign(args, {
+        runId: 'unbound', expectedRev: 0, epoch: 0, opId: 'probe', type: 'stop', args: {},
+      })
       const request = { namespace, method, peer, args }
       try {
         if (method === 'subscribe') {
@@ -195,11 +232,11 @@ async function readRuntime(ctx, profile, LlmRuntime) {
     runtime: ctx.profileContext.runtimeVersion, started: ctx.profileContext.startedBundles,
     skipped: profile.skippedBundles.map(row => row.packageName), enabledEntries: enabled.length, inactiveEntries, fibers,
     presets: found, broken, offered: presets.filter(id => picker.presets.some(row => row.id === id)),
-    projections, endpoints: mounted,
+    projections: registered, endpoints: mounted,
   }
 }
 
-async function boot(enabled, LlmRuntime) {
+async function boot(mode, LlmRuntime) {
   const moduleDir = join(import.meta.dirname, 'node_modules')
   const { runProfile, INSTALL_ANCHOR } = await import(pathToFileURL(join(moduleDir, '@deepseek-ai/dsh/lib/profile-boot.js')))
   const { initProfile, resolveProfileDir, loadProfile } = await import('@deepseek-ai/dsh-app-boot')
@@ -215,33 +252,50 @@ async function boot(enabled, LlmRuntime) {
   }
   const overlay = ['web-runtime', 'harness-dev-context', 'remote-connection', 'modules', 'client-hmr',
     'hmr', 'desktop-product-telemetry', 'session-telemetry-otel'].map(id => ({ id, disabled: true }))
-  if (enabled) overlay.push({ id: 'atn', config: { enableMeshV2: true } })
+  overlay.push(...meshOverlay(mode, process.cwd()))
   const patch = resolve('offline.patch.yml')
   await writeFile(patch, JSON.stringify(overlay))
   const { ctx, shutdown } = await runProfile({
     profile: name, environment: createLaunchEnvironmentSnapshot([]), patchFiles: [patch],
     args: ['--no-open', '--host', '127.0.0.1', '--port', '0'],
   })
+  let result
   try {
-    return await readRuntime(ctx, profile, LlmRuntime)
+    assert.equal(!!ctx.get('meshV3'), mode === 'v3')
+    result = await readRuntime(ctx, profile, LlmRuntime)
   } finally {
     await shutdown.shutdown(0)
   }
+  const database = resolve('mesh-v3.sqlite')
+  const sqliteWal = existsSync(database)
+  if (sqliteWal) {
+    assert.equal(await realpath(database), database)
+    const { DatabaseSync } = await import('node:sqlite')
+    const db = new DatabaseSync(database, { readOnly: true })
+    try {
+      assert.equal(db.prepare('PRAGMA journal_mode').get().journal_mode, 'wal')
+      assert.equal(db.prepare('SELECT count(*) AS n FROM runs').get().n, 0)
+    } finally { db.close() }
+  }
+  return { ...result, sqliteWal }
 }
 
 // Load the published browser factory through the Harness module-table ABI. Only
 // slots, locale, connection, UI primitives and the session list use fixtures.
-async function registerClient() {
+async function registerClient(counters) {
   const { Context } = await import('@deepseek-ai/cordis')
   const { JSDOM } = await import('jsdom')
   const { createBetterSidebarService, createSidebarStore } = await import('./registry.mjs')
   const dom = new JSDOM('<!doctype html><html><head></head><body></body></html>')
   Object.assign(globalThis, { window: dom.window, document: dom.window.document })
   const ctx = new Context()
-  const service = createBetterSidebarService(createSidebarStore())
+  const store = createSidebarStore()
+  const service = createBetterSidebarService(store)
   const listeners = new Set()
-  const current = { projectionValues: { agentPreset: 'mesh-v2' } }
+  const byId = Object.fromEntries(legacy.map(agentPreset => [agentPreset, { projectionValues: { agentPreset } }]))
+  const noModel = () => { counters.modelCalls++; throw new Error('registration model call') }
   let rpcCalls = 0
+  const noRpc = () => { rpcCalls++; throw new Error('registration RPC') }
   try {
     const require = createRequire(import.meta.url)
     let plugin
@@ -256,18 +310,40 @@ async function registerClient() {
     ctx.provide('slots', { inject: (_key, callback) => ctx.effect(callback), register: () => () => {} })
     ctx.provide('locale', { register: () => () => {}, bind: () => key => key })
     ctx.provide('sessions', { list: {
-      getSnapshot: () => ({ byId: { current } }),
+      getSnapshot: () => ({ byId }),
       subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn) },
     } })
-    ctx.provide('connection', { rpc: { call() { rpcCalls++; throw new Error('registration RPC') } } })
+    ctx.provide('connection', { rpc: { call: noRpc, stream: noRpc } })
+    ctx.provide('remote:dsh-atn', { getSnapshot: noRpc, subscribe: noRpc, executeControl: noRpc })
+    ctx.provide('remote:meshv3', { snapshot: noRpc, subscribe: noRpc, control: noRpc })
+    ctx.provide('llm', { prepareCall: noModel, stream: noModel, listModels: noModel })
     const fiber = await ctx.plugin(plugin)
     assert.equal(fiber.state, 2)
+    assert.equal(service.getTabs().length, 3)
+    function addSession(agentPreset) {
+      byId[agentPreset] = { projectionValues: { agentPreset } }
+      for (const notify of [...listeners]) notify()
+    }
+    addSession('mesh-v2')
     const meshV2Tab = !!service.getTab('dsh-atn:mesh')
-    current.projectionValues.agentPreset = 'autonomous-mesh'
-    for (const notify of listeners) notify()
+    assert.ok(meshV2Tab)
+    assert.equal(service.getTab('dsh-atn:mesh-v3'), undefined)
+    addSession('mesh-v3')
+    const eligible = [...legacy, 'mesh-v2', 'mesh-v3']
+    for (const [index, id] of tabs.entries()) {
+      const tab = service.getTab(id)
+      for (const sessionId of [...eligible, 'missing']) {
+        assert.equal(tab.available(ctx, { sessionId }, store.getSnapshot().state), sessionId === eligible[index], id)
+      }
+    }
     const tabIds = service.getTabs().map(tab => tab.id)
+    delete byId['mesh-v2']
+    for (const notify of [...listeners]) notify()
+    const meshV3Tab = !!service.getTab('dsh-atn:mesh-v3')
+    assert.ok(meshV3Tab)
+    assert.equal(service.getTab('dsh-atn:mesh'), undefined)
     await fiber.dispose()
-    return { version: service.version, meshV2Tab, tabIds, rpcCalls,
+    return { version: service.version, meshV2Tab, meshV3Tab, tabIds, rpcCalls,
       disposed: service.getTabs().length === 0 && listeners.size === 0 }
   } finally {
     await ctx.fiber.dispose()
@@ -298,9 +374,14 @@ async function probe(mode) {
   const mesh = await import('dsh-atn/mesh')
   assert.equal(typeof plugin.default, 'function')
   assert.equal(typeof mesh.installMeshV2, 'function')
+  const suite = await import('dsh-atn/conformance/mesh/v3')
+  const meshV3Cases = assertV3Exports(await import('dsh-atn/v3'), suite)
+  for (const name of meshV3Cases) {
+    assert.equal(typeof suite['assert' + name[0].toUpperCase() + name.slice(1)], 'function')
+  }
   assert.equal(typeof (await import('dsh-atn/conformance/mesh/v2')).runMeshV2Conformance, 'function')
   assert.equal(typeof (await import('dsh-atn/conformance/mesh')).runMeshConformance, 'function')
-  const result = mode === 'client' ? await registerClient() : await boot(mode === 'enabled', LlmRuntime)
+  const result = mode === 'client' ? { ...await registerClient(counters), meshV3Cases } : await boot(mode, LlmRuntime)
   // Drain close callbacks. The parent also requires natural child exit with the
   // result marker. A forced DSH timeout exit cannot masquerade as success.
   await new Promise(done => process.once('beforeExit', done))
@@ -309,17 +390,24 @@ async function probe(mode) {
     listening: servers.filter(server => server.listening).length, remaining }
 }
 
-// npm run verify:sidebar writes .scratch and .artifacts relative to cwd.
-// Give it a disposable checkout view and leave the supplied provider read-only.
-async function sidebarCheck(dir, npm, provider) {
-  const cwd = join(dir, 'contract')
+// Both builds clean lib. Keep them and the sidebar contract's generated files
+// under this run, without copying any checkout configuration or user profiles.
+export async function buildView(dir) {
+  const cwd = join(dir, 'project')
   await mkdir(join(cwd, 'scripts'), { recursive: true })
-  for (const file of ['package.json', 'package-lock.json', 'scripts/sidebar-compatibility.mjs',
-    'scripts/verify-sidebar-contract.mjs', 'scripts/verify-sidebar-registry.mjs']) {
+  for (const file of ['package.json', 'package-lock.json', 'tsconfig.json', 'tsconfig.build.json',
+    'README.md', 'CHANGELOG.md', 'LICENSE', 'NOTICE', 'cordis.patch.yml',
+    'scripts/clean-build.mjs', 'scripts/build-client.mjs', 'scripts/verify-packaged.mjs',
+    'scripts/sidebar-compatibility.mjs', 'scripts/verify-sidebar-contract.mjs', 'scripts/verify-sidebar-registry.mjs']) {
     await copyFile(file, join(cwd, file))
   }
-  for (const name of ['src', 'tests', 'node_modules']) await symlink(resolve(name), join(cwd, name), 'junction')
-  const { stdout } = await npm(['run', 'verify:sidebar'], cwd, { SIDEBAR_PACKAGE_DIR: provider })
+  for (const name of ['src', 'conformance']) await cp(name, join(cwd, name), { recursive: true })
+  for (const name of ['tests', 'node_modules']) await symlink(resolve(name), join(cwd, name), 'junction')
+  return cwd
+}
+
+async function sidebarCheck(npm, provider) {
+  const { stdout } = await npm(['run', 'verify:sidebar'], undefined, { SIDEBAR_PACKAGE_DIR: provider })
   const [prefix, json] = stdout.split('SIDEBAR_REAL_REGISTRY ')
   const contract = JSON.parse(prefix.slice(prefix.indexOf('{')))
   const registry = JSON.parse(json)
@@ -401,10 +489,12 @@ async function verify(dir, offline) {
   const manifest = await readJson('package.json')
   const env = isolatedEnv(dir)
   await mkdir(env.HOME)
+  const project = await buildView(dir)
   const [command, ...prefix] = npmCommand()
   const cache = process.env.npm_config_cache ??
-    (await run(command, [...prefix, 'config', 'get', 'cache'])).stdout.trim()
-  async function npm(args, cwd = process.cwd(), extra = {}) {
+    (await run(command, [...prefix, 'config', 'get', 'cache', '--logs-dir=' + env.npm_config_logs_dir,
+      '--no-update-notifier'], { windowsHide: true })).stdout.trim()
+  async function npm(args, cwd = project, extra = {}) {
     stage = 'npm ' + args.slice(0, args[0] === 'run' ? 2 : 1).join(' ')
     return run(command, [...prefix, ...args], {
       cwd, maxBuffer: 12 * 1024 * 1024, windowsHide: true, env: {
@@ -424,7 +514,7 @@ async function verify(dir, offline) {
   const hash = await sha256(tarball)
   const { stdout } = await npm(['run', 'verify:packaged'])
   const { contracts, passedContracts, vafMembers, vafToolMembers } = JSON.parse(stdout.slice(stdout.indexOf('{')))
-  const contract = await sidebarCheck(dir, npm, provider)
+  const contract = await sidebarCheck(npm, provider)
 
   const host = join(dir, 'host')
   await mkdir(host)
@@ -453,7 +543,7 @@ async function verify(dir, offline) {
   const worker = join(host, 'probe.mjs')
   await copyFile(import.meta.filename, worker)
   const results = {}
-  for (const mode of ['client', 'default', 'enabled']) {
+  for (const mode of ['client', ...Object.keys(modes)]) {
     stage = mode + ' probe'
     const cwd = join(host, mode)
     const workerEnv = isolatedEnv(cwd)
@@ -469,11 +559,8 @@ async function verify(dir, offline) {
     results[mode] = result
     if (mode === 'client') {
       assertSidebar(result)
-      assert.equal(result.outsideWrites, 0)
-      assert.equal(result.networkAttempts, 0)
-      assert.equal(result.listening, 0)
-      assert.deepEqual(result.remaining, [])
-    } else assertBoot(result, mode === 'enabled')
+      assertQuiescent(result)
+    } else assertBoot(result, mode)
   }
   return {
     node: process.version, npm: version, offline, tarball: pack.filename, sha256: hash, files: pack.files.length,
