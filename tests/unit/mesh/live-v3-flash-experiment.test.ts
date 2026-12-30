@@ -25,6 +25,9 @@ test('catalog projects only public fields, no preparation, exact Go before free 
   const hy = { ...rows[0], modelId: 'hy-4.1-flash' }
   assert.deepEqual(chooseRoute([free, ...rows]), route)
   assert.deepEqual(chooseRoute([...rows, hy]), { provider, model: hy.modelId })
+  const alias = { ...free, modelId: 'hy4-flash-free', displayName: 'Hy4.1 flash Free' }
+  assert.deepEqual(chooseRoute([free, alias]), { provider: alias.providerId, model: alias.modelId })
+  assert.equal(chooseRoute([{ ...alias, displayName: 'Hy4 flash Free' }]), null)
   assert.equal(chooseRoute([{ ...hy, modelId: 'hy-4.1-flash-lite' }]), null)
 })
 
