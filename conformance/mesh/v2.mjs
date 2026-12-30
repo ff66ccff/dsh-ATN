@@ -45,8 +45,7 @@ const cases = {
     assert.deepEqual(denied, allowed.map(() => null))
   },
   capabilities({ tierA, tierB }) {
-    for (const key of ['preStepRejection', 'modelStreamInterception', 'preToolDenialOrApproval',
-      'postToolBlockOrReplace', 'sessionProjections', 'typertControls', 'subagents', 'agentTeams']) {
+    for (const key of ['preStep', 'modelStream', 'preTool', 'postTool', 'batchAppend', 'projections', 'remoteControls']) {
       assert.equal(tierA[key], true, key)
     }
     assert.equal(tierB.wholeTurnAtomicRollback, false)

@@ -7,22 +7,16 @@ import { SessionId } from '@deepseek-ai/dsh-session'
 import type { SessionProjectionSummaryExcluded } from '@deepseek-ai/dsh-session-projection/types'
 import { Remote, TypertRemoteService, type PeerScope } from '@deepseek-ai/dsh-typert-protocol'
 import { z } from 'zod'
-import type { ControlAction, SotaMeshKernel } from '../kernel/index.ts'
+import type { ControlAction, Review } from '../kernel/index.ts'
 import type { MeshSettings } from '../preset.ts'
-import { createHostBridge, type HostCapabilityReport } from './host-bridge.ts'
-import { NativeRun, type RunOptions } from './native-run.ts'
+import { createHostBridge } from './host-bridge.ts'
+import { NativeRun, parseAlias, type RunOptions } from './native-run.ts'
 
 export const projectionKey = 'dsh-atn:mesh-v2'
 export const remoteResource = 'dsh-atn/mesh-v2'
 
 // Structural boundary shared with Mission Control without importing the client.
-export interface MeshMissionControlSnapshot extends ReturnType<SotaMeshKernel['getMissionControlSnapshot']> {
-  schemaVersion: 'mesh-v2.1'
-  sessionId: string
-  stopBarrierActive: boolean
-  capabilities: { tierA: Record<keyof HostCapabilityReport['tierA'], boolean>, tierB: HostCapabilityReport['tierB'] }
-}
-export type MeshMissionControlAction = ControlAction
+export interface MeshMissionControlSnapshot extends ReturnType<NativeRun['snapshot']> {}
 interface Epochs { grantEpoch: number, loginEpoch: number }
 interface Binding extends Epochs {
   origin: 'local' | 'remote' | 'api'
@@ -48,23 +42,46 @@ declare module '@deepseek-ai/dsh-session-projection/types' {
   }
 }
 
-const id = z.string().min(1).max(128)
-const actionSchema = z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.enum(['pause', 'resume', 'retire', 'wake', 'abortMerge']), id }),
-  z.strictObject({ kind: z.literal('switchModel'), id, route: z.strictObject({
-    model: id, effort: z.enum(['low', 'medium', 'high', 'max']) }) }),
-  z.strictObject({ kind: z.literal('overrideRoute'), mode: z.enum(['mesh', 'solo', 'auto']) }),
-  z.strictObject({ kind: z.literal('stopAll') }),
-  z.strictObject({ kind: z.literal('postBoard'), post: z.strictObject({
-    topic: id, parent: id.optional(), text: z.string().max(4096),
-    kind: z.enum(['claim', 'hypothesis', 'question']).optional(), audience: z.array(id).optional(),
-    refs: z.array(z.strictObject({ id, version: id, start: z.int().optional(), end: z.int().optional() })).max(4).optional(),
-  }) }),
-  z.strictObject({ kind: z.literal('approveMerge'), id, review: z.strictObject({
-    base: id, target: id, head: id, tree: z.string(), paths: z.array(z.string()), fence: id.optional(),
-    dirty: z.boolean(), conflicts: z.boolean(),
-  }) }),
+const id = z.string().trim().min(1).max(128)
+const actionSchema = z.discriminatedUnion('type', [
+  z.strictObject({ type: z.enum(['pause', 'resume', 'retire', 'wake']), actorId: id }),
+  z.strictObject({ type: z.enum(['approveMerge', 'abortMerge']), workspaceId: id }),
+  z.strictObject({ type: z.literal('switchModel'), actorId: id, model: id,
+    effort: z.enum(['low', 'medium', 'high', 'max']), reason: z.string().trim().min(1) }),
+  z.strictObject({ type: z.literal('overrideRoute'), mode: z.enum(['mesh', 'solo']) }),
+  z.strictObject({ type: z.literal('stopAll') }),
+  z.strictObject({ type: z.literal('postBoard'), channel: id, body: z.string().max(4096),
+    mentions: z.array(id).max(8), evidenceIds: z.array(id).max(4) }),
 ])
+export type MeshMissionControlAction = z.infer<typeof actionSchema>
+
+interface Reviewed {
+  run: NativeRun
+  loginEpoch: number
+  grantEpoch: number
+  reviews: Map<string, Review>
+}
+
+function toControl(input: MeshMissionControlAction, reviewed?: Map<string, Review>): ControlAction {
+  switch (input.type) {
+    case 'stopAll': return { kind: 'stopAll' }
+    case 'overrideRoute': return { kind: input.type, mode: input.mode }
+    case 'switchModel': return { kind: input.type, id: input.actorId, route: { model: input.model, effort: input.effort } }
+    case 'abortMerge': return { kind: input.type, id: input.workspaceId }
+    case 'approveMerge': {
+      const review = reviewed?.get(input.workspaceId)
+      if (!review) throw new Error('review-required')
+      reviewed!.delete(input.workspaceId)
+      return { kind: input.type, id: input.workspaceId, review }
+    }
+    case 'postBoard': {
+      const mentions = input.mentions.filter(name => !input.body.split(/\s+/).includes('@' + name))
+      const text = [...mentions.map(name => '@' + name), input.body].join(' ')
+      return { kind: input.type, post: { topic: input.channel, text, refs: input.evidenceIds.map(parseAlias) } }
+    }
+    default: return { kind: input.type, id: input.actorId }
+  }
+}
 
 function notification() {
   let resolve!: () => void
@@ -74,6 +91,7 @@ function notification() {
 
 class Controls extends TypertRemoteService {
   static inject = ['meshV2', 'sessions', 'remoteAccess']
+  private readonly reviewed = new WeakMap<PeerScope, Reviewed>()
   constructor(ctx: Context) { super(ctx, 'meshV2Controls', { namespace: 'dsh-atn' }) }
 
   private access(sessionId: string) {
@@ -102,9 +120,11 @@ class Controls extends TypertRemoteService {
   @Remote({ resources: { session: sessionId => SessionId(sessionId) } })
   getSnapshot(sessionId: string) {
     try {
-      const { run, recheck } = this.access(sessionId)
-      const view = run.snapshot()
+      const { run, recheck, loginEpoch, grantEpoch } = this.access(sessionId)
+      const reviews = new Map<string, Review>()
+      const view = run.snapshot('lead', reviews)
       recheck()
+      this.reviewed.set(this.ctx.invocation!.peer, { run, reviews, loginEpoch, grantEpoch })
       return view
     } catch { return null }
   }
@@ -112,8 +132,12 @@ class Controls extends TypertRemoteService {
   @Remote({ resources: { session: sessionId => SessionId(sessionId) } })
   async executeControl(sessionId: string, action: MeshMissionControlAction) {
     try {
-      const { run, recheck } = this.access(sessionId)
-      return await run.control(actionSchema.parse(action), recheck)
+      const { run, recheck, loginEpoch, grantEpoch } = this.access(sessionId)
+      const seen = this.reviewed.get(this.ctx.invocation!.peer)
+      const reviews = seen?.run === run && seen.loginEpoch === loginEpoch && seen.grantEpoch === grantEpoch
+        ? seen.reviews : undefined
+      const result = await run.control(toControl(actionSchema.parse(action), reviews), recheck)
+      return { ok: true, ...result }
     } catch { return null }
   }
 
@@ -237,7 +261,14 @@ export class NativeMesh {
       this.controls = true
       inner.effect(() => () => { this.controls = false })
     })
-    ctx.on('session/event', (session) => { this.notify(session.id) })
+    ctx.on('session/event', (session, event) => {
+      this.notify(session.id)
+      const run = this.runs.get(session.id)
+      if (run && event.type === 'agent-preset/selected' && event.data.agentPreset !== run.preset) {
+        this.runs.delete(session.id)
+        void run.close()
+      }
+    })
     ctx.on('agent/status', ({ agent, status }) => { if (status === 'idle') this.find(agent.id)?.idle(agent.id) })
     ctx.on('agent/disposed', ({ agent }) => {
       const run = this.runs.get(agent.id)

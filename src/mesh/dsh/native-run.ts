@@ -13,10 +13,10 @@ import { createCustodyGuard, type Claim } from '../custody/guard.ts'
 import { ResourceLedger, type ResourceUsage } from '../ledger/index.ts'
 import { ReceiptWal } from '../receipt-wal.ts'
 import { ReceiptDispatch, SotaMeshKernel, type ControlAction, type Handoff, type Intervention, type KernelOptions,
-  type ModelRoute, type MonitorEvent, type TaskEstimate, type TaskPolicy } from '../kernel/index.ts'
+  type ModelRoute, type MonitorEvent, type TaskEstimate, type TaskPolicy, type Review } from '../kernel/index.ts'
 import { boundedEstimate, selectSurface, type MeshSettings } from '../preset.ts'
 import { NativeTeam, type TaskAction } from './native-team.ts'
-import type { NativeMesh, MeshMissionControlSnapshot } from './native-wiring.ts'
+import type { NativeMesh } from './native-wiring.ts'
 
 export interface RunOptions {
   workspaceId?: string
@@ -43,7 +43,7 @@ const denied = 'evidence-not-owned'
 const requireLive = (ok: unknown) => { if (!ok) throw new Error('forbidden') }
 const text = (message: string) => [{ type: 'text' as const, text: message }]
 const claimKey = (ref: Claim) => JSON.stringify([ref.id, ref.version, ref.start, ref.end])
-function parseAlias(input: string): Claim {
+export function parseAlias(input: string): Claim {
   const [id, version, ...extra] = input.split('@')
   if (!id || !version || extra.length) throw new Error(denied)
   return { id, version }
@@ -56,7 +56,11 @@ export class NativeRun {
   readonly preset: string
   readonly kernel: SotaMeshKernel
   readonly team: NativeTeam
-  readonly alerts: Intervention[] = []
+  readonly alerts: (Intervention & { at: string })[] = []
+  private readonly postTimes = new Map<string, string>()
+  private readonly leasedPaths = new Map<string, string[]>()
+  private readonly merges = new Map<string, 'merged' | 'aborted'>()
+  private readonly refusals: { code: string, channel: string, actorId: string, at: string, detail: string }[] = []
   readonly members = new Map<string, { id: string, cwd: string }>()
   readonly wal: ReceiptWal
   readonly dispatch: ReceiptDispatch
@@ -172,15 +176,87 @@ export class NativeRun {
     return selectSurface(this.settings, this.remaining(), !!this.host.bridge.agentTeams?.isEnabled(this.root),
       this.options.write === true && this.permitted(actor, 'workspace', actor), this.preference)
   }
-  snapshot(actor = 'lead'): MeshMissionControlSnapshot {
+  private view(actor: string) {
     requireLive(this.live(this.root))
     this.kernel.tasks.reconcile()
-    const snapshot = this.kernel.getMissionControlSnapshot(this.actorScope(actor))
+    return this.kernel.getMissionControlSnapshot(this.actorScope(actor))
+  }
+
+  snapshot(actor = 'lead', reviews?: Map<string, Review>) {
+    const view = this.view(actor)
+    const now = new Date((this.options.now ?? Date.now)()).toISOString()
+    const choice = this.kernel.route(boundedEstimate(this.settings, this.remaining()))
     const { tierA, tierB } = this.host.bridge.capabilities
-    return { ...snapshot, schemaVersion: 'mesh-v2.1', sessionId: this.root.id,
-      stopBarrierActive: this.stopBarrierActive, capabilities: { tierA: { ...tierA,
-        agentTeams: !!this.host.bridge.agentTeams, subagents: !!this.host.bridge.subagents,
-        typertControls: this.host.controls }, tierB } }
+    const roster = view.roster.map(worker => {
+      const live = this.kernel.roster.get(worker.id)
+      const task = view.tasks.find(t => t.id === live.task)
+      const budget = view.budget && this.ledger.totalsAt({ treeId: this.root.id, runId: this.scope.runId, actorId: worker.id }).spent
+      return { actorId: worker.id, role: worker.id === 'lead' ? 'lead' : 'worker', state: worker.state,
+        model: worker.route.model, effort: worker.route.effort,
+        workspaceMode: view.workspaces.find(w => w.id === worker.id)?.mode ?? 'inherit' as const,
+        tokensUsed: budget?.tokens ?? 0, costUsd: budget ? budget.externalCost / 1e6 : null,
+        lastActiveAt: new Date(live.heartbeatMs).toISOString(), ...(task && { activeTaskId: task.id }) }
+    })
+    const edges = view.peers.map(to => ({ from: actor, to, weight: 1, active: true }))
+    const nodes = roster.map(w => ({ id: w.actorId, label: w.actorId, state: w.state,
+      degree: edges.filter(e => e.from === w.actorId || e.to === w.actorId).length }))
+    const tasks = view.tasks.map(row => {
+      const task = this.kernel.tasks.get(row.id)
+      return { id: row.id, title: row.id, status: row.state, revision: row.revision,
+        ...(row.owner && { assigneeId: row.owner }), blockedBy: [...row.blockedBy],
+        evidenceIds: task.evidence.filter(r => this.permitted(actor, 'evidence', r.id)).map(r => r.id + '@' + r.version),
+        verifierStatus: task.state === 'done' ? 'passed' as const : task.state === 'rejected' ? 'failed' as const : 'pending' as const,
+        ...(task.leaseUntil && { leaseExpiresAt: new Date(task.leaseUntil).toISOString() }) }
+    })
+    const board = view.board.map(post => ({
+      id: post.id, channel: post.topic, authorId: post.author, body: post.text,
+      ...(post.parent && { threadId: post.parent }), mentions: Array.from(post.text.matchAll(/(?:^|\s)@([\w-]+)/g), m => m[1]),
+      evidenceRefs: post.refs.map(ref => ({ receiptId: ref.id + '@' + ref.version, verified: this.owns(post.author, ref) })),
+      createdAt: this.postTimes.get(post.id) ?? '',
+    }))
+    const workspaces = view.workspaces.map(w => {
+      const member = this.members.get(this.session(w.id) ?? '')
+      const review = w.mode === 'inherit' ? undefined : this.kernel.workspaces!.inspectDiff(w.id)
+      if (review && !review.dirty && !review.conflicts && review.fence && review.paths.length) reviews?.set(w.id, review)
+      return { workspaceId: w.id, actorId: w.id, mode: w.mode, path: member?.cwd ?? '',
+        writeLeases: w.leaseUntil ? this.leasedPaths.get(w.id) ?? [] : [], dirtyFiles: Number(!!review?.dirty),
+        mergeState: review?.conflicts ? 'conflict' as const : review?.dirty ? 'dirty' as const
+          : this.merges.get(w.id) ?? (review?.paths.length ? 'pending_review' as const : 'clean' as const),
+        conflictFiles: review?.conflicts ? review.paths : [] }
+    })
+    const alerts = view.budget ? this.alerts.slice(-20).map((a, index) => ({
+      id: String(index), kind: a.cause === 'deadlock' ? 'deadlock' as const : a.cause === 'stalled' ? 'stall' as const
+        : a.cause === 'unacknowledged' ? 'unacked_handoff' as const : a.cause === 'storm' ? 'retry_storm' as const : 'budget_burn' as const,
+      severity: this.stopBarrierActive ? 'critical' as const : 'warn' as const, message: a.cause, suggestedAction: a.kind, at: a.at,
+    })) : []
+    return { schemaVersion: 'mesh-v2.1' as const, sessionId: String(this.root.id), presetId: this.preset, authorized: true,
+      generatedAt: now, route: { mode: choice.mode, reason: choice.reason, degreeCeiling: this.settings.degreeCeiling,
+        activeDegree: edges.length, autoRouted: this.preference === 'auto' },
+      capabilities: { tierA: { preStep: tierA.preStepRejection, modelStream: tierA.modelStreamInterception,
+        preTool: tierA.preToolDenialOrApproval, postTool: tierA.postToolBlockOrReplace, batchAppend: tierA.validatedSessionBatch,
+        projections: tierA.sessionProjections, remoteControls: this.host.controls },
+        tierB: { wholeTurnAtomicRollback: tierB.wholeTurnAtomicRollback, unsupported: [...tierB.unsupported] } },
+      roster, topology: { nodes, edges }, tasks, board, workspaces,
+      custody: { activeGuards: ['modelStream', 'preTool', 'postTool'], totalRefusals: view.budget ? this.refusals.length : 0,
+        recentRefusals: view.budget ? this.refusals.slice(-10) : [], pendingReceipts: view.budget ? this.dispatch.pending().length : 0,
+        ackedReceipts: 0 },
+      budget: { tokensUsed: view.budget?.spent.tokens ?? 0, tokenCap: view.budget?.limits.tokens ?? 0,
+        stepsUsed: view.budget ? this.steps : 0, stepCap: view.budget ? this.settings.maxSteps : 0,
+        costMicroUsd: view.budget?.spent.externalCost ?? null, costCapMicroUsd: view.budget?.limits.externalCost ?? null,
+        stopBarrierActive: this.stopBarrierActive },
+      monitor: { health: alerts.some(a => a.kind === 'deadlock') ? 'deadlocked' as const :
+        alerts.some(a => a.kind === 'stall') ? 'stalled' as const : this.stopBarrierActive ? 'budget_capped' as const :
+          alerts.length ? 'degraded' as const : 'healthy' as const, alerts } }
+  }
+
+  acquire(actor: string, paths: string[]) {
+    const until = this.kernel.workspaces!.acquire(actor, paths)
+    this.leasedPaths.set(actor, [...paths])
+    return until
+  }
+  refusal(actorId: string, channel: string, code: string) {
+    this.lastDenial = code
+    this.refusals.push({ actorId, channel, code, at: new Date((this.options.now ?? Date.now)()).toISOString(), detail: '' })
   }
   owns(actor: string, ref: Claim) {
     return this.receipts.get(actor)?.has(claimKey(ref)) === true &&
@@ -196,7 +272,10 @@ export class NativeRun {
     const actor = this.actor(agent)
     this.kernel.tasks.reconcile()
     const alerts = this.kernel.inspect({ waits: this.options.waits?.() })
-    this.alerts.push(...alerts)
+    const at = new Date((this.options.now ?? Date.now)()).toISOString()
+    this.alerts.push(...alerts.map(a => ({ ...a, at })))
+    const model = agent.model.current()
+    if (!model || model.provider !== this.provider || !this.allowedRoute({ model: model.model, effort: 'medium' })) return false
     const { maxSteps, tokensPerStep, costPerStep } = this.settings
     if (this.steps >= maxSteps || alerts.some(a => a.kind === 'stop-barrier' ||
         a.cause === 'deadlock' || a.cause === 'stalled')) this.stopBarrierActive = true
@@ -231,7 +310,7 @@ export class NativeRun {
       } else this.ledger.settle(permit, { outcome: batch ? 'success' : 'failed',
         usage: { ...empty, requests: 1, tokens, externalCost: costPerStep } })
     }
-    if (!batch) { this.lastDenial = denied; throw new Error(denied) }
+    if (!batch) { this.refusal(actor, 'modelStream', denied); throw new Error(denied) }
     for (const chunk of batch as readonly StreamChunk[]) {
       if (!guard.current('stream')) throw new Error(denied)
       yield chunk
@@ -340,7 +419,7 @@ export class NativeRun {
     const args = z.record(z.string(), z.unknown()).parse(raw)
     switch (name) {
       case 'mesh_look': {
-        const view = this.snapshot(actor)
+        const view = this.view(actor)
         switch (args.view) {
           case 'peers': return view.peers
           case 'tasks': return view.tasks.filter(row => !args.key || row.id === args.key)
@@ -446,6 +525,7 @@ export class NativeRun {
     return 'delivered' as const
   }
   private async wakeMentions(actor: string, pointer: string, direct?: string) {
+    this.postTimes.set(pointer, new Date((this.options.now ?? Date.now)()).toISOString())
     const targets = new Set(this.kernel.processWakes())
     if (direct && direct !== actor) {
       if (this.kernel.roster.get(direct).state === 'waiting') this.kernel.roster.wake(direct)
@@ -481,6 +561,8 @@ export class NativeRun {
         this.stopBarrierActive = true
         this.lifetime.abort()
         break
+      case 'approveMerge': this.merges.set(action.id, 'merged'); break
+      case 'abortMerge': this.merges.set(action.id, 'aborted'); break
       case 'overrideRoute': this.preference = action.mode; break
       case 'postBoard': {
         const post = this.kernel.board.read(actor, action.post.topic).at(-1)!
