@@ -92,6 +92,7 @@
     "prepare": "npm run build",
     "prepublishOnly": "npm run typecheck && npm test && npm run build",
     "test:client": "node scripts/test-client.mjs",
+    "test:host-probes": "node scripts/test-host-probes.mjs",
     "test:verify-mesh": "node --test tests/unit/verify-mesh.test.mjs",
     "verify:mesh": "node scripts/verify-mesh.mjs",
     "verify:sidebar": "node scripts/verify-sidebar-contract.mjs && node scripts/verify-sidebar-registry.mjs",

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
+import { hostProbe } from './kernel.ts'
 import { call, done, item, team } from './team-kernel.ts'
 
 const string = { type: 'string' }
@@ -330,7 +331,7 @@ test('T4 bridge preserves a body-free receipt if Team closes during a successful
   surface(after, false)
 })
 
-test('T4 host rechecks mode at append after asynchronous native assignee discovery', async t => {
+test('T4 host rechecks mode at append after asynchronous native assignee discovery', hostProbe, async t => {
   const k = await team(t)
   await k.enable(true)
   k.model.queue.push(done)
@@ -381,7 +382,7 @@ test('T4 bridge passes the live caller to native reassignment and accepts a name
   assert.equal(JSON.stringify(reply.messages.at(-1)).includes(child.childId), false)
 })
 
-test('T4 host projection and cached wire reads hide disabled tasks, including after resume', async t => {
+test('T4 host projection and cached wire reads hide disabled tasks, including after resume', hostProbe, async t => {
   const k = await team(t)
   await k.enable(true)
   await k.ctx.agentTeams.createTask(k.root, item)
@@ -403,7 +404,7 @@ test('T4 host projection and cached wire reads hide disabled tasks, including af
   }, { publications: false, rows: [0, 0, 0], body: [false, false, false] })
 })
 
-test('T4 host stops replaying prior task body into disabled model requests and resumed history', async t => {
+test('T4 host stops replaying prior task body into disabled model requests and resumed history', hostProbe, async t => {
   const k = await team(t)
   await k.enable(true)
   await k.ctx.agentTeams.createTask(k.root, item)

@@ -7,6 +7,7 @@ permissions:
 jobs:
   verify:
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
@@ -26,6 +27,22 @@ jobs:
         with:
           name: dsh-atn-${{ matrix.os }}
           path: .artifacts/*.tgz
+  upstream-host-probes:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.24.0
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - id: probes
+        run: npm run test:host-probes
+      - name: Report live host result
+        if: always()
+        run: |
+          echo 'Upstream DSH [RFC #17017](https://github.com/deepseek-ai/deepseek-harness/discussions/17017) probes **${{ steps.probes.outcome }}** (informational)' >> "$GITHUB_STEP_SUMMARY"
   sidebar-contract:
     strategy:
       matrix:

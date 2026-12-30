@@ -26,6 +26,11 @@ import * as Native from '@deepseek-ai/dsh-tool-registry-native'
 import Tools from '@deepseek-ai/dsh-tools'
 import WorkingDirectory from '@deepseek-ai/dsh-working-directory'
 
+// TODO still runs the assertion. The dedicated job propagates its real exit code.
+export const hostProbe = process.env.DSH_HOST_PROBES === '1' ? {} : {
+  todo: 'Blocked on upstream DSH RFC #17017 (H01-H09); run npm run test:host-probes to execute',
+}
+
 const opened = z.strictObject({ kind: z.literal('opened'), alias: z.enum(['manifest', 'loader']), version: z.literal('1') })
 const view = z.strictObject({ opened: z.array(opened) })
 declare module '@deepseek-ai/dsh-session-projection/types' {

@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 
-import { summarizeChecks, validateReport } from '../../scripts/verify-mesh.mjs'
+import { runVerification, summarizeChecks, validateReport } from '../../scripts/verify-mesh.mjs'
 
 const baseCheck = (id, status = 'pass') => ({
   id,
@@ -58,4 +61,18 @@ test('a real failure dominates expected host red and partial selection is unveri
   checks[1] = baseCheck('information-boundary', 'expected-host-red')
   assert.equal(summarizeChecks(checks, { complete: true }).overall, 'fail')
   assert.equal(summarizeChecks(completeChecks().slice(0, 1), { complete: false }).overall, 'unverified')
+})
+
+test('the dedicated T4 verifier runs the host assertions without TODOs', async t => {
+  // The child is its own test runner, not a recursive node:test worker.
+  const context = process.env.NODE_TEST_CONTEXT
+  delete process.env.NODE_TEST_CONTEXT
+  t.after(() => { if (context !== undefined) process.env.NODE_TEST_CONTEXT = context })
+  const dir = await mkdtemp(join(tmpdir(), 'mesh-verify-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const { report } = await runVerification({
+    selected: ['t4-host-redlights'], dryRun: false, out: join(dir, 'report.json'),
+  })
+  const [check] = report.checks
+  assert.match(check.evidence.stdout, /\btodo 0\b/)
 })

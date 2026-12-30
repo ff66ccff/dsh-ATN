@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { hostProbe } from './kernel.ts'
 import { A, B, C, R, adoption, body, finding, play, pointer, ref } from './peer-kernel.ts'
 
 type Trace = Awaited<ReturnType<typeof play>>
@@ -81,7 +82,7 @@ for (const scenario of ['unread', 'relay', 'denied'] as const) {
   })
 }
 
-test('T2 host atomicity — unread B send leaves no turn, step, call, retry or delivery', async t => {
+test('T2 host atomicity — unread B send leaves no turn, step, call, retry or delivery', hostProbe, async t => {
   const k = await play(t, { scenario: 'unread' })
   assert.ok(k.emitted.some(c => c.name === 'mesh_send' && c.argumentsDelta.includes(pointer)))
   // The initial accepted invitation is the only pre-turn event on B.

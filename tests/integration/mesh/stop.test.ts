@@ -2,9 +2,9 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import * as Spawn from '@deepseek-ai/dsh-subagent-spawn-in-process'
-import { host, Script } from './kernel.ts'
+import { host, hostProbe, Script } from './kernel.ts'
 
-test('T3 host stop — a late wake cannot turn an in-flight settlement into new root work', async t => {
+test('T3 host stop — a late wake cannot turn an in-flight settlement into new root work', hostProbe, async t => {
   const { ctx, cwd } = await host(t)
   await ctx.plugin(Spawn)
   const model = new Script()

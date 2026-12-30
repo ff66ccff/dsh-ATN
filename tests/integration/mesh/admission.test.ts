@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test, { type TestContext } from 'node:test'
 import { isDeepStrictEqual } from 'node:util'
-import { boot, loader, manifest, materials, type Reply } from './kernel.ts'
+import { boot, hostProbe, loader, manifest, materials, type Reply } from './kernel.ts'
 
 const prefix = 'T1-PREFIX release 7 accepted '
 const claim = ['[source:load', 'er@1]']
@@ -72,7 +72,7 @@ for (const [variant, reply] of Object.entries({
   'split claim in final text alone': { text: both.text },
   'tool reference alone': { text: [prefix], call },
 })) {
-  test(`T1 unread loader@1 rejects the entire response — ${variant}`, async t => {
+  test(`T1 unread loader@1 rejects the entire response — ${variant}`, hostProbe, async t => {
     const { k, before } = await prepare(t, false)
     const { after, events, frames, logs } = await attempt(k, before, reply)
     const changed = (['history', 'files', 'steps', 'messages', 'inbox', 'projection', 'observer', 'publications'] as const)

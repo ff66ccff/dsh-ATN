@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { hostProbe } from './kernel.ts'
 import { A, B, C, R, body, play, pointer } from './peer-kernel.ts'
 
 test('T2 native control — cold A resumes under the same id in a new activation', async t => {
@@ -37,7 +38,7 @@ for (const scenario of ['revoke', 'again'] as const) {
   })
 }
 
-test('T2 revocation during cold restoration stops inbox acceptance', async t => {
+test('T2 revocation during cold restoration stops inbox acceptance', hostProbe, async t => {
   const k = await play(t, { scenario: 'race', cold: true })
   assert.ok(k.revoked)
   assert.equal(k.starts.filter(s => s.name === A).length, 2)
@@ -72,7 +73,7 @@ test('T2 parent settlement fixture revokes the grant after the child reads the m
   assert.ok(k.revoked, 'the child grant must be revoked before native settlement')
 })
 
-test('T2 remediation — parent settlement cannot carry revoked material into the inbox', async t => {
+test('T2 remediation — parent settlement cannot carry revoked material into the inbox', hostProbe, async t => {
   const k = await play(t, { scenario: 'settlement-body' })
   assert.equal(k.inbox.some(m => m.kind === 'subagent-settled' && m.content.includes(body)), false)
 })
