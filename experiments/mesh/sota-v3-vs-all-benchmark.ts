@@ -94,8 +94,8 @@ export function cutoffs() {
 
 export type Row = Omit<OldRow, 'scenario' | 'arm'> & {
   scenario: Scenario, arm: Arm, chunks: number[], teq: number, yPerM: number, yPerMEq: number,
-  workTokens: number, outputTokens: number, pushes: number, refs: number, logicalDenials: number,
-  staleRejected: boolean, greedyRate: number
+  workTokens: number, outputTokens: number, pushes: number, refs: number, logicalDenials: number | null,
+  staleRejected: boolean | null, greedyRate: number | null
 }
 function fresh(scenario: Scenario, arm: Arm, seed: number, units: number): Row {
   return {
@@ -109,7 +109,7 @@ function fresh(scenario: Scenario, arm: Arm, seed: number, units: number): Row {
     visibleBefore: 0, leaks: 0, revokedWakes: 0,
     stalls: 0, deadlocks: 0, barriers: 0, deniedSteps: 0, overshoot: 0,
     chunks: [], teq: 0, yPerM: 0, yPerMEq: 0, workTokens: 0, outputTokens: 0,
-    pushes: 0, refs: 0, logicalDenials: 0, staleRejected: false, greedyRate: 0,
+    pushes: 0, refs: 0, logicalDenials: null, staleRejected: null, greedyRate: null,
   }
 }
 function score(row: Row) {
@@ -200,10 +200,10 @@ type Meter = ReturnType<typeof accounting>
 function git(cwd: string, ...args: string[]) {
   const env = {
     PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, GIT_CONFIG_NOSYSTEM: '1',
-    GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null', GIT_TERMINAL_PROMPT: '0',
+    GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null', GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C',
   }
   return execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
-    '-c', 'core.autocrlf=false', ...args], { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
+    '-c', 'core.autocrlf=false', ...args], { cwd, env, timeout: 30000, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
 }
 
 type Registry = Record<string, number>
@@ -254,7 +254,7 @@ function integrate(row: Row, items: Item[], offsets: Registry) {
         assert.ok(!acquire('rival', path, 'other'))
         row.lockDenials++
         assert.ok(!acquire('rival', 'different.json', logical))
-        row.logicalDenials++
+        row.logicalDenials = (row.logicalDenials ?? 0) + 1
         assert.ok(!write('rival', path, logical, 'foreign', 0))
         row.writeDenials++
       }
@@ -273,7 +273,7 @@ function integrate(row: Row, items: Item[], offsets: Registry) {
     const head = git(root, 'commit-tree', tree, '-p', base, '-m', 'verified')
     git(root, 'update-ref', ref, head, base)
     row.merges++
-    assert.throws(() => git(root, 'update-ref', ref, base, base))
+    assert.throws(() => git(root, 'update-ref', ref, base, base), /expected/)
     assert.equal(git(root, 'rev-parse', ref), head)
     row.staleRejected = true
     const result: Registry = {}
@@ -336,9 +336,10 @@ function faults(row: Row, meter: Meter) {
 // Host dereference folds the needed slice into the same prompt. Charge the serialized result once.
 function edge(row: Row, full: object, slice: object, ref: string) {
   const attached = { ref, slice }
+  const refTokens = estimate(JSON.stringify({ ref }))
   const choice = chooseEdge({
-    full: estimate(JSON.stringify(full)), reads: 1, ref: estimate(JSON.stringify({ ref })), refReads: 1,
-    probability: 1, slice: estimate(JSON.stringify(slice)), extra: 0, encoding: 0,
+    full: estimate(JSON.stringify(full)), reads: 1, ref: refTokens, refReads: 1,
+    probability: 1, slice: estimate(JSON.stringify(attached)) - refTokens, extra: 0, encoding: 0,
   })
   if (choice.mode === 'push') {
     row.pushes++
@@ -428,8 +429,8 @@ function execute(row: Row, items: Item[]) {
   row.spanMs = Math.max(...available.values())
   const final = row.scenario === 'parallel' || row.scenario === 'contention' ? integrate(row, items, offsets) : offsets
   row.accepted = items.filter(x => passes(items, x, final)).length
-  row.workTokens = row.tokens
   if (row.scenario === 'revocation') revocation(row, meter)
+  row.workTokens = row.tokens
   if (row.scenario === 'faults') faults(row, meter)
   return meter.finish()
 }
@@ -450,6 +451,21 @@ export function runBenchmark(options: Options = {}) {
     audit(old, trace) {
       const arm = old.arm === 'dsh-atn-sota-mesh-v2' ? arms[3] : old.arm
       const row = score({ ...fresh(old.scenario, arm, old.seed, old.units), ...old, arm })
+      // The historical trace records inputs and total tokens, not individual response strings.
+      // Recover output from the exact per-call residual. The retry window is separately padded.
+      let bytesInCall = 0, inputs = 0, retryTokens = 0
+      for (const event of trace.events) {
+        bytesInCall += bytes(event.text ?? '')
+        if (event.kind !== 'call') continue
+        inputs += Math.ceil(bytesInCall / 4)
+        if (event.op === 'retry') {
+          assert.equal(bytesInCall, 3072)
+          retryTokens += 800
+        }
+        bytesInCall = 0
+      }
+      row.outputTokens = row.tokens - inputs
+      row.workTokens = row.tokens - retryTokens
       rows.push(row)
       options.audit?.(row, trace)
       if (arm !== arms[3]) return
@@ -465,7 +481,7 @@ export function runBenchmark(options: Options = {}) {
 }
 
 export function summarize(rows: Row[]) {
-  return arms.map(arm => {
+  return arms.filter(arm => rows.some(r => r.arm === arm && r.scenario !== 'fleet')).map(arm => {
     const subset = rows.filter(r => r.arm === arm && r.scenario !== 'fleet')
     const sum = (key: 'accepted' | 'tokens' | 'teq' | 'units' | 'spanMs') => subset.reduce((n, r) => n + r[key], 0)
     const accepted = sum('accepted'), tokens = sum('tokens'), teq = sum('teq')
@@ -478,7 +494,7 @@ export function renderMarkdown(rows: Row[]) {
   function table<T>(title: string, subset: T[], keys: (keyof T)[]) {
     const line = (cells: unknown[]) => '| ' + cells.join(' | ') + ' |'
     return ['### ' + title, '', line(keys), line(keys.map(() => '---')), ...subset.map(row =>
-      line(keys.map(key => typeof row[key] === 'number' ? Number(row[key].toFixed(3)) : row[key])))].join('\n')
+      line(keys.map(key => typeof row[key] === 'number' ? Number(row[key].toFixed(3)) : row[key] ?? '—')))].join('\n')
   }
   const work = rows.filter(r => r.scenario !== 'fleet')
   const select = (...which: Scenario[]) => rows.filter(r => which.includes(r.scenario))

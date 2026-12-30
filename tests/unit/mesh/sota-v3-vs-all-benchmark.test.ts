@@ -171,6 +171,7 @@ test('Dinkelbach uses fleet margins and exact integer products, including ties',
   assert.throws(() => dinkelbach([[option('bad', 1, 0)]]))
   for (const samples of runs.keys()) {
     const fleet = row(samples, 'fleet', v3)
+    assert.ok(fleet.greedyRate !== null)
     assertRouting({ route: fleet.mode.split(''), Y: fleet.accepted,
       T: fleet.tokens, rho: fleet.accepted / fleet.tokens, greedyRate: fleet.greedyRate })
     assert.equal(fleet.mode, 'HL')
