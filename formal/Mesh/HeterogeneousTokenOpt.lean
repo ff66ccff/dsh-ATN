@@ -329,19 +329,23 @@ theorem mixed_strict (w : Fleet) (f : Task → Outcome) (hf : w.Allowed f)
   grind
 
 /-- Both local wins are strict. Even with higher cost and yield for H on both tasks,
-    the local ratio rule loses to all-H: 2/15 < 1/6. -/
+    the local ratio rule loses to both homogeneous routes and the optimum. -/
 theorem refute_ratio_partition :
     ∃ (w : Fleet) (f : Task → Outcome), w.Allowed f ∧ w.RatioMax f ∧
       (∃ x ∈ w.tasks, x.high.rate < x.low.rate) ∧
       (∃ x ∈ w.tasks, x.low.rate < x.high.rate) ∧
-      (w.run f).rate < (w.run Task.high).rate := by
+      (w.run f).rate < (w.run Task.high).rate ∧
+      (w.run f).rate = 2/15 ∧ (w.run Task.low).rate = 1/6 ∧
+      (w.run Task.high).rate = 1/6 ∧ w.optimum.rate = 1/5 := by
   let x : Task := ⟨⟨1/3, 1, by decide⟩, ⟨1, 4, by decide⟩, []⟩
   let y : Task := ⟨⟨0, 1, by decide⟩, ⟨1/3, 4, by decide⟩, []⟩
   let w := Fleet.more x (.one y)
   let f := Task.pick Outcome.rate
   exact ⟨w, f, fun t _ => (pick_spec _ t).1, fun t _ => (pick_spec _ t).2,
     ⟨x, List.mem_cons_self, by decide +revert +kernel⟩,
-    ⟨y, List.mem_cons_of_mem _ List.mem_cons_self, by decide +revert +kernel⟩, by decide +revert +kernel⟩
+    ⟨y, List.mem_cons_of_mem _ List.mem_cons_self, by decide +revert +kernel⟩,
+    by decide +revert +kernel, by decide +revert +kernel, by decide +revert +kernel,
+    by decide +revert +kernel, by decide +revert +kernel⟩
 
 /-! One speculative attempt. The rejection branch has the direct H outcome in expectation. -/
 
@@ -379,6 +383,38 @@ theorem cascade_beats_both_iff (c : Cascade) :
   rw [rate_lt_iff, rate_lt_iff]
   unfold Cascade.result
   grind
+
+/-- A double win requires the accepted branch to cover even the verifier's opportunity cost. -/
+theorem cascade_requires_uplift (c : Cascade) (low : c.low.rate < c.result.rate)
+    (high : c.high.rate < c.result.rate) :
+    c.low.value + c.result.rate * c.verifier < c.pass * c.accepted := by
+  let q := c.result.rate
+  have l : c.low.value < q * c.low.tokens := (Rat.div_lt_iff c.low.pos).mp low
+  have h : c.high.value < q * c.high.tokens := (Rat.div_lt_iff c.high.pos).mp high
+  have hp := c.probability.2
+  have fallback := Rat.mul_le_mul_of_nonneg_left (Rat.le_of_lt h) (show 0 ≤ 1 - c.pass by grind)
+  have zero : c.pass * c.accepted + (1 - c.pass) * c.high.value -
+      q * (c.low.tokens + c.verifier + (1 - c.pass) * c.high.tokens) = 0 :=
+    margin_self c.result
+  change c.low.value + q * c.verifier < _
+  grind
+
+/-- Pure screening cannot beat both direct routes when rejected cheap work has nonnegative value. -/
+theorem no_free_cascade (c : Cascade) (nonneg : 0 ≤ c.low.value)
+    (screen : c.pass * c.accepted ≤ c.low.value) :
+    c.result.rate ≤ c.low.rate ∨ c.result.rate ≤ c.high.rate := by
+  by_cases low : c.low.rate < c.result.rate
+  · right
+    apply Rat.not_lt.mp
+    intro high
+    have need := cascade_requires_uplift c low high
+    have pos : 0 < c.result.rate := by
+      have := (Rat.div_lt_iff c.low.pos).mp low
+      have h := (Rat.mul_pos_iff_of_pos_right c.low.pos (a := c.result.rate)).mp
+      exact h (by grind)
+    have := Rat.mul_nonneg (Rat.le_of_lt pos) c.overhead
+    grind
+  · exact Or.inl (Rat.not_lt.mp low)
 
 /-- The threshold is for acceptance, not for correctness or the rejection probability. -/
 theorem escalation_threshold (c : Cascade) (ha : 0 < c.accepted) :
