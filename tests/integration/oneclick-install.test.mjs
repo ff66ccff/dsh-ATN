@@ -36,6 +36,14 @@ test('plain npm installs the packed plugin beside the RC host and Sidebar withou
     await npm(dir, 'install', '--ignore-scripts', '--no-fund', '--no-audit')
     const { packages } = JSON.parse(await readFile(join(dir, 'package-lock.json'), 'utf8'))
     assert.equal(packages['node_modules/dsh-atn'].integrity, pack.integrity)
+    const manifest = JSON.parse(await readFile('package.json', 'utf8'))
+    const installed = join(dir, 'node_modules/dsh-atn')
+    const plugin = JSON.parse(await readFile(join(installed, 'package.json'), 'utf8'))
+    assert.equal(plugin.version, manifest.version)
+    assert.equal(plugin.license, 'LicenseRef-MITNC-1.1')
+    for (const file of ['LICENSE', 'NOTICE']) {
+      assert.ok((await readFile(join(installed, file))).equals(await readFile(file)), file)
+    }
     for (const [name, version] of Object.entries(peers)) {
       const copies = Object.entries(packages).filter(([path]) => path.endsWith('node_modules/' + name))
       assert.deepEqual(copies.map(([, pkg]) => pkg.version), [version], name)

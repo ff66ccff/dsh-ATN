@@ -22,6 +22,20 @@ test('manifest follows the fixed latest Sidebar source version', () => {
   assert.equal(project.peerDependencies?.['dsh-better-sidebar'], FIXED_SIDEBAR_VERSION)
 })
 
+test('CI checks both reviewed Sidebar providers', async () => {
+  const ci = await readFile(join(root, '.github/workflows/ci.yml'), 'utf8')
+  assert.equal(ci.match(/dsh-better-sidebar@([\d.]+)/)?.[1], FIXED_SIDEBAR_VERSION)
+  assert.match(ci, /repository: omdsh-dev\/DSH-better-sidebar\s+ref: ede7f7dc2fe9ea822af932f53b7f925e0de3c03d\b/)
+})
+
+test('package and lockfile agree on release version and license', async () => {
+  const lock = await readJson('package-lock.json')
+  assert.equal(lock.version, project.version)
+  assert.equal(lock.packages[''].version, project.version)
+  assert.equal(project.license, 'LicenseRef-MITNC-1.1')
+  assert.equal(lock.packages[''].license, project.license)
+})
+
 test('root and isolated host lockfiles select the same native DSH generation', async () => {
   assert.equal(project.engines.dsh, '0.4.0-rc.2 || >=0.4.1-alpha.1 <0.5.0')
   assert.equal(project.engines.node, '^24.22.3 || >=26.13.1')
