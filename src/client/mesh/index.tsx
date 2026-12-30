@@ -1,5 +1,5 @@
 /** Native Mesh tab. Keep the legacy observer isolated from v2 controls. */
-import { useSyncExternalStore } from 'react'
+import { useRef, useSyncExternalStore } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
@@ -36,12 +36,15 @@ function matches(list: SessionListState, id: string) {
 function projection(list: SessionListState, id: string): unknown {
   const view = list.projectionsBySession?.[id as SessionId]
   const key = MESH_V2_PROJECTION_KEY
-  if (view?.values && Object.hasOwn(view.values, key)) {
-    if (view.state && view.state !== 'ready') return null
-    return Reflect.get(view.values, key) ?? null
-  }
   const summary = list.byId[id as SessionId]?.projectionValues
-  return summary && Object.hasOwn(summary, key) ? Reflect.get(summary, key) ?? null : undefined
+  const values = view?.values && Object.hasOwn(view.values, key) ? view.values : summary
+  if (!values || !Object.hasOwn(values, key)) return undefined
+  if (view?.state && view.state !== 'ready') return null
+  const raw: unknown = Reflect.get(values, key)
+  // A host may revoke a grant in place. Convert that to an observable change in identity.
+  if (!raw || typeof raw !== 'object' || !('authorized' in raw) || raw.authorized !== true ||
+    !('sessionId' in raw) || raw.sessionId !== id || !('presetId' in raw) || raw.presetId !== preset) return null
+  return raw
 }
 
 function registerFallback(ctx: Context) {
@@ -148,13 +151,16 @@ export function apply(ctx: Context): void {
     })
 
     function VisibleTab({ sessionId }: SessionScope) {
-      const membership = useSyncExternalStore(subscribe, () => matches(sessions.getSnapshot(), sessionId) ? active.get(sessionId) : undefined)
+      const membership = useSyncExternalStore(subscribe, () =>
+        matches(sessions.getSnapshot(), sessionId) ? active.get(sessionId) : undefined)
+      const seenV2 = useRef(false)
       const Panel = useSyncExternalStore(subscribe, () => panel)
       const provider = useSyncExternalStore(subscribe, () => remote)
       const raw = useSyncExternalStore(subscribe, () => projection(sessions.getSnapshot(), sessionId))
       const v2 = provider || raw !== undefined
-      if (membership === undefined || !matches(sessions.getSnapshot(), sessionId)) {
-        return v2 ? <p role="status">会话已切换，控制已锁定。</p> : null
+      if (v2) seenV2.current = true
+      if (membership === undefined) {
+        return seenV2.current ? <p role="status">会话已切换，控制已锁定。</p> : null
       }
       if (v2) {
         const view = raw === undefined ? undefined : authorizedSnapshot(raw, sessionId)
@@ -168,7 +174,8 @@ export function apply(ctx: Context): void {
           const checked = authorizedSnapshot(latest, sessionId)
           return !!checked?.capabilities.tierA.remoteControls && !checked.budget.stopBarrierActive
         }
-        return <MissionSession key={membership + "/" + providerEpoch + "/" + (raw !== undefined)} sessionId={sessionId} remote={provider}
+        const key = [membership, providerEpoch, raw !== undefined].join('/')
+        return <MissionSession key={key} sessionId={sessionId} remote={provider}
           projection={raw} view={view} current={current} />
       }
       return Panel
@@ -188,9 +195,12 @@ export function apply(ctx: Context): void {
       const sync = () => {
         // Record every exit, even if React batches it with a re-entry under the same ID.
         const next = new Map<string, number>()
-        for (const [id, summary] of Object.entries(sessions.getSnapshot().byId)) {
-          if (id.trim() && summary.projectionValues?.agentPreset === preset) {
-            next.set(id, active.get(id) ?? ++generation)
+        const list = sessions.getSnapshot()
+        for (const id of Object.keys(list.byId)) {
+          if (matches(list, id)) {
+            // A denial between two renders must invalidate drafts even if the ID is reused.
+            const previous = projection(list, id) === null ? undefined : active.get(id)
+            next.set(id, previous ?? ++generation)
           }
         }
         active = next

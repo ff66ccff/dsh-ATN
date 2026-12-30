@@ -12,14 +12,15 @@ type ConfirmProps = {
 
 export function Confirm({ label, target, description, confirm, controls, action, danger }: ConfirmProps) {
   const [open, setOpen] = useState(false)
+  const disabled = action.type === 'stopAll' ? controls.pending === 'stopAll' : !!controls.pending
   if (!open) return <button type="button" className={danger ? 'mc-danger' : undefined}
-    aria-label={target ? label + ' ' + target : label} disabled={!!controls.pending} onClick={() => setOpen(true)}>{label}</button>
+    aria-label={target ? label + ' ' + target : label} disabled={disabled} onClick={() => setOpen(true)}>{label}</button>
   return <div className="mc-review" role="group" aria-label={label}>
     <p>{description}</p>
     <div className="mc-line">
-      <button className={danger ? 'mc-danger' : 'mc-primary'} disabled={!!controls.pending}
+      <button className={danger ? 'mc-danger' : 'mc-primary'} disabled={disabled}
         onClick={async () => { if (await controls.send(action)) setOpen(false) }}>{confirm}</button>
-      <button disabled={!!controls.pending} onClick={() => setOpen(false)}>取消</button>
+      <button disabled={disabled} onClick={() => setOpen(false)}>取消</button>
     </div>
   </div>
 }

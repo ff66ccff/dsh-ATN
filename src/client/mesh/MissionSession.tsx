@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   meshMissionControlSnapshotSchema, validateControlAction,
   type MeshMissionControlAction as Action, type MeshMissionControlSnapshot as Snapshot,
@@ -36,38 +36,33 @@ interface Props {
 }
 
 type Reading = Snapshot | 'failed' | 'locked'
+type Update = { base: unknown; reading: Reading }
 
 export function MissionSession({ sessionId, remote, projection, view, current }: Props) {
   const [attempt, retry] = useState(0)
-  const [update, setUpdate] = useState<{ base: unknown; reading: Reading }>()
-  const [pending, setPending] = useState<Action['type']>()
-  const [error, setError] = useState('')
-  const busy = useRef(false)
-  const live = useRef(false)
-  const blocked = useRef(false)
+  const [update, setUpdate] = useState<Update>()
+  const latest = useRef<Update>()
+  const grant = useRef(0)
   const projected = view !== undefined
   const base = useRef(projection)
-  base.current = projection
+  useLayoutEffect(() => { base.current = projection }, [projection])
   const reading = update && update.base === projection ? update.reading : view
 
   useEffect(() => {
-    live.current = true
-    return () => { live.current = false }
-  }, [])
-
-  useEffect(() => {
     if (!remote) return
+    const provider = remote
     let disposed = false
     let stream: Subscription | undefined
     let streamed = false
-    function publish(value: Reading) {
+    function publish(reading: Reading) {
       if (disposed) return
-      blocked.current = typeof value === 'string' || !value.capabilities.tierA.remoteControls || value.budget.stopBarrierActive
-      setUpdate({ base: base.current, reading: value })
+      if (typeof reading === 'string') grant.current++
+      latest.current = { base: base.current, reading }
+      setUpdate(latest.current)
     }
     async function read() {
       try {
-        const reply = await remote!.getSnapshot(sessionId)
+        const reply = await provider.getSnapshot(sessionId)
         if (disposed || streamed) return
         if (reply && 'ok' in reply && !reply.ok) return publish('failed')
         const snapshot = reply && 'ok' in reply ? reply.value : reply
@@ -78,7 +73,7 @@ export function MissionSession({ sessionId, remote, projection, view, current }:
     }
     async function listen() {
       try {
-        stream = remote!.subscribe(sessionId)
+        stream = provider.subscribe(sessionId)
         for await (const item of stream) {
           if (disposed) return
           streamed = true
@@ -90,7 +85,7 @@ export function MissionSession({ sessionId, remote, projection, view, current }:
       streamed = true
       publish('failed')
     }
-    if (typeof remote.subscribe === 'function') void listen()
+    if (typeof provider.subscribe === 'function') void listen()
     if (!projected) void read()
     return () => {
       disposed = true
@@ -101,24 +96,51 @@ export function MissionSession({ sessionId, remote, projection, view, current }:
   if (!reading) return <p role="status">正在加载 Mesh 快照…</p>
   if (reading === 'locked') return <p role="status">无权限或会话已切换，控制已锁定。</p>
   if (reading === 'failed') return <p role="alert">加载失败，实时连接不可用。
-    <button onClick={() => { setUpdate(undefined); retry(n => n + 1) }}>重试</button>
+    <button onClick={() => { latest.current = undefined; setUpdate(undefined); retry(n => n + 1) }}>重试</button>
   </p>
 
-  async function send(action: Action) {
-    if (!remote || !live.current || busy.current) return false
-    if (!current() || blocked.current) {
+  const epoch = grant.current
+  function recheck() {
+    if (!current()) {
       setUpdate({ base: base.current, reading: 'locked' })
       return false
     }
+    // A stream may already have revoked or replaced the view before React commits it.
+    return epoch === grant.current && latest.current === update
+  }
+  return <AuthorizedView key={epoch} snapshot={reading} remote={remote} recheck={recheck} />
+}
+
+function AuthorizedView({ snapshot, remote, recheck }: {
+  snapshot: Snapshot; remote?: MeshRemote; recheck(): boolean
+}) {
+  const [pending, setPending] = useState<Action['type']>()
+  const [error, setError] = useState('')
+  const active = useRef(new Set<Action['type']>())
+  const live = useRef(false)
+  useLayoutEffect(() => {
+    live.current = true
+    return () => { live.current = false }
+  }, [])
+
+  const enabled = typeof remote?.executeControl === 'function' &&
+    snapshot.capabilities.tierA.remoteControls && !snapshot.budget.stopBarrierActive
+
+  async function send(action: Action) {
+    if (!enabled || !remote || !live.current) return false
+    const commands = active.current
+    // Never queue emergency stop behind a delayed worker, model, or board request.
+    if (commands.size && (action.type !== 'stopAll' || commands.has('stopAll'))) return false
+    if (!recheck()) return false
     if (!validateControlAction(action)) {
       setError('请检查必填字段。')
       return false
     }
-    busy.current = true
+    commands.add(action.type)
     setPending(action.type)
     setError('')
     try {
-      const reply = await remote.executeControl(sessionId, action)
+      const reply = await remote.executeControl(snapshot.sessionId, action)
       if (!live.current) return false
       if (reply && (!reply.ok || (typeof reply.value === 'object' && reply.value !== null
         && 'ok' in reply.value && reply.value.ok === false))) {
@@ -130,12 +152,10 @@ export function MissionSession({ sessionId, remote, projection, view, current }:
       if (live.current) setError('操作失败，请检查连接后重试。')
       return false
     } finally {
-      busy.current = false
-      if (live.current) setPending(undefined)
+      commands.delete(action.type)
+      if (live.current) setPending(commands.values().next().value)
     }
   }
 
-  const enabled = typeof remote?.executeControl === 'function' &&
-    reading.capabilities.tierA.remoteControls && !reading.budget.stopBarrierActive
-  return <MissionControl snapshot={reading} controls={enabled ? { pending, send } : undefined} error={error} />
+  return <MissionControl snapshot={snapshot} controls={enabled ? { pending, send } : undefined} error={error} />
 }

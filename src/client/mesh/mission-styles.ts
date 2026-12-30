@@ -32,7 +32,8 @@ export const styles = `
 .mesh-mc header .mc-meta {margin:2px 0 10px}
 .mesh-mc .mc-card {border-radius:10px; background:var(--base); border:1px solid var(--line); padding:10px; margin:8px 0}
 .mesh-mc .mc-summary {background:linear-gradient(135deg,color-mix(in srgb,var(--accent) 5%,var(--base)),var(--base) 70%)}
-.mesh-mc .mc-badge {font-size:11.5px; font-weight:600; color:var(--accent); border-radius:9px; padding:2px 7px;
+.mesh-mc .mc-badge:not([data-level]) {color:var(--accent)}
+.mesh-mc .mc-badge {font-size:11.5px; font-weight:600; border-radius:9px; padding:2px 7px;
   background:color-mix(in srgb,currentColor 10%,transparent); display:inline-flex; align-items:center; gap:5px}
 .mesh-mc .mc-badge i {width:6px; height:6px; border-radius:50%; background:currentColor}
 .mesh-mc .mc-meter {display:grid; grid-template-columns:minmax(0,1fr) 32%; gap:10px; align-items:center; margin:6px 0; font-size:12px}
