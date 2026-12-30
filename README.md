@@ -148,7 +148,7 @@ flowchart TD
 
 这些结论适用于各自的数学模型。证书覆盖给定的可行集合，耦合预算与共享收益须一起建模。[D2 的截断搜索反例](docs/specs/sota-mesh-v2/v3-d2-decision-report.md)展示了遗漏候选的代价。Lean 证明不覆盖 TypeScript 实现、供应商成功率或生产权限。
 
-在 [`formal/`](formal/) 内按 [`lean-toolchain`](formal/lean-toolchain) 复验。
+在 `formal/`（[证明入口](formal/Mesh.lean)） 内按 [`lean-toolchain`](formal/lean-toolchain) 复验。
 
 ```sh
 lake build
@@ -296,7 +296,7 @@ node scripts/verify-sota-profile-boot.mjs --offline
 
 ## 工程文档
 
-[文档总览](docs/README.md) · [Mesh 规格目录](docs/specs/sota-mesh-v2/) · [统一发布验收报告](docs/specs/sota-mesh-v2/FINAL-RELEASE-REPORT.md)
+[文档总览](docs/README.md) · [Mesh v3 契约与 Lean 4 审计](docs/specs/sota-mesh-v2/v3-d1-and-lean4-audit.md) · [统一发布验收报告](docs/specs/sota-mesh-v2/FINAL-RELEASE-REPORT.md)
 
 | 阅读路线 | 资料 |
 | --- | --- |
