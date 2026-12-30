@@ -1,0 +1,66 @@
+{
+  "version": "deepseek-flash-compare-v1",
+  "phase": "exploratory-pilot",
+  "provider": "dsh-opencode-go",
+  "model": "deepseek-v4.1-flash",
+  "arms": {
+    "solo-one": {
+      "status": "enabled",
+      "execution": "offline-solo-one",
+      "protocol": "read-submit-json-v1",
+      "tools": []
+    },
+    "M/C3": {
+      "status": "benchmark-only",
+      "execution": "benchmark-only",
+      "layout": "C3",
+      "protocol": "mesh-command-core-v1",
+      "tools": [
+        "query",
+        "contact",
+        "record"
+      ]
+    },
+    "N": {
+      "status": "reserved",
+      "execution": "native-team-reserved",
+      "protocol": "dsh-native-team-v1",
+      "binding": "same-question-and-repeat-cells"
+    }
+  },
+  "families": [
+    "serial",
+    "parallel",
+    "counterexample",
+    "counterexample"
+  ],
+  "questionOrdinals": [
+    0,
+    0,
+    0,
+    1
+  ],
+  "repeats": [
+    17,
+    31,
+    47
+  ],
+  "orderSeed": 20261226,
+  "injection": {
+    "mode": "external-time",
+    "atMs": 60000,
+    "version": "r2",
+    "maxLatenessMs": 1000
+  },
+  "limits": {
+    "maxRequestsPerCell": 8,
+    "maxRetries": 0,
+    "maxInputTokens": 4096,
+    "maxOutputTokens": 4096,
+    "requestMs": 120000,
+    "elapsedMs": 600000,
+    "readBytes": 262144,
+    "actionBytes": 16384,
+    "globalConcurrency": 8
+  }
+}

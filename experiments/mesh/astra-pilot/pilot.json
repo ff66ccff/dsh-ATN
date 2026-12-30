@@ -1,0 +1,37 @@
+{
+  "version": "astra-pilot-v1",
+  "phase": "pilot",
+  "provider": "ccs-pirte-copy",
+  "model": "gpt-6.3-astra",
+  "reasoning": "max",
+  "concurrency": 8,
+  "tools": [],
+  "actionProtocol": "read-submit-json-v1",
+  "arms": { "solo-one": 1, "solo-batch": 6 },
+  "families": ["serial", "parallel", "counterexample", "counterexample"],
+  "seeds": [17, 31, 47],
+  "orderSeed": 20261226,
+  "injection": { "mode": "external-time", "atMs": 60000, "version": "r2", "maxLatenessMs": 1000 },
+  "limits": {
+    "requests": 8,
+    "maxRetries": 0,
+    "maxInputTokens": 4096,
+    "maxOutputTokens": 4096,
+    "requestMs": 120000,
+    "elapsedMs": 600000,
+    "readBytes": 262144,
+    "actionBytes": 16384
+  },
+  "price": {
+    "model": "ccs-pirte-copy/gpt-6.3-astra",
+    "costKnown": false,
+    "usdPerMillion": { "input": null, "output": null, "cacheRead": null, "cacheWrite": null },
+    "perRequestMicroUsd": null
+  },
+  "budget": {
+    "warningMicroUsd": 24000000,
+    "hardStopMicroUsd": 30000000,
+    "spentMicroUsd": null,
+    "reservedMicroUsd": null
+  }
+}

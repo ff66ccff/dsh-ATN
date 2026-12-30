@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.0.0-alpha.1 — 2026-12-06
+
+- 新增 CCE Mesh 主线：Contract–Capability–Evidence 协议、append-only journal、统一 admission broker、capability/IFC、静态 DAG/FCFS lease、Artifact/Attestation/provenance、预算账本和确定性重放。
+- 新增 `dsh-atn/cce` Host 入口、`cce` preset、Typert `cce/snapshot` 只读 API 与 Better Sidebar `cce-mesh` 控制面；旧 ATN preset 保留用于迁移与对照。
+- 宿主基线升级到 DSH `0.2.3-alpha.4`、Cordis `4.2.0-alpha.3`、Better Sidebar `0.34.0-alpha.3`；迁移旧 ATN 与实验 API，固定上下文 7956/5910 不变。
+- 增加控制面基准脚本与 0.7.0/CCE 原始结果；不宣称 1000× 加速或 99% 成本降低，真实模型端到端基准尚未执行。
+- Journal 改为 copy-on-write 追加并复用 canonical payload，纯判定命令 N=128 P95 提升 4.2–4.8×；`snapshot`/`replay` 未变。
+- 新增真实 DSH `0.2.3-alpha.4` Profile 冒烟：真实安装、配置合成、Web 启动、ATN/CCE preset 与 CCE 预算结算全部通过。
+- 记录上游兼容性缺口：`dsh-better-sidebar@0.34.0-alpha.3` 在 DSH 0.2.3 上因 `dsh-session/surface` 子路径缺失而无法激活；插件保持可选 peer 与顶栏回退。
+- 新增随包交付的 CCE 一致性套件 `dsh-atn/conformance/cce`：13 条协议契约（含恢复失败封闭与恢复后续写）、12 个负例自检与可替换适配器。
+- 事件游标读取改为浅切片（N=128 P95 0.4003 → 0.0043 ms），适配器快照按日志版本缓存重放。
+- 新增 O(1) 只读视图 `view()`：16,384 Contract 时对拷贝快照为 1,247×（仅只读观察路径），并给出写路径不可达 1000× 的实测论证。
+- 新增 CCE 等预算臂脚本化预跑：零付费调用下证明协议可承载宿主可验证的评测答案。
+- 新增 V4 序贯门禁设计（Bonferroni 精确误差控制 + 徒劳停止）：64 配对下期望付费配对 44，节省约 31%。
+- 新增对外声明审计（22 条：18 已验证 / 1 部分验证 / 3 未验证），并由测试校验证据路径与未验证理由。
+- 新增 `experiment:live-free-cce`：用 OpenCode Go 的零价格模型 `subq-savant-1.4-free` 端到端跑通 CCE 工具链，2 个 seed 均与 oracle 一致、0 工具错误。
+- 新增 `experiment:live-paired-free`：single vs cce 配对 7 个 seed，7/7 vs 6/7，1 个不一致对，精确符号检验 p=1.0（未见质量差异，样本不足以宣称非劣性）。
+- 验证：干净锁文件安装、类型检查、449 项单元测试、36 项客户端测试、生产构建、tarball、Sidebar 发布声明/真实 registry、真实 DSH Profile 冒烟与 `npm audit`（0 vulnerabilities）通过；全量回归 807 项中 806 通过，唯一失败为 AGENTS 已记录的历史归档分类差异。
+
+完整交付与限制见 [Phase 1 实施报告](docs/specs/greenfield-collaborative-os/implementation-report.md)。
+
 ## 0.7.0 — 2026-11-13
 
 - 适配 Harness `0.2.2-rc.2`，同步 Cordis `4.1.0`、schemastery `3.19.0`、Zod `4.6.6` 和 include/loader `1.1.0`；直接使用宿主保证存在的 `Agent.model.current()`，手动装配内核使用官方 native tool executor。

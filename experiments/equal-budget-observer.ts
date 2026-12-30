@@ -2,7 +2,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-agent-team'
 import type {} from '@deepseek-ai/dsh-subagent'
-import { NATIVE_TEAM_PROTOCOL } from './native-team-runtime.ts'
+import { NATIVE_TEAM_PROTOCOL, isInitialDelegation } from './native-team-runtime.ts'
 import type {} from '../src/observer.ts'
 import type {} from '../src/runtime.ts'
 import type { NetworkRecord } from '../src/schema.ts'
@@ -104,6 +104,7 @@ export function installEqualBudgetObserver(ctx: Context, task: EqualBudgetTask, 
       if (content) nativeOutputs.set(session.id, { from: alias(session.id), sentSeq: next(), content })
     } else if (event.type === 'user/message' && (event.data.source.kind === 'agent-message'
       || event.data.source.kind === 'subagent-settled')) {
+      if (event.data.source.kind === 'agent-message' && isInitialDelegation(event.data.content)) return
       const id = event.data.id
       if (nativeDelivered.has(id)) return
       nativeDelivered.add(id)

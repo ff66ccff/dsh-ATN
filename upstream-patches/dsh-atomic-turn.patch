@@ -1,0 +1,992 @@
+diff --git a/docs/architecture.md b/docs/architecture.md
+index c5745761b50adc03b6bf0b3a85f596a910cf041b..b58178e1c91650976d6e3248c172ff5ee24250da 100644
+--- a/docs/architecture.md
++++ b/docs/architecture.md
+@@ -78,6 +78,8 @@ Event matrix: `pnpm gen-doc-graphs --print=event-producer-consumer`.
+
+ ## Turn flow
+
++The [explicit atomic turn](../packages/core/agent-loop/README.md#explicit-atomic-turn) stages one tool-free request and its response in memory. Only an approved turn enters the Session log. The ordinary inbox driver follows the flow below.
++
+ A **step** is one model request plus the tools it calls. A **turn** is zero or more steps: it opens before its first input is claimed and closes once nothing is owed.
+
+ ```text
+diff --git a/packages/core/agent-loop/README.md b/packages/core/agent-loop/README.md
+index 405196d199ea33bcd0d3160fab75712daa6b1391..c950d003c5b447d35de17f342bb702b480d5961f 100644
+--- a/packages/core/agent-loop/README.md
++++ b/packages/core/agent-loop/README.md
+@@ -47,6 +47,12 @@ Resume preserves the Session's recorded model choice unless its `setup` explicit
+
+ Every inbox mutation commits one normalized `agent/inbox/spliced` event. The projection registry folds that event synchronously, so the live projection reflects the splice when `Session.append()` returns. Insertions, edits, removals, claiming, and cancellation replay through the same standard splice coordinates. Ordinary removals carry `outcome: 'canceled'` and emit `agent/inbox/discarded { message }`; claiming uses pure deletions with no outcome and emits `agent/inbox/claimed`. Every insertion emits `agent/inbox/inserted { message }`. `MessageId` stays unique across both pending lists. Consumers that need a removed message use the claimed or discarded notification instead of depending on a pre-splice `session/event` view.
+
++### Explicit atomic turn
++
++For a trusted, isolated host, configure `agentOptions.atomicTurn.gate` and call `agent.runAtomicTurn(input)` if the driver supports it. This experimental operation uses one direct input, leaves queued messages alone, and sends one prepared request without tool declarations. It bypasses ordinary pre-step, request, raw stream, retry and turn-stopping middleware. Use it only where those hooks are unnecessary. Ordinary sends and wakes remain ungated.
++
++The gate receives frozen candidate events and assistant frames, plus an abort signal. Cancellation preserves the inbox and discards late review results. Returning `{ kind: 'commit' }` publishes the event batch against the unchanged Session prefix, then releases the frames. Rejection returns the input and a fixed code to the caller. The adapter has already seen the request. A discarded request has no durable record. A committed batch still needs the normal persistence flush. Tools, multi-step turns, provider logging and external effects are outside this operation.
++
+ ### What a step does
+
+ Each step sends derived Session history and its visible tool schemas. System messages contain the initial instructions and subsequent section updates. Tool calls run through the guarded pipeline, and every model-visible fact is logged before the request is derived. The loop passes the complete raw call batch to `ctx.tools.execute()`; built-in root registries preserve model-order results and exclusive barriers. Cancellation aborts current activity and, unless `keepInbox` is set, clears pending work; an interrupted stream finalizes the text already delivered.
+diff --git a/packages/core/agent-loop/src/agent.ts b/packages/core/agent-loop/src/agent.ts
+index c07836b886c743aa38fff613d7d9e6c8d2535b38..5eb9dcf3960774ef5b981f80e8c9e812fa9a0ba9 100644
+--- a/packages/core/agent-loop/src/agent.ts
++++ b/packages/core/agent-loop/src/agent.ts
+@@ -10,6 +10,9 @@ import type {
+   AgentEventDispatch,
+   AgentOptions,
+   AgentStatus,
++  AtomicTurnOptions,
++  AssistantStreamFrame,
++  AtomicTurnResult,
+   CancelOptions,
+   ModelSelection,
+   ModelSelectionProjectionState,
+@@ -29,7 +32,7 @@ import {
+ import { assertNever, deepFreeze } from '@deepseek-ai/dsh-util-values'
+ import type { Scope } from '@deepseek-ai/dsh-scope'
+ import { createScope } from '@deepseek-ai/dsh-scope'
+-import type { EpochHeader, RequestContext, Session, SessionId, SessionSeq, TurnEndReason, UserMessage } from '@deepseek-ai/dsh-session'
++import type { EpochHeader, RequestContext, Session, SessionId, SessionSeq, SessionTurnScope, TurnEndReason, UserMessage } from '@deepseek-ai/dsh-session'
+ import { ToolCallRecovery } from '@deepseek-ai/dsh-session'
+ import { canonicalHeader, headerEquals } from '@deepseek-ai/dsh-session-store'
+ import { renderContextSections } from '@deepseek-ai/dsh-system-prompt'
+@@ -57,7 +60,7 @@ type Phase =
+     lastTurn: number
+     wakeRequested: boolean
+   }
+-  | { kind: 'running'; abort: AbortController; turn: number; step: number; wakeRequested: boolean }
++  | { kind: 'running'; atomic?: true; abort: AbortController; turn: number; step: number; wakeRequested: boolean }
+
+ type StepEndReason = Extract<TurnEndReason, { kind: 'completed' | 'max-tokens' }>
+
+@@ -73,6 +76,9 @@ type PreparedStep =
+     toolStep: ToolStep
+   }
+
++// Cap serialized adapter chunks retained for a single review.
++const MAX_ATOMIC_STREAM_BYTES = 1024 * 1024
++
+ /** Remove adapter-derived values before plugins propose the next request config. */
+ function requestProposal(header: EpochHeader): LlmCallConfig {
+   if (header.adapterDefaults === undefined) return header.config
+@@ -191,9 +197,148 @@ export class ReactLoopAgent implements Agent {
+     this.wakeDriver(this.phase.kind !== 'idle' && this.phase.abort.signal.aborted)
+   }
+
++  async runAtomicTurn(input: UserMessage): Promise<AtomicTurnResult> {
++    const options = this.options.atomicTurn
++    if (!options) return { kind: 'rejected', code: 'custody-unavailable', input }
++    if (this.lifetimeSignal.aborted) return { kind: 'rejected', code: 'atomic-turn-disposed', input }
++    if (this.phase.kind !== 'idle') return { kind: 'rejected', code: 'atomic-turn-busy', input }
++
++    const done = Promise.withResolvers<void>()
++    const phase: Phase = {
++      kind: 'running',
++      atomic: true,
++      abort: new AbortController(),
++      turn: this.phase.lastTurn,
++      step: 0,
++      wakeRequested: false,
++    }
++    this.activityDone = done.promise
++    this.setPhase(phase)
++    try {
++      const result = await this.loopCtx.agents.withInitiator(this, () =>
++        this.executeAtomicTurn(input, options, phase.turn + 1, phase.abort.signal))
++      if (result.kind === 'accepted') phase.turn++
++      return result
++    } finally {
++      this.setPhase({ kind: 'idle', lastTurn: phase.turn })
++      if (phase.wakeRequested && this.inbox.hasPending) this.wakeDriver()
++      done.resolve()
++    }
++  }
++
++  private async executeAtomicTurn(
++    input: UserMessage,
++    options: AtomicTurnOptions,
++    turn: number,
++    signal: AbortSignal,
++  ): Promise<AtomicTurnResult> {
++    const { sessions, systemPrompt, llm } = this.loopCtx
++    const failed = { kind: 'rejected', code: 'atomic-turn-failed', input } as const
++    const unavailable = { kind: 'rejected', code: 'custody-unavailable', input } as const
++    const frames: AssistantStreamFrame[] = []
++    let revision = this.assistantStreamRevision
++    let scope: SessionTurnScope | undefined
++    try {
++      signal.throwIfAborted()
++      scope = sessions.beginTurnScope?.(this.session)
++      if (!scope) return unavailable
++      const { session } = scope
++      const selection = this.model.current()
++      if (!selection) return failed
++      const position = { turn, step: 1 }
++      session.append('turn/start', { turn })
++      session.append('step/start', position)
++      const submitted = structuredClone(input)
++      const assembly = await systemPrompt.assemble({
++        ...assembleContextFor(this, signal), modelSelection: selection,
++        toolStep: ToolStep.capture(this.loopCtx.tools, this),
++      })
++      signal.throwIfAborted()
++      const prepared = await llm.prepareCall(this.requestSeed(selection), signal)
++      signal.throwIfAborted()
++      if (!prepared.streamAtomic) return unavailable
++      for (const { message, intent } of assembly.systemUpdates(false)) {
++        session.append('system/message', { ...position, message }, intent)
++      }
++      session.append('user/message', submitted, { surfaceOp: 'append' })
++      const context = this.runtimeContext.project(renderContextSections(assembly))
++      if (context) session.append('user/message', context, { surfaceOp: 'append' })
++      const request = this.buildRequest(prepared.config, prepared, [], position, false, signal, session)
++      const attempt = new AssistantStreamAttempt(
++        this.id, this.assistantAttemptCounter + 1, () => ++revision, turn, 1, (frame) => { frames.push(frame) },
++      )
++      attempt.start()
++      let bytes = 0
++      let finished = false
++      for await (const chunk of prepared.streamAtomic(request)) {
++        signal.throwIfAborted()
++        bytes += Buffer.byteLength(JSON.stringify(chunk))
++        if (finished || bytes > MAX_ATOMIC_STREAM_BYTES) return failed
++        if (chunk.type === 'tool-call-delta'
++          || (chunk.type === 'block-start' && chunk.blockType === 'tool-call')
++          || (chunk.type === 'block-end' && chunk.block.type === 'tool-call')
++          || (chunk.type === 'finish' && chunk.reason.kind === 'tool-calls')) {
++          return { kind: 'rejected', code: 'atomic-tool-unsupported', input }
++        }
++        finished = chunk.type === 'finish'
++        attempt.push(chunk)
++      }
++      signal.throwIfAborted()
++      if (!finished || attempt.finish.kind !== 'stop') return failed
++      const message = createAssistantMessage({
++        content: attempt.blocks(),
++        source: {
++          provider: request.provider,
++          model: request.model,
++          ...attempt.replayState === undefined ? {} : { replayState: attempt.replayState },
++        },
++      })
++      attempt.settle('assistant/message', () => session.append('assistant/message', {
++        ...position, message,
++        ...attempt.usage === undefined ? {} : { usage: attempt.usage },
++        stream: attempt.stream,
++      }, { surfaceOp: 'append' }).seq)
++      session.append('step/end', position)
++      session.append('turn/end', { turn, reason: { kind: 'completed' } })
++
++      const preview = deepFreeze({ turn, events: scope.events, assistantFrames: frames })
++      const canceled = Promise.withResolvers<undefined>()
++      const abort = (): void => { canceled.resolve(undefined) }
++      signal.addEventListener('abort', abort, { once: true })
++      try {
++        const verdict = await Promise.race([options.gate(preview, signal), canceled.promise])
++        if (signal.aborted) return failed
++        if (!verdict) return unavailable
++        if (verdict.kind !== 'commit') {
++          return verdict.kind === 'reject' && verdict.code === 'evidence-not-owned'
++            ? { kind: 'rejected', code: 'evidence-not-owned', input }
++            : unavailable
++        }
++      } catch {
++        // No reviewer exception or cause may escape into ordinary error reporting.
++        return unavailable
++      } finally {
++        signal.removeEventListener('abort', abort)
++      }
++      signal.throwIfAborted()
++      scope.commit()
++    } catch {
++      // No staged attempts, diagnostics, or retries are published on failure.
++      return failed
++    } finally {
++      scope?.discard()
++    }
++    this.requestHeaderLogged = true
++    this.requestSurfaceGeneration = this.session.surface.contentGeneration
++    this.assistantAttemptCounter++
++    this.assistantStreamRevision = revision
++    for (const frame of frames) this.dispatch.emit('agent/assistant-stream', { frame })
++    return { kind: 'accepted' }
++  }
++
+   cancel(cause: AgentCancelCause, options: CancelOptions = {}): void {
+     try {
+-      if (!options.keepInbox) this.inbox.clear()
++      if (!options.keepInbox && !(this.phase.kind === 'running' && this.phase.atomic)) this.inbox.clear()
+     } finally {
+       // Queue persistence must not prevent cancellation of admitted work.
+       if (this.phase.kind !== 'idle') {
+@@ -237,11 +382,11 @@ export class ReactLoopAgent implements Agent {
+   private wakeDriver(wakeAfterAbort = false): void {
+     if (this.lifetimeSignal.aborted) return
+     if (this.phase.kind !== 'idle') {
+-      // Maintenance and aborted drivers cannot deliver the wake: latch it for
++      // Maintenance, atomic calls and aborted drivers cannot deliver the wake: latch it for
+       // replay at convergence. Live drivers claim queued work themselves;
+       // disposal never latches, so teardown waits on no model turn.
+       const reason = abortedCancelCause(this.phase.abort.signal)
+-      if (reason?.kind !== 'disposed' && (this.phase.kind === 'maintenance' || wakeAfterAbort)) {
++      if (reason?.kind !== 'disposed' && (this.phase.kind === 'maintenance' || this.phase.atomic || wakeAfterAbort)) {
+         this.phase.wakeRequested = true
+       }
+       return
+@@ -613,13 +758,7 @@ export class ReactLoopAgent implements Agent {
+     }
+   }
+
+-  /** Resolve request config for the step's selection and bind its adapter before admitting model-visible input. */
+-  private async prepareRequest(
+-    turn: number,
+-    step: number,
+-    selection: Readonly<ModelSelection>,
+-    signal: AbortSignal,
+-  ): Promise<{ config: LlmCallConfig; preparedCall?: PreparedLlmCall }> {
++  private requestSeed(selection: Readonly<ModelSelection>): LlmCallConfig {
+     const { session } = this
+
+     // A loop instance seeds output controls from its options until it logs its
+@@ -630,7 +769,17 @@ export class ReactLoopAgent implements Agent {
+       ? requestProposal(session.requestHeader()!)
+       : maxTokens === undefined ? {} : { maxTokens }
+     const { provider: _provider, model: _model, reasoningEffort: _effort, ...controls } = persisted
+-    const seedConfig = deepFreeze(structuredClone({ ...controls, ...selection }))
++    return deepFreeze(structuredClone({ ...controls, ...selection }))
++  }
++
++  /** Resolve request config for the step's selection and bind its adapter before admitting model-visible input. */
++  private async prepareRequest(
++    turn: number,
++    step: number,
++    selection: Readonly<ModelSelection>,
++    signal: AbortSignal,
++  ): Promise<{ config: LlmCallConfig; preparedCall?: PreparedLlmCall }> {
++    const seedConfig = this.requestSeed(selection)
+     const proposedConfig = await this.dispatch.waterfall(
+       'agent/request', { turn, step, signal },
+       () => Promise.resolve(seedConfig),
+@@ -664,34 +813,34 @@ export class ReactLoopAgent implements Agent {
+     position: { turn: number; step: number },
+     startsRequestSeries: boolean,
+     signal: AbortSignal,
++    session = this.session,
+   ): GenerateOptions {
+-    const { session } = this
+     const surfaceGeneration = session.surface.contentGeneration
+     const header = canonicalHeader({
+       config,
+       ...preparedCall === undefined ? {} : { adapterDefaults: preparedCall.adapterDefaults },
+       ...tools.length > 0 ? { tools } : {},
+     })
+-    const baseline = this.session.requestHeader()
++    const baseline = session.requestHeader()
+     const startsSeries = startsRequestSeries
+       || this.requestSurfaceGeneration !== surfaceGeneration
+     let headerSeq: SessionSeq | undefined
+     if (!this.requestHeaderLogged) {
+       // Compaction during the first resumed pre-step must still mark a new series.
+-      headerSeq = this.session.append('request/header', {
++      headerSeq = session.append('request/header', {
+         header,
+         reason: baseline === undefined ? 'initial' : 'resume',
+         ...startsSeries ? { startsSeries: true } : {},
+       }).seq
+-      this.requestHeaderLogged = true
++      if (session === this.session) this.requestHeaderLogged = true
+     } else if (baseline === undefined || !headerEquals(baseline, header)) {
+-      headerSeq = this.session.append('request/header', {
++      headerSeq = session.append('request/header', {
+         header,
+         reason: 'change',
+         ...startsSeries ? { startsSeries: true } : {},
+       }).seq
+     } else if (startsSeries) {
+-      this.session.append('request/header', { header, reason: 'series' })
++      session.append('request/header', { header, reason: 'series' })
+     }
+     if (baseline !== undefined && headerSeq !== undefined) {
+       const previousNames = new Set(baseline.tools?.map(tool => tool.name))
+@@ -708,7 +857,7 @@ export class ReactLoopAgent implements Agent {
+         }, { surfaceOp: 'append' })
+       }
+     }
+-    this.requestSurfaceGeneration = surfaceGeneration
++    if (session === this.session) this.requestSurfaceGeneration = surfaceGeneration
+
+     const contextWindow = preparedCall?.context?.contextWindow
+     const systemPromptUpdate = preparedCall?.systemPromptUpdate
+@@ -741,7 +890,7 @@ export class ReactLoopAgent implements Agent {
+       messages: boundaryMessages,
+       toolHistory: session.toolHistory(),
+       ...header.tools !== undefined ? { tools: header.tools } : {},
+-      sessionId: this.session.id,
++      sessionId: session.id,
+       signal,
+     }))
+     return request
+diff --git a/packages/core/agent-loop/tests/atomic-turn.spec.ts b/packages/core/agent-loop/tests/atomic-turn.spec.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..643f39241c1e7510ae4e951a6c98b1fd0a157e2f
+--- /dev/null
++++ b/packages/core/agent-loop/tests/atomic-turn.spec.ts
+@@ -0,0 +1,290 @@
++import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
++import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
++import { setImmediate } from 'node:timers/promises'
++import { tmpdir } from 'node:os'
++import { join } from 'node:path'
++import { Context } from '@deepseek-ai/cordis'
++import AgentRegistry, { type AssistantStreamFrame, type AtomicTurnOptions, type AtomicTurnPreview } from '@deepseek-ai/dsh-agent'
++import AgentLoop from '@deepseek-ai/dsh-agent-loop'
++import { brandString } from '@deepseek-ai/dsh-brand'
++import LlmRuntime, { createUserMessage, type StreamChunk } from '@deepseek-ai/dsh-llm'
++import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
++import * as CheckpointPolicy from '@deepseek-ai/dsh-session-checkpoint-policy'
++import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
++import type { SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
++import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
++import SessionStore from '@deepseek-ai/dsh-session-store'
++import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
++import ToolRuntime from '@deepseek-ai/dsh-tools'
++import { expect, it, onTestFinished, vi } from 'vitest'
++import { MockAdapter, maxTokensResponse, textResponse, toolCallResponse } from './mock-adapter.ts'
++
++const input = (text: string) => createUserMessage({
++  content: [{ type: 'text', text }],
++  source: { kind: 'user' },
++})
++
++async function harness(script: ConstructorParameters<typeof MockAdapter>[0], gate?: AtomicTurnOptions['gate']) {
++  const ctx = new Context()
++  const root = await mkdtemp(join(tmpdir(), 'dsh-atomic-turn-'))
++  onTestFinished(async () => {
++    await ctx.fiber.dispose()
++    await rm(root, { recursive: true, force: true })
++  })
++  await ctx.plugin(LlmRuntime)
++  await ctx.plugin(SessionStore)
++  await ctx.plugin(PersistedSessionDataService)
++  await ctx.plugin(SessionProjectionRegistry)
++  await ctx.plugin(SystemPrompt)
++  await ctx.plugin(ToolRuntime)
++  await ctx.plugin(NativeToolRegistry)
++  await ctx.plugin(AgentRegistry)
++  await ctx.plugin(JsonlSessionPersistence, { root, compression: 'none' })
++  await ctx.plugin(CheckpointPolicy)
++  await ctx.plugin(AgentLoop, {})
++  const adapter = new MockAdapter(script)
++  ctx.llm.registerAdapter(['mock'], adapter)
++  const { agent } = await ctx.agents.create({
++    sessionId: brandString<SessionId>('atomic'),
++    agentOptions: { provider: 'mock', model: 'mock', ...gate && { atomicTurn: { gate } } },
++  })
++  const events: SessionEvent[] = []
++  const chunks: StreamChunk[] = []
++  const frames: AssistantStreamFrame[] = []
++  const errors: unknown[] = []
++  const publishedLengths: number[] = []
++  let streams = 0
++  ctx.on('session/event', (session, event) => {
++    events.push(event)
++    publishedLengths.push(session.seq)
++  })
++  ctx.on('llm/stream', async function* (_request, next) {
++    streams++
++    for await (const chunk of next()) {
++      chunks.push(chunk)
++      yield chunk
++    }
++  })
++  ctx.on('agent/assistant-stream', ({ frame }) => { frames.push(frame) })
++  ctx.on('agent/error', ({ error }) => { errors.push(error) })
++
++  async function snapshot() {
++    const { session } = agent
++    expect(await ctx.sessions.flush(session)).toBe(true)
++    const files = (await readdir(root, { recursive: true })).filter(path => path.endsWith('.jsonl'))
++    const jsonl = await Promise.all(files.map(path => readFile(join(root, path), 'utf8')))
++    const history = await session.readEvents()
++    if (history.length) {
++      expect(jsonl).toHaveLength(1)
++      const reader = await ctx.sessionPersistence.open(agent.id, 'read')
++      try {
++        expect((await reader.read()).events).toEqual(history)
++      } finally {
++        await reader.close()
++      }
++    }
++    return {
++      history, jsonl, messages: session.deriveMessages(), boundary: ctx.agents.turnBoundaryOf(session),
++      inbox: [agent.inbox.nextTurn, agent.inbox.nextStep], streams,
++      events: [...events], chunks: [...chunks], frames: [...frames], errors: [...errors],
++    }
++  }
++  const run = (message: ReturnType<typeof input>) => {
++    if (!agent.runAtomicTurn) throw new Error('missing atomic turn entry point')
++    return agent.runAtomicTurn(message)
++  }
++  return { ctx, agent, adapter, run, snapshot, publishedLengths }
++}
++
++it('keeps a rejected turn private through review and publishes the next approved turn once', async () => {
++  const previews: AtomicTurnPreview[] = []
++  const during: unknown[] = []
++  const secret = 'T1-PREFIX [source:secret@1]'
++  const { agent, ctx, adapter, run, snapshot, publishedLengths } = await harness([
++    textResponse(secret), textResponse('approved'),
++  ], async (preview) => {
++    previews.push(preview)
++    during.push(agent.session === live && ctx.sessions.get(agent.id) === live && await snapshot())
++    return previews.length === 1 ? { kind: 'reject', code: 'evidence-not-owned' } : { kind: 'commit' }
++  })
++  const live = agent.session
++  agent.send(input('queued'), 'next-turn', false)
++  agent.inject(input('steering'))
++  const before = await snapshot()
++  const message = input('inspect the restricted source')
++  const original = structuredClone(message)
++  const result = await run(message)
++  expect(result).toEqual({ kind: 'rejected', code: 'evidence-not-owned', input: original })
++  expect(message).toEqual(original)
++  expect(adapter.requests).toHaveLength(1)
++  expect(JSON.stringify(previews[0]?.events)).toContain(secret)
++  expect(JSON.stringify(previews[0]?.assistantFrames)).toContain(secret)
++  expect(during).toEqual([before])
++  expect(await snapshot()).toEqual(before)
++
++  expect(await run(message)).toEqual({ kind: 'accepted' })
++  expect(during).toEqual([before, before])
++  expect(adapter.requests).toHaveLength(2)
++  for (const request of adapter.requests) {
++    expect(request.messages.map(message => message.role)).toEqual(['system', 'user'])
++    expect(request.messages[1]).toEqual(original)
++  }
++  expect(adapter.requests[1]?.messages[0]?.content).toEqual(adapter.requests[0]?.messages[0]?.content)
++  const after = await snapshot()
++  expect(after.inbox).toEqual(before.inbox)
++  expect(after.streams).toBe(0)
++  expect(after.errors).toEqual([])
++  expect(after.boundary.lastTurn).toBe(1)
++  expect(after.events).toEqual(after.history)
++  expect(after.events.slice(before.events.length).map(event => event.type)).toEqual([
++    'turn/start', 'step/start', 'system/message', 'user/message', 'request/header', 'request/context',
++    'assistant/message', 'step/end', 'turn/end',
++  ])
++  expect(new Set(publishedLengths.slice(before.events.length))).toEqual(new Set([after.history.length]))
++  expect(after.frames).toEqual(previews[1]?.assistantFrames)
++  expect(after.frames[0]).toMatchObject({ type: 'start', revision: 1 })
++  const assistant = after.events.find(event => event.type === 'assistant/message')
++  expect(after.frames.at(-1)).toMatchObject({ type: 'end', outcome: { kind: 'committed', seq: assistant?.seq } })
++  expect(after.jsonl[0]).toContain('approved')
++  expect(JSON.stringify(after)).not.toContain('T1-PREFIX')
++})
++
++it('fails closed on review exceptions and never publishes their details', async () => {
++  const { run, snapshot } = await harness([textResponse('private')], () => {
++    throw new Error('private', { cause: new Error('private') })
++  })
++  const before = await snapshot()
++  const message = input('test')
++  expect(await run(message)).toEqual({ kind: 'rejected', code: 'custody-unavailable', input: message })
++  expect(await snapshot()).toEqual(before)
++})
++
++it('rejects unsolicited tools before dispatch even with an approving gate', async () => {
++  const gate = vi.fn(() => ({ kind: 'commit' as const }))
++  const { ctx, run, snapshot, adapter } = await harness([toolCallResponse('id', 'probe', {}, 'private')], gate)
++  const execute = vi.spyOn(ctx.tools, 'execute')
++  const before = await snapshot()
++  const message = input('test')
++  expect(await run(message)).toEqual({ kind: 'rejected', code: 'atomic-tool-unsupported', input: message })
++  expect(execute).not.toHaveBeenCalled()
++  expect(gate).not.toHaveBeenCalled()
++  expect(adapter.requests).toHaveLength(1)
++  expect(adapter.requests[0]?.tools).toBeUndefined()
++  expect(await snapshot()).toEqual(before)
++})
++
++it('keeps an intervening inbox write and refuses a stale commit', async () => {
++  const { agent, run, adapter, snapshot } = await harness([textResponse('private')], () => {
++    agent.send(input('incoming'), 'next-turn', false)
++    return { kind: 'commit' }
++  })
++  const message = input('test')
++  expect(await run(message)).toMatchObject({ kind: 'rejected', input: message })
++  expect(adapter.requests).toHaveLength(1)
++  const after = await snapshot()
++  expect(after.events.map(event => event.type)).toEqual(['agent/inbox/spliced'])
++  expect(agent.inbox.nextTurn).toHaveLength(1)
++  expect(JSON.stringify(after)).not.toContain('private')
++})
++
++it.each([
++  { name: 'missing finish', response: textResponse('private').slice(0, -1) },
++  { name: 'truncation', response: maxTokensResponse('private') },
++  { name: 'adapter exception', response: () => { throw new Error('private') } },
++  { name: 'oversize delta', response: [{ type: 'text-delta' as const, index: 0, text: 'x'.repeat(1024 * 1024) }] },
++])('drops $name without retry or attempt publication', async ({ response }) => {
++  const gate = vi.fn(() => ({ kind: 'commit' as const }))
++  const { snapshot, adapter, run } = await harness([response], gate)
++  const before = await snapshot()
++  const message = input('test')
++  expect(await run(message)).toEqual({ kind: 'rejected', code: 'atomic-turn-failed', input: message })
++  expect(adapter.requests).toHaveLength(1)
++  expect(gate).not.toHaveBeenCalled()
++  expect(await snapshot()).toEqual(before)
++})
++
++it('keeps ordinary followup streaming and requires a gate for explicit turns', async () => {
++  const { agent, run, adapter, snapshot } = await harness([textResponse('ordinary')])
++  const message = input('test')
++  expect(await run(message)).toEqual({ kind: 'rejected', code: 'custody-unavailable', input: message })
++  expect(adapter.requests).toHaveLength(0)
++  agent.followup(message)
++  await agent.whenIdle()
++  const after = await snapshot()
++  expect(after.streams).toBe(1)
++  expect(after.chunks).toEqual(textResponse('ordinary'))
++  expect(after.frames.at(-1)?.type).toBe('end')
++  expect(after.jsonl[0]).toContain('ordinary')
++})
++
++it('checks the same fragmented answer against the current ownership', async () => {
++  const text = 'T1-PREFIX [source:secret@1]'
++  let owned = false
++  const { run, snapshot } = await harness([textResponse(text), textResponse(text)], (preview) => {
++    const response = preview.events.find(event => event.type === 'assistant/message')
++    const block = response?.data.message.content[0]
++    if (block?.type !== 'text' || block.text !== text) throw new Error('missing assembled answer')
++    return owned ? { kind: 'commit' } : { kind: 'reject', code: 'evidence-not-owned' }
++  })
++  const before = await snapshot()
++  const message = input('cite a source')
++  expect(await run(message)).toEqual({ kind: 'rejected', code: 'evidence-not-owned', input: message })
++  expect(await snapshot()).toEqual(before)
++  owned = true
++  expect(await run(message)).toEqual({ kind: 'accepted' })
++  expect((await snapshot()).jsonl[0]).toContain(text)
++})
++
++it('cancels a pending review without consuming the inbox or accepting its late verdict', async () => {
++  const pending = Promise.withResolvers<undefined>()
++  const release = Promise.withResolvers<undefined>()
++  const { run, agent, snapshot, adapter } = await harness([textResponse('private')], async () => {
++    pending.resolve(undefined)
++    await release.promise
++    return { kind: 'commit' }
++  })
++  agent.send(input('queued'), 'next-turn', false)
++  const before = await snapshot()
++  const message = input('test')
++  const result = run(message)
++  await pending.promise
++  expect(await run(message)).toMatchObject({ kind: 'rejected', code: 'atomic-turn-busy' })
++  agent.cancel({ kind: 'user' })
++  const canceled = await Promise.race([result, setImmediate('still waiting')])
++  release.resolve(undefined)
++  await agent.whenIdle()
++  expect(canceled).toEqual({ kind: 'rejected', code: 'atomic-turn-failed', input: message })
++  expect(adapter.requests).toHaveLength(1)
++  expect(await snapshot()).toEqual(before)
++})
++
++it('does not fall back to a legacy prepared stream without private dispatch', async () => {
++  const { ctx, run, snapshot, adapter } = await harness([textResponse('private')], () => ({ kind: 'commit' }))
++  const prepared = await ctx.llm.prepareCall({ provider: 'mock', model: 'mock' })
++  vi.spyOn(ctx.llm, 'prepareCall').mockResolvedValue({
++    config: prepared.config,
++    retryPolicy: prepared.retryPolicy,
++    adapterDefaults: prepared.adapterDefaults,
++    stream: request => prepared.stream(request),
++  })
++  const before = await snapshot()
++  const message = input('test')
++  expect(await run(message)).toEqual({ kind: 'rejected', code: 'custody-unavailable', input: message })
++  expect(adapter.requests).toHaveLength(0)
++  expect(await snapshot()).toEqual(before)
++})
++
++it.each(['session/event', 'agent/assistant-stream'])('keeps the commit when a listener on %s throws an unprintable value', async (name) => {
++  const { ctx, run, snapshot } = await harness([textResponse('approved')], () => ({ kind: 'commit' }))
++  const fail = (): never => { throw Object.create(null) }
++  if (name === 'session/event') {
++    ctx.on('session/event', (_, event) => { if (event.type === 'turn/start') fail() })
++  } else {
++    ctx.on('agent/assistant-stream', ({ frame }) => { if (frame.type === 'start') fail() })
++  }
++  expect(await run(input('test'))).toEqual({ kind: 'accepted' })
++  const after = await snapshot()
++  expect(after.boundary.lastTurn).toBe(1)
++  expect(after.events.at(-1)?.type).toBe('turn/end')
++  expect(after.jsonl[0]).toContain('approved')
++})
+diff --git a/packages/core/agent/src/dispatch.ts b/packages/core/agent/src/dispatch.ts
+index f5b9d5f402c82121c986ffc48dd9e8a4c8077521..7c5d1014514248fa89df485f3888f1dbfac32ae1 100644
+--- a/packages/core/agent/src/dispatch.ts
++++ b/packages/core/agent/src/dispatch.ts
+@@ -7,6 +7,7 @@
+  */
+
+ import type { Context, Events } from '@deepseek-ai/cordis'
++import { listenerErrorText } from '@deepseek-ai/dsh-util-values'
+ import { scopeTarget } from '@deepseek-ai/dsh-scope'
+ import type { Scoped } from '@deepseek-ai/dsh-scope'
+ import type { AssembleContext } from '@deepseek-ai/dsh-system-prompt'
+@@ -112,10 +113,10 @@ export function agentEvents(ctx: Context, agent: Agent, carrier: Scoped<Agent> =
+         try {
+           const returned: unknown = callback(...args)
+           void Promise.resolve(returned).catch((error: unknown) => {
+-            ctx.logger.warn(`agent event "${name}" listener rejected: ${String(error)}`)
++            ctx.logger.warn(`agent event "${name}" listener rejected: ${listenerErrorText(error)}`)
+           })
+         } catch (error: unknown) {
+-          ctx.logger.warn(`agent event "${name}" listener threw: ${String(error)}`)
++          ctx.logger.warn(`agent event "${name}" listener threw: ${listenerErrorText(error)}`)
+         }
+       }
+     },
+diff --git a/packages/core/agent/src/runtime-types.ts b/packages/core/agent/src/runtime-types.ts
+index 1d8088015ed1cfb0d87911b3c8af74c9ccea30b5..9e3bb61058e80ed5387aa6401398589493c1caef 100644
+--- a/packages/core/agent/src/runtime-types.ts
++++ b/packages/core/agent/src/runtime-types.ts
+@@ -11,7 +11,7 @@ import type { Scoped } from '@deepseek-ai/dsh-scope'
+ import type {
+   FinishReason, LlmAttemptId, LlmCallConfig, MessageId, ReasoningEffortId, ResolvedRetryPolicy, StreamChunk, TokenUsage,
+ } from '@deepseek-ai/dsh-llm'
+-import type { AgentCancelCause, Session, SessionSeq, UserMessage } from '@deepseek-ai/dsh-session'
++import type { AgentCancelCause, Session, SessionEvent, SessionSeq, UserMessage } from '@deepseek-ai/dsh-session'
+ export type { AgentCancelCause } from '@deepseek-ai/dsh-session'
+ import type { Agent, InboxTarget, ModelSelection } from './types.ts'
+ export type { Agent } from './types.ts'
+@@ -42,8 +42,36 @@ export interface AgentOptions {
+   reasoningEffort?: ReasoningEffortId | undefined
+   /** Maximum output tokens for each conversation-model request. */
+   maxTokens?: number
++  /** Explicit single-step transaction mode. Ordinary turns remain unchanged. */
++  atomicTurn?: AtomicTurnOptions
+ }
+
++/** Candidate state presented to the authority before an atomic turn commits. */
++export interface AtomicTurnPreview {
++  readonly turn: number
++  readonly events: readonly SessionEvent[]
++  readonly assistantFrames: readonly AssistantStreamFrame[]
++}
++
++/** Decision returned by the authority reviewing an atomic turn candidate. */
++export type AtomicTurnDecision =
++  | { readonly kind: 'commit' }
++  | { readonly kind: 'reject'; readonly code: 'evidence-not-owned' | 'custody-unavailable' }
++
++/** Authority callback for the explicit atomic turn mode. */
++export interface AtomicTurnOptions {
++  readonly gate: (preview: AtomicTurnPreview, signal: AbortSignal) => AtomicTurnDecision | Promise<AtomicTurnDecision>
++}
++
++/** Result returned to the caller that submitted an atomic turn. */
++export type AtomicTurnResult =
++  | { readonly kind: 'accepted' }
++  | {
++    readonly kind: 'rejected'
++    readonly code: 'evidence-not-owned' | 'custody-unavailable' | 'atomic-tool-unsupported' | 'atomic-turn-busy' | 'atomic-turn-disposed' | 'atomic-turn-failed'
++    readonly input: UserMessage
++  }
++
+ /** Options for {@link Agent.cancel}. */
+ export interface CancelOptions {
+   /**
+@@ -238,8 +266,17 @@ declare module './types.ts' {
+     readonly ctx: Context
+
+     /**
+-   * Clear queued and steering work — unless `keepInbox` — and abort the active
+-   * turn or between-turn task. The first cause wins for that activity. With no
++     * Run a single tool-free request without claiming the inbox. Only explicit
++     * calls on supporting drivers use this gate. Never fall back to a wake.
++     * @param input - direct user message, retained by the caller on rejection.
++     * @returns acceptance after publication or a fixed refusal code and the input.
++     */
++    runAtomicTurn?(input: UserMessage): Promise<AtomicTurnResult>
++
++    /**
++   * An explicit atomic turn always preserves the inbox on cancellation.
++   * Otherwise clear queued and steering work unless `keepInbox` is set.
++   * Abort the active turn or between-turn task. The first cause wins. With no
+    * active activity, cancellation is a no-op and does not arm later work.
+    * Queue-write failures still abort the activity and propagate to the caller.
+    * @param cause - the stable caller intent carried by the active operation signal.
+diff --git a/packages/core/session-store/src/index.ts b/packages/core/session-store/src/index.ts
+index e811e786b99e876c28d3d932ad290977f79326aa..897c8042b793de7190eeca6064f5d399b76474af 100644
+--- a/packages/core/session-store/src/index.ts
++++ b/packages/core/session-store/src/index.ts
+@@ -7,7 +7,7 @@
+  */
+
+ import { Context, Service } from '@deepseek-ai/cordis'
+-import { deepFreeze, snapshotJsonValue } from '@deepseek-ai/dsh-util-values'
++import { deepFreeze, listenerErrorText, snapshotJsonValue } from '@deepseek-ai/dsh-util-values'
+ import { scopeOf, scopeTarget } from '@deepseek-ai/dsh-scope'
+ import type { Scoped } from '@deepseek-ai/dsh-scope'
+ import { HarnessError } from '@deepseek-ai/dsh-error'
+@@ -36,9 +36,13 @@ import type {
+   SurfaceEventType,
+   SurfaceIntent,
+ } from '@deepseek-ai/dsh-session'
+-import type { Session as SessionInterface, SessionStore as SessionStoreInterface } from '@deepseek-ai/dsh-session'
+-import { SESSION_STATE_UNREGISTERED } from '@deepseek-ai/dsh-session-data'
+-import type { ReadonlySessionData, SessionData } from '@deepseek-ai/dsh-session-data'
++import type {
++  Session as SessionInterface,
++  SessionStore as SessionStoreInterface,
++  SessionTurnScope,
++} from '@deepseek-ai/dsh-session'
++import { ArraySessionData, SESSION_STATE_UNREGISTERED } from '@deepseek-ai/dsh-session-data'
++import type { ReadonlySessionData, SessionData, SessionDataService } from '@deepseek-ai/dsh-session-data'
+ import { SurfaceManager } from './surface.ts'
+ import { requestContextStateDefinition, requestHeaderStateDefinition } from './request-header.ts'
+ import { snapshotToolHistory, toolHistoryStateDefinition } from './tool-history.ts'
+@@ -51,6 +55,14 @@ export { foldSurface } from './surface.ts'
+ export { canonicalHeader, headerEquals } from './request-header.ts'
+ export { validateSessionLog } from './validation.ts'
+
++function scopeInput(event: SessionEvent): SessionEventInput {
++  if (event.surfaceOp === undefined) return [event.type, event.data] as SessionEventInput
++  return [event.type, event.data, {
++    surfaceOp: event.surfaceOp,
++    ...event.sourceEventSeqs === undefined ? {} : { sourceEventSeqs: event.sourceEventSeqs },
++  }] as SessionEventInput
++}
++
+ type SessionCallback = (...args: unknown[]) => unknown
+
+ /** Resolve one listener snapshot, including Cordis's internal dispatch checks. */
+@@ -70,10 +82,10 @@ function invokeContainedSessionObservers(
+     try {
+       const returned: unknown = callback(...args)
+       void Promise.resolve(returned).catch((error: unknown) => {
+-        ctx.logger.warn(`session "${id}": ${name} listener rejected: ${String(error)}`)
++        ctx.logger.warn(`session "${id}": ${name} listener rejected: ${listenerErrorText(error)}`)
+       })
+     } catch (error: unknown) {
+-      ctx.logger.warn(`session "${id}": ${name} listener threw: ${String(error)}`)
++      ctx.logger.warn(`session "${id}": ${name} listener threw: ${listenerErrorText(error)}`)
+     }
+   }
+ }
+@@ -254,9 +266,36 @@ export class Session implements SessionInterface {
+     return new Session(data, options.mode, options.projections)
+   }
+
++  /**
++   * Stage one turn against this Session's immutable prefix.
++   * @param service - state definitions used by the detached data.
++   * @param projections - message interpreters borrowed from the store.
++   * @returns a private candidate and a single synchronous publication decision.
++   */
++  beginTurnScope(service: SessionDataService, projections: readonly SessionMessageProjection[]): SessionTurnScope {
++    const baseSeq = this.seq
++    const data = new ArraySessionData({
++      header: this.header,
++      inheritedEventCount: this.inheritedEventCount,
++      events: [...this.log],
++    }, service)
++    const session = new Session(data, 'turn', projections)
++    let open = true
++    return {
++      session,
++      get events() { return session.log.slice(baseSeq) },
++      commit: () => {
++        if (!open || this.seq !== baseSeq) throw new Error('stale turn scope')
++        open = false
++        this.append(session.log.slice(baseSeq).map(scopeInput))
++      },
++      discard() { open = false },
++    }
++  }
++
+   private constructor(
+     data: SessionData,
+-    mode: 'create' | 'restore',
++    mode: 'create' | 'restore' | 'turn',
+     projections: readonly SessionMessageProjection[] = [],
+   ) {
+     this.data = data
+@@ -268,6 +307,8 @@ export class Session implements SessionInterface {
+     const inheritedEventCount = data.inheritedEventCount
+     this.inheritedEventCount = inheritedEventCount
+     this.firstLifecycleSeq = mode === 'create' && this.header.isSeeded ? inheritedEventCount : this.firstLiveSeq
++    // A private turn continues the same lifecycle and must preserve sequence numbers.
++    if (mode === 'turn') return
+     // A fresh seeded child always owns one tagged marker at its inherited cut,
+     // even when the copied prefix already ends in an ancestor marker. Restore
+     // retains that durable marker and appends only the ordinary resume marker,
+@@ -633,6 +674,13 @@ export class SessionStore extends Service implements SessionStoreInterface {
+     }, 'sessions.registerMessageProjection()')
+   }
+
++  beginTurnScope(session: SessionInterface): SessionTurnScope {
++    this.liveEntryFor(session)
++    const service = this.ctx.get('sessionData')
++    if (!(session instanceof Session) || !service) throw new Error('turn staging unavailable')
++    return session.beginTurnScope(service, this.projections)
++  }
++
+   constructor(ctx: Context) {
+     super(ctx, 'sessions')
+     ctx.inject(['typert'], (typeCtx) => {
+diff --git a/packages/core/session/src/index.ts b/packages/core/session/src/index.ts
+index 11f43ce8c517995571790d91b79462dd08f17d4b..b8f83249b146136bf5d98c488a5324c3ece742c5 100644
+--- a/packages/core/session/src/index.ts
++++ b/packages/core/session/src/index.ts
+@@ -22,7 +22,7 @@ export { SessionForkError } from './fork-error.ts'
+ export type { SessionForkErrorCode } from './fork-error.ts'
+ export * from './types.ts'
+ export type { Session } from './session.ts'
+-export type { SessionStore } from './store.ts'
++export type { SessionStore, SessionTurnScope } from './store.ts'
+ export type { AssistantMessage, DeveloperMessage, SystemMessage, ToolResultMessage, UserMessage } from '@deepseek-ai/dsh-llm'
+ export { interruptedTurnClosers, ToolCallRecovery, TOOL_NOT_STARTED, TOOL_OUTCOME_UNKNOWN } from './repair.ts'
+ export type { SystemSurfaceNode, SessionSurface, SurfaceFoldReplacement, SurfaceFoldResult, SessionMessageProjection, SessionMessageProjectionContext } from './surface.ts'
+diff --git a/packages/core/session/src/store.ts b/packages/core/session/src/store.ts
+index 35481756d9020ae00c773f71551bb6a17a485256..c940a02c57f0db8cd902eb075afb3569e44319be 100644
+--- a/packages/core/session/src/store.ts
++++ b/packages/core/session/src/store.ts
+@@ -5,7 +5,7 @@
+
+ import type { Session } from './session.ts'
+ import type { SessionMessageProjection } from './surface.ts'
+-import type { SessionId } from './types.ts'
++import type { SessionEvent, SessionId } from './types.ts'
+
+ /**
+  * The session store service (`ctx.sessions`): constructs Sessions from Session
+@@ -26,6 +26,16 @@ export interface SessionStore {
+    */
+   registerMessageProjection(projection: SessionMessageProjection): () => Promise<void>
+
++  /**
++   * Open an unpublished overlay for one live Session. Appends made through the
++   * overlay validate and fold against the overlay only. `commit()` publishes
++   * the complete candidate batch once, while `discard()` drops it without a
++   * Session event, projection, or persistence notification.
++   * @param session - the live Session whose current prefix is to be reused.
++   * @returns an isolated writer when this store supports turn staging.
++   */
++  beginTurnScope?(session: Session): SessionTurnScope
++
+   /**
+    * Enter a session into the store: install the module-private
+    * append publication hooks and add it to the store. Writes remain disabled
+@@ -88,3 +98,15 @@ export interface SessionStore {
+   list(): Session[]
+
+ }
++
++/** One live-session overlay used by an explicit atomic turn caller. */
++export interface SessionTurnScope {
++  /** The detached Session used while the scope is open. */
++  readonly session: Session
++  /** Candidate events after the live Session's committed prefix. */
++  readonly events: readonly SessionEvent[]
++  /** Publish all candidate events as one validated Session batch. */
++  commit(): void
++  /** Drop all candidate events. */
++  discard(): void
++}
+diff --git a/packages/llm/llm/src/index.ts b/packages/llm/llm/src/index.ts
+index d214f8d32d557effa104ff76647cc609cf2a0514..5b23074987e68b1115e7aa908c6d394621f2f3b0 100644
+--- a/packages/llm/llm/src/index.ts
++++ b/packages/llm/llm/src/index.ts
+@@ -179,6 +179,13 @@ export interface PreparedLlmCall {
+    * @returns the chunk stream, including the `llm/stream` waterfall.
+    */
+   stream(options: GenerateOptions): AsyncIterable<StreamChunk>
++  /**
++   * Dispatch the same single-use call privately for host review. A caller
++   * requiring private dispatch must refuse when this method is absent.
++   * @param options - fully assembled request carrying the prepared config.
++   * @returns adapter chunks without ordinary stream middleware.
++   */
++  streamAtomic?(options: GenerateOptions): AsyncIterable<StreamChunk>
+ }
+
+ /** One adapter-owned model-resolution generation bound to its eventual stream call. */
+@@ -989,6 +996,24 @@ export class LlmRuntime extends TypertRemoteService {
+         : {},
+     })
+     let dispatched = false
++    const claim = (options: GenerateOptions): PreparedDispatch => {
++      if (dispatched) {
++        throw new LlmError('a prepared LLM call can only be dispatched once', 'INVALID_PREPARED_CALL')
++      }
++      if (!callConfigEquals(options, resolvedConfig)) {
++        throw new LlmError(
++          'prepared LLM call config changed before adapter dispatch',
++          'INVALID_PREPARED_CALL',
++        )
++      }
++      dispatched = true
++      return {
++        registration,
++        config: resolvedConfig,
++        modelInfo,
++        dispatch: options => adapterCall.stream(options),
++      }
++    }
+     return Object.freeze({
+       config: resolvedConfig,
+       retryPolicy: registration.retryPolicy,
+@@ -999,24 +1024,8 @@ export class LlmRuntime extends TypertRemoteService {
+         : { inputModalities: Object.freeze([...modelInfo.inputModalities]) },
+       ...modelInfo.systemPromptUpdate === undefined ? {} : { systemPromptUpdate: modelInfo.systemPromptUpdate },
+       ...modelInfo.toolUpdate === undefined ? {} : { toolUpdate: modelInfo.toolUpdate },
+-      stream: (options: GenerateOptions): AsyncIterable<StreamChunk> => {
+-        if (dispatched) {
+-          throw new LlmError('a prepared LLM call can only be dispatched once', 'INVALID_PREPARED_CALL')
+-        }
+-        if (!callConfigEquals(options, resolvedConfig)) {
+-          throw new LlmError(
+-            'prepared LLM call config changed before adapter dispatch',
+-            'INVALID_PREPARED_CALL',
+-          )
+-        }
+-        dispatched = true
+-        return this.streamWithRegistration(options, {
+-          registration,
+-          config: resolvedConfig,
+-          modelInfo,
+-          dispatch: options => adapterCall.stream(options),
+-        })
+-      },
++      stream: (options: GenerateOptions) => this.streamWithRegistration(options, claim(options)),
++      streamAtomic: (options: GenerateOptions) => this.adapterStream(options, claim(options)),
+     })
+   }
+
+diff --git a/packages/util/values/src/index.ts b/packages/util/values/src/index.ts
+index d61c011cd19345a9b0da04d28d8e23fcffe6600a..3183fd71e88e5d061bacb4d18bab9c77f57d4f8c 100644
+--- a/packages/util/values/src/index.ts
++++ b/packages/util/values/src/index.ts
+@@ -1,5 +1,18 @@
+ /** Duplicate-install-safe JSON and immutable-value helpers. @module @deepseek-ai/dsh-util-values */
+
++/**
++ * Format a listener failure without letting a secondary coercion error interrupt publication.
++ * @param error - value thrown or rejected by the listener.
++ * @returns the usual string representation or a fixed fallback.
++ */
++export function listenerErrorText(error: unknown): string {
++  try {
++    return String(error)
++  } catch {
++    return '<unprintable thrown value>'
++  }
++}
++
+ /** A value that round-trips through JSON without loss. */
+ export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue }
+
+# dsh-atomic-turn.patch end

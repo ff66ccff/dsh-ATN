@@ -11,7 +11,7 @@ import { observeRequesterTask } from '../src/requester-feedback.ts'
 import type {} from '../src/observer.ts'
 import type {} from '@deepseek-ai/dsh-agent-team'
 import type {} from '@deepseek-ai/dsh-subagent'
-import { NATIVE_TEAM_PROTOCOL } from './native-team-runtime.ts'
+import { NATIVE_TEAM_PROTOCOL, isInitialDelegation } from './native-team-runtime.ts'
 import { createAtnCostMeter } from './atn-cost.ts'
 import { measureAtnFixedContext } from '../src/tools.ts'
 
@@ -371,6 +371,7 @@ export async function installTelemetry(ctx: Context, options: TelemetryOptions):
       if (nativeReceipts.has(key)) return
       nativeReceipts.add(key)
       const settlement = event.data.source.kind === 'subagent-settled'
+      if (!settlement && isInitialDelegation(event.data.content)) return
       const bytes = Buffer.byteLength(JSON.stringify(event.data), 'utf8')
       if (current) {
         if (settlement) { nativeTeam.inbox.settlementNotices++; nativeTeam.inbox.settlementBytes += bytes }

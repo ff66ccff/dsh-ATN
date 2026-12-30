@@ -1,0 +1,27 @@
+{
+  "profile": "mesh-isolated-pilot",
+  "dshVersion": "0.4.0-alpha.1",
+  "model": "ccs-pirte-copy/gpt-6.3-astra",
+  "credentialEnv": ["MESH_PILOT_API_KEY"],
+  "price": {
+    "model": "ccs-pirte-copy/gpt-6.3-astra",
+    "costKnown": false,
+    "usdPerMillion": {
+      "input": null,
+      "output": null,
+      "cacheRead": null,
+      "cacheWrite": null
+    },
+    "perRequestMicroUsd": null
+  },
+  "calls": {
+    "main": { "requests": 2, "maxRetries": 1, "maxInputTokens": 1000, "maxOutputTokens": 500 },
+    "title": { "requests": 1, "maxRetries": 1, "maxInputTokens": 100, "maxOutputTokens": 25 },
+    "auxiliary": { "requests": 1, "maxRetries": 0, "maxInputTokens": 200, "maxOutputTokens": 50 }
+  },
+  "power": {
+    "target": 0.8,
+    "requiredClustersPerFamily": 30,
+    "seed": 20261225
+  }
+}

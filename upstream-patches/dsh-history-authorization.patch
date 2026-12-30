@@ -1,0 +1,1230 @@
+diff --git a/packages/api/gateway/README.md b/packages/api/gateway/README.md
+index aee0d6c4b6391d8830d3dc241d6bf3261d30d2bf..c60ed4fb8a46224f5585bfc0a1905f74195d9b6e 100644
+--- a/packages/api/gateway/README.md
++++ b/packages/api/gateway/README.md
+@@ -24,6 +24,8 @@ Two-sided Typert RPC endpoint for Host and Client Cordis environments. The Host
+ <a id="host-service-typertgatewayservice-ctx-key-typertgateway"></a>
+ ## Host service: `TypertGatewayService` (ctx key: `typertGateway`)
+
++For calls that bind a delivery guard, Gateway checks the completed result before returning it to an in-process caller or encoding it for RPC. It also checks each stream item before yielding. A carrier that queues items must preserve the `RemoteDownlink` and call `checkDelivery?.()` before handing each item to its writer. The WebSocket mux performs this check when a queued write reaches the front. A refusal stops that logical stream. Queued bytes can remain in memory until then. Data already handed to a writer cannot be recalled.
++
+ `ctx.typertGateway.invoke()` resolves the current descriptor and Cordis Service for each call, validates exact named arguments, resolves registered object or Context identities, and invokes the public business method. Business Services extend `TypertRemoteService` and mark methods with `@Remote` or `@RemoteScope` from [`dsh-typert-protocol`](../../typert/protocol/README.md); `bindTypertRemote()` remains available when another base class owns inheritance.
+
+ Strict mode reads generated invocation descriptors from `ctx.typert.local`. Lookup parameters use the currently active resolver in `ctx.typert.lookups`: the business package registers the stable declaration and default policy, while Host composition can override resolution behavior with effect-scoped `configure()`; `@RemoteScope` resolves its receiver through a registered Host Context adapter. SRC mode is a development fallback for endpoints that have never had a strict definition; it parses simple parameter names and accepts only JSON-safe values for non-lookup parameters. Withdrawing an observed strict definition fails instead of weakening validation. For unary results, Gateway executes the generated codec's `encode()` when present and otherwise keeps strict JSON values unchanged; SRC recursively detects runtime byte values. Both paths return JSON-compatible metadata and result-relative byte attachments to Connection for transport framing.
+diff --git a/packages/api/gateway/src/index.ts b/packages/api/gateway/src/index.ts
+index 7d154e4d0661c75239ac4bdd1152d7371c609aad..99203e1968062f977df0d0bc108731f30c141e2f 100644
+--- a/packages/api/gateway/src/index.ts
++++ b/packages/api/gateway/src/index.ts
+@@ -37,6 +37,7 @@ import {
+ import type {
+   InvokeRemoteRequest,
+   PendingRemoteEventInfo,
++  RemoteDownlink,
+   TypertGateway,
+   TypertGatewayErrorCode,
+   TypertGatewayWireStream,
+@@ -71,6 +72,7 @@ import {
+ export type {
+   InvokeRemoteRequest,
+   PendingRemoteEventInfo,
++  RemoteDownlink,
+   TypertGateway,
+   TypertGatewayErrorCode,
+   TypertGatewayWireStream,
+@@ -399,7 +401,10 @@ export class TypertGatewayService extends Service implements TypertGateway {
+    * @throws {@link TypertGatewayError} for dispatch, provider, or boundary failures; lookup-policy and business errors retain identity.
+    */
+   async invoke(request: InvokeRemoteRequest): Promise<unknown> {
+-    return this.invokePrepared(await this.prepareInvocation(request, new AbortController()))
++    const prepared = await this.prepareInvocation(request, new AbortController())
++    const result = await this.invokePrepared(prepared)
++    prepared.invocation.deliveryGuard?.check()
++    return result
+   }
+
+   private async invokePrepared(prepared: PreparedInvocation): Promise<unknown> {
+@@ -435,7 +440,7 @@ export class TypertGatewayService extends Service implements TypertGateway {
+    * `control` belongs to the logical stream: a rejected uplink item aborts it
+    * with the Remote failure as the reason so the carrier delivers that failure.
+    */
+-  private async openStream(request: InvokeRemoteRequest, control: AbortController): Promise<AsyncIterable<unknown>> {
++  private async openStream(request: InvokeRemoteRequest, control: AbortController): Promise<RemoteDownlink> {
+     const prepared = await this.prepareInvocation(request, control)
+     if (prepared.descriptor.mode === undefined) {
+       await prepared.invocation.close()
+@@ -462,7 +467,10 @@ export class TypertGatewayService extends Service implements TypertGateway {
+         { field: 'result' },
+       )
+     }
+-    return cancellableStream(source, prepared.endpoint, prepared.invocation)
++    const stream = cancellableStream(source, prepared.endpoint, prepared.invocation)
++    const guard = prepared.invocation.deliveryGuard
++    if (guard === undefined) return stream
++    return Object.assign(stream, { checkDelivery: () => { guard.check() } })
+   }
+
+   private async dispatchRpc(
+@@ -507,7 +515,7 @@ export class TypertGatewayService extends Service implements TypertGateway {
+     signal: AbortSignal,
+     control: AbortController,
+     uplinkWindow?: RemoteInvocation['uplinkWindow'],
+-  ): Promise<AsyncIterable<unknown>> {
++  ): Promise<RemoteDownlink> {
+     if (endpoint === REMOTE_EVENT_STREAM_ENDPOINT) {
+       // A Gateway-owned stream reads no uplink: releasing it now keeps its items out of the bounded inbox.
+       releaseUplink(uplink)
+@@ -757,6 +765,7 @@ export class TypertGatewayService extends Service implements TypertGateway {
+         new AbortController(),
+       )
+       const value = await this.invokePrepared(prepared)
++      prepared.invocation.deliveryGuard?.check()
+       // A void or explicitly absent business result carries no `value` field;
+       // JSON has no `undefined`, and the envelope's optional slot is the one
+       // representation of absence that both args and results already use.
+@@ -776,6 +785,7 @@ export class TypertGatewayService extends Service implements TypertGateway {
+     const descriptor = this.resolveDescriptor(request.namespace, request.method, endpoint)
+     assertExactArguments(request.args, descriptor, endpoint)
+     const validated = validateArguments(descriptor, request.args, endpoint)
++    let recheckAccess: (() => boolean) | undefined
+     // Access precedes lookup resolution, so a refused call activates nothing.
+     // oxlint-disable-next-line typescript/no-unnecessary-condition -- other packages merge non-owner kinds into PrincipalMap.
+     if (request.peer.principal.kind !== 'owner') {
+@@ -786,20 +796,23 @@ export class TypertGatewayService extends Service implements TypertGateway {
+         validated,
+         request.signal ?? NEVER_ABORTED_SIGNAL,
+       )
+-      const decision: RemoteAccessDecision = resources === undefined
++      const principal = request.peer.principal
++      const decide = (): RemoteAccessDecision => resources === undefined
+         ? { kind: 'deny', reason: 'resource-invalid' }
+         : this.ctx.remoteAccess.decide({
+-          principal: request.peer.principal,
++          principal,
+           action: `${descriptor.namespace}/${descriptor.method}`,
+           resources,
+           args: validated,
+         })
++      const decision = decide()
+       if (decision.kind === 'deny') {
+         throw new RemoteError('remote-access/denied', `remote access: ${endpoint}: access denied (${decision.reason})`, {
+           action: endpoint,
+           reason: decision.reason,
+         })
+       }
++      recheckAccess = () => decide().kind === 'allow'
+     }
+     const receiverContext = await this.resolveReceiverContext(descriptor, validated, endpoint)
+     const receiver: unknown = receiverContext.get(descriptor.service)
+@@ -826,6 +839,7 @@ export class TypertGatewayService extends Service implements TypertGateway {
+         endpoint,
+         abort: (reason) => { control.abort(reason) },
+       },
++      recheckAccess,
+     )
+     if (descriptor.cancellation !== undefined) args.push(signal)
+     // The method runs on a Service view bound to a Context carrying this call:
+@@ -1318,6 +1332,7 @@ async function *cancellableStream(
+       const next = await Promise.race([Promise.resolve(iterator.next()), aborted])
+       rejectAbort = undefined
+       if (next.done === true) return
++      invocation.deliveryGuard?.check()
+       yield next.value
+     }
+   } finally {
+@@ -1435,6 +1450,12 @@ class UplinkDecoder implements AsyncIterable<unknown>, AsyncIterator<unknown> {
+ class GatewayInvocation implements RemoteInvocation {
+   private decoder: UplinkDecoder | undefined
+   private taken = false
++  deliveryGuard?: { check(): void }
++
++  guardDelivery(guard: { check(): void }): void {
++    if (this.deliveryGuard !== undefined) throw new Error('Remote delivery guard already bound')
++    this.deliveryGuard = guard
++  }
+
+   get uplinkWindow(): RemoteInvocation['uplinkWindow'] { return this.uplink_.window }
+
+@@ -1444,6 +1465,7 @@ class GatewayInvocation implements RemoteInvocation {
+    * @param peer - Peer the call speaks for.
+    * @param signal - the signal the method observes.
+    * @param uplink - carrier items and the codec that decodes them.
++   * @param recheckAccess - replay the non-owner decision with the original resolved resources.
+    */
+   constructor(
+     readonly request: RemoteInvocation['request'],
+@@ -1451,6 +1473,7 @@ class GatewayInvocation implements RemoteInvocation {
+     readonly peer: PeerScope,
+     readonly signal: AbortSignal,
+     private readonly uplink_: UplinkSource,
++    readonly recheckAccess: (() => boolean) | undefined,
+   ) {}
+
+   uplink<In = unknown>(): AsyncIterable<In> {
+diff --git a/packages/api/gateway/src/stream-server.ts b/packages/api/gateway/src/stream-server.ts
+index f7c53ad389d05ba4201e53d20aa85c2dd48d270d..f9a637aff1fbc60a2d728fc400f17df78ffd7b4f 100644
+--- a/packages/api/gateway/src/stream-server.ts
++++ b/packages/api/gateway/src/stream-server.ts
+@@ -5,6 +5,7 @@ import type { Duplex } from 'node:stream'
+ import { Deque } from '@deepseek-ai/dsh-deque'
+ import { RemoteError, remoteErrorOf, type PeerScope, type RemoteUplinkWindow } from '@deepseek-ai/dsh-typert-protocol'
+ import WebSocket, { WebSocketServer, type RawData } from 'ws'
++import type { RemoteDownlink } from './types.ts'
+ import {
+   parseRemoteStreamClientMessage,
+   type RemoteStreamClientMessage,
+@@ -25,7 +26,7 @@ export type RemoteStreamOpener = (
+   peer: PeerScope,
+   control: AbortController,
+   window: RemoteUplinkWindow,
+-) => Promise<AsyncIterable<unknown>>
++) => Promise<RemoteDownlink>
+
+ /** The opener one socket uses: its Peer is fixed at upgrade time. */
+ type BoundStreamOpener = (
+@@ -34,7 +35,7 @@ type BoundStreamOpener = (
+   uplink: AsyncIterable<unknown>,
+   control: AbortController,
+   window: RemoteUplinkWindow,
+-) => Promise<AsyncIterable<unknown>>
++) => Promise<RemoteDownlink>
+
+ /** Convert an invocation or carrier failure to a stable wire value. */
+ export type RemoteStreamFailureMapper = (error: unknown) => RemoteStreamFailure
+@@ -292,7 +293,7 @@ class RemoteStreamMuxConnection {
+       let writeFailure: { readonly error: unknown } | undefined
+       for await (const value of source) {
+         if (writeFailure !== undefined) throw writeFailure.error
+-        written = this.send({ type: 'item', streamId, value })
++        written = this.send({ type: 'item', streamId, value }, source.checkDelivery, active.abort)
+         written.catch((error: unknown) => { writeFailure ??= { error } })
+         await this.backlogDrained(active.abort.signal)
+         // A cancelled stream stops at once; it does not wait for other streams to drain the connection backlog.
+@@ -355,7 +356,7 @@ class RemoteStreamMuxConnection {
+    * Queue one frame behind every frame queued before it on this connection.
+    * @throws Error synchronously when the frame is not JSON serializable; nothing is queued.
+    */
+-  private send(message: RemoteStreamServerMessage): Promise<void> {
++  private send(message: RemoteStreamServerMessage, checkDelivery?: () => void, control?: AbortController): Promise<void> {
+     let text: string
+     try {
+       text = JSON.stringify(message)
+@@ -376,6 +377,16 @@ class RemoteStreamMuxConnection {
+         reject(new Error('api gateway: Remote stream socket is closed'))
+         return
+       }
++      if (checkDelivery !== undefined) {
++        try {
++          control?.signal.throwIfAborted()
++          checkDelivery()
++        } catch (error) {
++          settled()
++          control?.abort(error)
++          throw error
++        }
++      }
+       let queued = false
+       this.socket.send(text, {
+         compress: this.compression && text.length >= 1024,
+diff --git a/packages/api/gateway/src/types.ts b/packages/api/gateway/src/types.ts
+index b802aba061e40cf69139ad733fecad7a727bb555..a93de4bc98f43f8363f861002144aeaf13d9f978 100644
+--- a/packages/api/gateway/src/types.ts
++++ b/packages/api/gateway/src/types.ts
+@@ -88,6 +88,12 @@ export type TypertRemoteEventSource = (
+   signal: AbortSignal,
+ ) => AsyncIterable<TypertRemoteEventDispatch>
+
++/** A carrier that queues items must retain and recheck the originating stream at handoff. */
++export interface RemoteDownlink extends AsyncIterable<unknown> {
++  /** Throws a Remote failure when an unwritten item must be discarded. */
++  readonly checkDelivery?: () => void
++}
++
+ /** Carrier-facing access to decoded Remote streams and their stable failures. */
+ export interface TypertGatewayWireStream {
+   /**
+@@ -106,7 +112,7 @@ export interface TypertGatewayWireStream {
+     uplink: AsyncIterable<unknown>,
+     peer: PeerScope,
+     signal: AbortSignal,
+-  ) => Promise<AsyncIterable<unknown>>
++  ) => Promise<RemoteDownlink>
+
+   /**
+    * Convert a stream failure to the carrier-safe Remote failure fields.
+diff --git a/packages/api/session-controller/README.md b/packages/api/session-controller/README.md
+index a55ada4f8d8f3ac0c097c7ec387cda068193595e..727f389991aa44c8f65fdcf5d623b4d41a28b230 100644
+--- a/packages/api/session-controller/README.md
++++ b/packages/api/session-controller/README.md
+@@ -110,6 +110,11 @@ A successful `selectModel` response acknowledges the recorded Session selection
+ | Field | Default | Meaning |
+ |---|---:|---|
+ | `listWorkSliceMs` | `16` | Positive integral list-work time slice in milliseconds; checks occur between complete rows |
++| `protectedHistory` | `false` | Require an owner with a live full-history grant for the addressed Session |
++
++With `protectedHistory`, the Host must supply `sessionHistoryAccess.authorize(peer, sessionId)`. Return a stable, distinct signal for each connection, Session and full-view grant. Abort it before changing the login, workspace, root, run, Session identity, permissions or provider. Missing grants and partial access fail with `session/history-unavailable`. This policy covers `events`, passive `follow`, `projections`, `observeEvent` and `observeProjections`. It disables `control`, activation through `follow` and migration cache hints. Other Session methods and previously delivered data are outside this policy.
++
++An authorized reader receives complete records and projections. To reread or page backwards, echo the latest snapshot or page's `historyToken` and `cursor` as `historyToken` and `throughSeq`. The controller keeps one random token and cut per live grant in memory. Opening a different cut replaces the previous one. With protection off, the usual Session permissions and numeric cursors apply. Remote reads still recheck access after asynchronous work and before yielding queued frames.
+
+ The generated [configuration catalog](../../../docs/config-catalog.md#deepseek-aidsh-api-session-controller) is the exhaustive source for accepted fields and their JSDoc.
+
+diff --git a/packages/api/session-controller/src/history/access.ts b/packages/api/session-controller/src/history/access.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..2c52bcb42460fa155bb86734b5d9da34ac7f08e2
+--- /dev/null
++++ b/packages/api/session-controller/src/history/access.ts
+@@ -0,0 +1,149 @@
++/** Per-call authorization for complete, unredacted Session history views. */
++
++import { randomUUID } from 'node:crypto'
++import type { Context } from '@deepseek-ai/cordis'
++import { brandString } from '@deepseek-ai/dsh-brand'
++import type { SessionId } from '@deepseek-ai/dsh-session'
++import { RemoteError, type PeerScope } from '@deepseek-ai/dsh-typert-protocol'
++import type {
++  SessionEventFrame, SessionEventsPage, SessionFollowFrame, SessionHistoryToken, SessionPageRequest, SessionProjectionFrame,
++} from '../types.ts'
++
++declare module '@deepseek-ai/cordis' {
++  interface Context {
++    /** Optional Host policy for controllers configured with protectedHistory. */
++    sessionHistoryAccess: {
++      /**
++       * @param peer - exact connection from the invocation.
++       * @param sessionId - addressed Session, including a child when applicable.
++       * @returns a stable signal unique to this Peer, Session and full-view generation, or undefined.
++       * Abort it before changing login, workspace, root, run, Session identity, grants or provider lifetime.
++       */
++      authorize(peer: PeerScope, sessionId: SessionId): AbortSignal | undefined
++    }
++  }
++}
++
++/** One retained cut per live grant. No records or projections are cached here. */
++export interface HistoryCut {
++  readonly peer: PeerScope
++  readonly sessionId: SessionId
++  readonly cursor: number
++  readonly token: SessionHistoryToken
++}
++
++/** @throws A fixed failure without Session identifiers, counts or a nested cause.
++ * @returns Never returns a partial history view.
++ */
++export function unavailable(): never {
++  throw new RemoteError('session/history-unavailable', 'Session unavailable', {})
++}
++
++function checkPeer(peer: PeerScope): void {
++  if (peer.signal.aborted) unavailable()
++}
++
++/** Captures the invocation before a lazy stream can be resumed under a different grant. */
++export class HistoryRead {
++  readonly signal: AbortSignal
++  private readonly grant: AbortSignal | undefined
++  private readonly pinned: HistoryCut | undefined
++
++  /**
++   * @param ctx - invocation-bound controller context.
++   * @param sessionId - Session being read.
++   * @param signal - caller cancellation.
++   * @param cuts - protected cut storage, absent for ordinary reads.
++   * @param page - optional requested history window.
++   */
++  constructor(
++    private readonly ctx: Context,
++    private readonly sessionId: SessionId,
++    signal: AbortSignal,
++    private readonly cuts: WeakMap<AbortSignal, HistoryCut> | undefined,
++    page?: SessionPageRequest,
++  ) {
++    this.grant = this.current()
++    this.signal = this.grant === undefined ? signal : AbortSignal.any([signal, this.grant])
++    const invocation = ctx.invocation
++    if (this.grant !== undefined && invocation?.guardDelivery === undefined) unavailable()
++    invocation?.guardDelivery?.(this)
++    if (this.grant === undefined || page === undefined) return
++    if (page.throughSeq === undefined && page.beforeSeq === undefined && page.historyToken === undefined) return
++    const cut = cuts?.get(this.grant)
++    if (cut === undefined || cut.peer !== ctx.invocation?.peer || cut.sessionId !== sessionId
++      || cut.cursor !== page.throughSeq || cut.token !== page.historyToken) unavailable()
++    this.pinned = cut
++  }
++
++  private current(): AbortSignal | undefined {
++    const invocation = this.ctx.invocation
++    if (invocation === undefined) {
++      if (this.cuts !== undefined) unavailable()
++      return undefined
++    }
++    const { peer } = invocation
++    checkPeer(peer)
++    // Host drivers extend PrincipalMap with additional principal kinds.
++    const principalKind: string = peer.principal.kind
++    if (principalKind !== 'owner') {
++      if (this.cuts !== undefined || invocation.recheckAccess?.() !== true) unavailable()
++      return undefined
++    }
++    if (this.cuts === undefined) return undefined
++    let grant: AbortSignal | undefined
++    try {
++      grant = this.ctx.get('sessionHistoryAccess')?.authorize(peer, this.sessionId)
++    } catch {
++      // Policy diagnostics can themselves identify private Sessions.
++      unavailable()
++    }
++    if (grant === undefined || grant.aborted) unavailable()
++    checkPeer(peer)
++    return grant
++  }
++
++  /** Revalidate the original generation after asynchronous work and just before release. */
++  check(): void {
++    if (this.current() !== this.grant) unavailable()
++    if (this.pinned !== undefined && this.grant !== undefined && this.cuts?.get(this.grant) !== this.pinned) unavailable()
++  }
++
++  /** @param error - source failure to preserve only for an authorized, ordinary read. */
++  fail(error: unknown): never {
++    if (this.cuts !== undefined) unavailable()
++    this.check()
++    throw error
++  }
++
++  /**
++   * @param value - a history page or a single stream frame.
++   * @returns the authorized value with a viewer-bound token for protected snapshots.
++   */
++  publish<T extends SessionEventsPage | SessionFollowFrame | SessionEventFrame | SessionProjectionFrame>(value: T): T {
++    this.check()
++    if (this.grant === undefined || this.cuts === undefined || !('cursor' in value)) return value
++    const peer = this.ctx.invocation?.peer
++    if (peer === undefined) unavailable()
++    let cut = this.cuts.get(this.grant)
++    if (cut === undefined || cut.cursor !== value.cursor || cut.peer !== peer || cut.sessionId !== this.sessionId) {
++      cut = { peer, sessionId: this.sessionId, cursor: value.cursor, token: brandString<SessionHistoryToken>(randomUUID()) }
++      this.cuts.set(this.grant, cut)
++    }
++    return { ...value, historyToken: cut.token }
++  }
++
++  /**
++   * @param source - subscription bound to this read's cancellation signal.
++   * @returns checked frames, including queued frames and assistant notifications.
++   */
++  async *frames<T extends SessionFollowFrame | SessionEventFrame | SessionProjectionFrame>(source: AsyncIterable<T>): AsyncIterable<T> {
++    this.check()
++    try {
++      for await (const frame of source) yield this.publish(frame)
++    } catch (error) {
++      this.fail(error)
++    }
++    this.check()
++  }
++}
+diff --git a/packages/api/session-controller/src/history/controller.ts b/packages/api/session-controller/src/history/controller.ts
+index 8f64c18a88ac89f9fda2a284d01166bbd0d2df30..50146a10881442613adc4527db5043e116f15ecb 100644
+--- a/packages/api/session-controller/src/history/controller.ts
++++ b/packages/api/session-controller/src/history/controller.ts
+@@ -64,9 +64,10 @@ export class HistoryController {
+    * Read exact projections or migration cache hints without activating the Session.
+    * @param request - Session identity whose exact projection baseline is required.
+    * @param signal - read cancellation.
++   * @param allowHints - allow migration hints keyed only by Session lifecycle.
+    * @returns exact sequenced values, migration cache hints, or null when absent.
+    */
+-  async projections(request: SessionProjectionsRequest, signal: AbortSignal): Promise<SessionProjectionsValue> {
++  async projections(request: SessionProjectionsRequest, signal: AbortSignal, allowHints = true): Promise<SessionProjectionsValue> {
+     const { sessionId } = request
+     if (sessionId.length === 0) {
+       throw new RemoteError('gateway/bad-request', 'sessionId must not be empty', {})
+@@ -83,6 +84,7 @@ export class HistoryController {
+         const stored = await this.ctx.get('sessionPersistence')?.stat(sessionId, { signal })
+         signal.throwIfAborted()
+         if (stored?.formatStatus === 'migration-required') {
++          if (!allowHints) return { kind: 'migration-required', values: {} }
+           const cached = this.ctx.sessionProjections.getProjectionsFromCache(stored.header)
+           return { kind: 'migration-required', values: { ...cached?.values } as SessionProjectionValues }
+         }
+diff --git a/packages/api/session-controller/src/index.ts b/packages/api/session-controller/src/index.ts
+index 8d887acef50c580711272ffe91d29094caf3ac93..22eba8928695d3878a3020f56e0d1735b5c08127 100644
+--- a/packages/api/session-controller/src/index.ts
++++ b/packages/api/session-controller/src/index.ts
+@@ -19,6 +19,8 @@ import { SessionCommandController, hasPromptContent, type ForkPlanner } from './
+ import { resolveSessionResource } from './session-resource.ts'
+ import { SessionControlController } from './control.ts'
+ import { HistoryController } from './history/controller.ts'
++import { addressId } from './history.ts'
++import { HistoryRead, unavailable, type HistoryCut } from './history/access.ts'
+ import { StateController } from './state/controller.ts'
+ import { WebController } from './web/controller.ts'
+ import { ApiSessionList } from './list.ts'
+@@ -72,6 +74,8 @@ declare module '@deepseek-ai/cordis' {
+
+ /** Session Controller deployment policy. */
+ export interface Config {
++  /** Require a live full-view grant for history, follow and projection reads. Off by default. */
++  readonly protectedHistory?: boolean
+   /** Moved to the `workspace-files` plugin; a value here fails configuration loading. */
+   readonly nativeOpen?: never
+   /** Positive integral milliseconds of list work before yielding between complete rows. */
+@@ -99,11 +103,13 @@ export class SessionController extends TypertRemoteService {
+   ]
+
+   static Config: z<Config, ResolvedConfig> = z.object({
++    protectedHistory: z.boolean(),
+     nativeOpen: z.never().description('Moved to the workspace-files plugin configuration.'),
+     listWorkSliceMs: z.natural().min(1).default(16),
+   })
+
+   private historyController!: HistoryController
++  private readonly historyCuts?: WeakMap<AbortSignal, HistoryCut>
+   private stateController!: StateController
+   private webController!: WebController
+
+@@ -120,7 +126,9 @@ export class SessionController extends TypertRemoteService {
+    */
+   constructor(ctx: Context, config: Config) {
+     super(ctx, 'sessionController', { namespace: 'session' })
+-    this.listWorkSliceMs = SessionController.Config(config).listWorkSliceMs
++    const resolved = SessionController.Config(config)
++    this.listWorkSliceMs = resolved.listWorkSliceMs
++    if (resolved.protectedHistory === true) this.historyCuts = new WeakMap()
+   }
+
+   protected async [Service.init](): Promise<void> {
+@@ -372,8 +380,10 @@ export class SessionController extends TypertRemoteService {
+    * @returns one chronological page with its inclusive cursor.
+    */
+   @Remote
+-  events(request: SessionPageRequest, signal: AbortSignal): Promise<SessionEventsPage> {
+-    return this.historyController.events(request, signal)
++  async events(request: SessionPageRequest, signal: AbortSignal): Promise<SessionEventsPage> {
++    const read = new HistoryRead(this.ctx, addressId(request.address), signal, this.historyCuts, request)
++    const page = await this.historyController.events(request, read.signal).catch((error: unknown) => read.fail(error))
++    return read.publish(page)
+   }
+
+   /**
+@@ -384,7 +394,8 @@ export class SessionController extends TypertRemoteService {
+    */
+   @Remote({ mode: 'stream' })
+   observeEvent(request: SessionObserveEventRequest, signal: AbortSignal): AsyncIterable<SessionEventFrame> {
+-    return this.historyController.observeEvent(request, signal)
++    const read = new HistoryRead(this.ctx, addressId(request.address), signal, this.historyCuts)
++    return read.frames(this.historyController.observeEvent(request, read.signal))
+   }
+
+   /**
+@@ -395,7 +406,8 @@ export class SessionController extends TypertRemoteService {
+    */
+   @Remote({ mode: 'stream' })
+   observeProjections(request: SessionProjectionsRequest, signal: AbortSignal): AsyncIterable<SessionProjectionFrame> {
+-    return this.historyController.observeProjections(request, signal)
++    const read = new HistoryRead(this.ctx, request.sessionId, signal, this.historyCuts)
++    return read.frames(this.historyController.observeProjections(request, read.signal))
+   }
+
+   /**
+@@ -440,7 +452,10 @@ export class SessionController extends TypertRemoteService {
+    */
+   @Remote({ mode: 'stream' })
+   follow(request: SessionFollowRequest, signal: AbortSignal): AsyncIterable<SessionFollowFrame> {
+-    return this.webController.follow(request, signal)
++    const read = new HistoryRead(this.ctx, addressId(request.address), signal, this.historyCuts)
++    if (this.historyCuts !== undefined && (request.activate === true
++      || 'throughSeq' in request || 'beforeSeq' in request || 'historyToken' in request)) unavailable()
++    return read.frames(this.webController.follow(request, read.signal))
+   }
+
+   /**
+@@ -450,8 +465,13 @@ export class SessionController extends TypertRemoteService {
+    * @returns a sequenced baseline, cached hints when migration is deferred, or null when absent.
+    */
+   @Remote('projections')
+-  projections(request: SessionProjectionsRequest, signal: AbortSignal): Promise<SessionProjectionsValue> {
+-    return this.historyController.projections(request, signal)
++  async projections(request: SessionProjectionsRequest, signal: AbortSignal): Promise<SessionProjectionsValue> {
++    const read = new HistoryRead(this.ctx, request.sessionId, signal, this.historyCuts)
++    const result = await this.historyController.projections(request, read.signal, this.historyCuts === undefined)
++      .catch((error: unknown) => read.fail(error))
++    read.check()
++    if (this.historyCuts !== undefined && result === null) unavailable()
++    return result
+   }
+
+   /**
+@@ -461,6 +481,7 @@ export class SessionController extends TypertRemoteService {
+    */
+   @Remote({ mode: 'stream' })
+   async *control(signal: AbortSignal): AsyncIterable<SessionControlFrame> {
++    if (this.historyCuts !== undefined) unavailable()
+     for await (const frame of this.controlState.control(signal)) {
+       switch (frame.type) {
+         case 'baseline': {
+diff --git a/packages/api/session-controller/src/types.ts b/packages/api/session-controller/src/types.ts
+index 938718bade8881dc0fd71042658ae8cc4e077476..f2c0968ee5be138b8dac7b4df1e545fdfe2a82fb 100644
+--- a/packages/api/session-controller/src/types.ts
++++ b/packages/api/session-controller/src/types.ts
+@@ -125,6 +125,8 @@ export const SESSION_SEARCH_SNIPPET_MAX_CODE_POINTS = 240
+
+ declare module '@deepseek-ai/dsh-typert-protocol' {
+   interface RemoteErrorDetailsMap {
++    /** The viewer cannot receive a complete history view at this cut. */
++    'session/history-unavailable': Record<string, never>
+     /** A wait observation ended before a stopping state; the caller should reread. */
+     'session/observation-ended': Record<string, never>
+     /** No state arrived before the deadline; a timeout after a state returns its value instead. */
+@@ -407,9 +409,14 @@ export interface SessionWireEvent {
+   readonly surfaceOp?: JsonValue
+ }
+
++/** Opaque reference to a protected cut, scoped to one live viewer grant. */
++export type SessionHistoryToken = Branded<'session-history-token'>
++
+ /** One message-aligned backwards-history request. */
+ export interface SessionPageRequest {
+   readonly address: SessionAddress
++  /** Echo with throughSeq for a protected reread or older page. */
++  readonly historyToken?: SessionHistoryToken
+   /**
+    * Inclusive log cut; omission selects the observed log end. A follow opening
+    * reports the cut it covered so a caller can pin the same point.
+@@ -499,6 +506,7 @@ export type SessionFollowFrame =
+     readonly type: 'snapshot'
+     readonly header: SessionWireHeader
+     readonly cursor: number
++    readonly historyToken?: SessionHistoryToken
+     readonly records: readonly SessionHistoryRecord[]
+     readonly hasMore: boolean
+     readonly projections: SessionProjectionBaseline
+@@ -595,6 +603,7 @@ export interface SessionWaitValue {
+  */
+ export interface SessionEventsPage extends SessionPage {
+   readonly cursor: number
++  readonly historyToken?: SessionHistoryToken
+ }
+
+ /** Address for a passive event subscription. */
+diff --git a/packages/api/session-controller/tests/history-authorization.host.spec.ts b/packages/api/session-controller/tests/history-authorization.host.spec.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..537d0de724b2f2802fc0b542cc6558f37dcf38c6
+--- /dev/null
++++ b/packages/api/session-controller/tests/history-authorization.host.spec.ts
+@@ -0,0 +1,336 @@
++/** Protected history through the Session Remote receiver and the Typert Gateway. */
++
++import { EventEmitter } from 'node:events'
++import type { IncomingMessage } from 'node:http'
++import { PassThrough, Readable } from 'node:stream'
++import { Context } from '@deepseek-ai/cordis'
++import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
++import TypertGatewayService from '@deepseek-ai/dsh-api-gateway'
++import { RemoteStreamMuxServer } from '@deepseek-ai/dsh-api-gateway/src/stream-server.ts'
++import { brandString } from '@deepseek-ai/dsh-brand'
++import { createUserMessage, type LlmAttemptId } from '@deepseek-ai/dsh-llm'
++import type { SessionId } from '@deepseek-ai/dsh-session'
++import { titleProjectionDefinition } from '@deepseek-ai/dsh-session-title'
++import { remoteErrorOf, type PeerId, type PeerScope } from '@deepseek-ai/dsh-typert-protocol'
++import TypertRegistry from '@deepseek-ai/dsh-typert-registry'
++import { afterEach, describe, expect, it, vi } from 'vitest'
++import type WebSocket from 'ws'
++import { WebSocketServer } from 'ws'
++import type { SessionEventsPage, SessionFollowFrame } from '../src/types.ts'
++import { createSessionTestController } from './test-remote.ts'
++
++const target = brandString<SessionId>('history-target')
++const address = { kind: 'session', sessionId: target } as const
++const denial = { code: 'session/history-unavailable', message: 'Session unavailable', details: {} }
++const contexts: Context[] = []
++
++afterEach(async () => {
++  vi.restoreAllMocks()
++  await Promise.all(contexts.splice(0).map(ctx => ctx.fiber.dispose()))
++})
++
++async function fixture() {
++  const ctx = new Context()
++  contexts.push(ctx)
++  await ctx.plugin(TypertRegistry)
++  await mountAgentLoopTestDependencies(ctx)
++  const loop = await mountAgentLoopTestHarness(ctx)
++  await ctx.sessionProjections.register(titleProjectionDefinition)
++  const agent = await loop.create(target, {}, { cwd: '/history' })
++  const { session } = agent
++  const append = (text: string) => session.append('user/message', createUserMessage({
++    content: [{ type: 'text', text }], source: { kind: 'user' },
++  }), { surfaceOp: 'append' })
++  append('restricted earlier')
++  append('restricted latest')
++  session.append('session/title', { title: 'restricted projection', messageSeqs: [], source: { kind: 'user' } })
++
++  const peer: PeerScope = {
++    id: brandString<PeerId>('history-owner'), ctx, principal: { kind: 'owner' }, interactions: 'answer',
++    signal: new AbortController().signal, dispose: async () => {},
++  }
++  // Only this exact connection holds a full-view grant for this Session.
++  let grant = new AbortController()
++  const authorize = vi.fn((viewer: PeerScope, id: SessionId) =>
++    viewer === peer && id === target ? grant.signal : undefined)
++  ctx.provide('sessionHistoryAccess', { authorize })
++  const controller = await createSessionTestController(ctx, {
++    defaultModelSelection: () => ({ provider: 'p', model: 'm' }), cwd: '/history', protectedHistory: true,
++  })
++  await ctx.plugin(TypertGatewayService)
++  const call = (method: string, request: object, viewer = peer) => ({
++    peer: viewer, namespace: 'session', method, args: { request },
++  })
++  const events = (window: object = {}, viewer = peer) => ctx.typertGateway.invoke(
++    call('events', { address, maxMessages: 1, ...window }, viewer),
++  ) as Promise<SessionEventsPage>
++  const projections = (viewer = peer) => ctx.typertGateway.invoke(call('projections', { sessionId: target }, viewer))
++  const follow = async (viewer = peer, options: object = {}) => {
++    const source = await ctx.typertGateway.stream(call('follow', { address, maxMessages: 1, ...options }, viewer))
++    return source[Symbol.asyncIterator]() as AsyncIterator<SessionFollowFrame>
++  }
++  const opening = async (viewer = peer, options: object = {}) => {
++    const stream = await follow(viewer, options)
++    try {
++      const first = await stream.next()
++      if (first.done === true || first.value.type !== 'snapshot') throw new Error('Expected a follow snapshot')
++      return first.value
++    } finally {
++      await stream.return?.()
++    }
++  }
++  return {
++    ctx, controller, peer, agent, append, events, projections, follow, opening, authorize,
++    revoke: () => { grant.abort() },
++    renew: () => { grant.abort(); grant = new AbortController() },
++  }
++}
++
++function pin(page: SessionEventsPage) {
++  return { throughSeq: page.cursor, ...page.historyToken === undefined ? {} : { historyToken: page.historyToken } }
++}
++
++describe('Session history authorization', () => {
++  it('allows a complete reader to page and reread a fixed cut after an append', async () => {
++    const f = await fixture()
++    const latest = await f.events()
++    expect(latest.hasMore).toBe(true)
++    expect(JSON.stringify(latest.records)).toContain('restricted latest')
++    expect(JSON.stringify(latest.records)).not.toContain('restricted earlier')
++    f.append('outside cut')
++    const beforeSeq = latest.records[0]!.event.seq
++    const older = await f.events({ ...pin(latest), beforeSeq })
++    expect(JSON.stringify(older.records)).toContain('restricted earlier')
++    await expect(f.events(pin(latest))).resolves.toEqual(latest)
++    const snapshot = await f.opening()
++    expect(snapshot).toMatchObject({ type: 'snapshot', projections: { values: { title: 'restricted projection' } } })
++    expect(JSON.stringify(snapshot.records)).toContain('outside cut')
++    expect(snapshot.historyToken).toEqual(expect.any(String))
++    await expect(f.events(pin(snapshot))).resolves.toMatchObject({ records: snapshot.records })
++  })
++
++  it.each(['events', 'older', 'reread', 'projections', 'follow'] as const)('withholds %s after revocation', async (method) => {
++    const f = await fixture()
++    const page = await f.events()
++    expect(JSON.stringify(page.records)).toContain('restricted latest')
++    f.revoke()
++    const operations = {
++      events: () => f.events(),
++      older: () => f.events({ ...pin(page), beforeSeq: page.records[0]!.event.seq }),
++      reread: () => f.events(pin(page)),
++      projections: () => f.projections(),
++      follow: () => f.opening(),
++    }
++    await expect(operations[method]()).rejects.toMatchObject(denial)
++  })
++
++  it('does not let a new grant reuse even the same numeric cut, an unbound offset or a changed cut', async () => {
++    const f = await fixture()
++    const old = await f.events()
++    f.renew()
++    const fresh = await f.events()
++    expect(fresh.cursor).toBe(old.cursor)
++    await expect(f.events(pin(old))).rejects.toMatchObject(denial)
++    await expect(f.events({ throughSeq: old.cursor })).rejects.toMatchObject(denial)
++    await expect(f.events({ beforeSeq: 1 })).rejects.toMatchObject(denial)
++    await expect(f.events({ ...pin(fresh), throughSeq: fresh.cursor + 1 })).rejects.toMatchObject(denial)
++    await expect(f.events(pin(fresh))).resolves.toEqual(fresh)
++  })
++
++  it('returns identical public errors for an unbound Peer, absent target and different hidden history lengths', async () => {
++    const f = await fixture()
++    const other = { ...f.peer }
++    const read = vi.spyOn(f.ctx.sessionQuery, 'observeSession')
++    const visible = async (op: Promise<unknown>) => {
++      try {
++        return JSON.stringify(await op)
++      } catch (error) {
++        const failure = remoteErrorOf(error)
++        if (!failure) throw error
++        expect(failure.cause).toBeUndefined()
++        return JSON.stringify({ code: failure.code, message: failure.message, details: failure.details })
++      }
++    }
++    const expected = JSON.stringify(denial)
++    expect(await visible(f.events({}, other))).toBe(expected)
++    f.append('another hidden row')
++    expect(await visible(f.events({ throughSeq: 9000 }, other))).toBe(expected)
++    expect(await visible(f.events({ address: { kind: 'session', sessionId: 'missing' } }, other))).toBe(expected)
++    expect(await visible(f.opening(other))).toBe(expected)
++    expect(await visible(f.projections(other))).toBe(expected)
++    expect(read).not.toHaveBeenCalled()
++  })
++
++  it.each(['events', 'follow'] as const)('rechecks %s after the observation resolves and before publishing', async (method) => {
++    const f = await fixture()
++    const observe = f.ctx.sessionQuery.observeSession.bind(f.ctx.sessionQuery)
++    vi.spyOn(f.ctx.sessionQuery, 'observeSession').mockImplementationOnce(async (...args) => {
++      const observation = await observe(...args)
++      f.renew()
++      return observation
++    })
++    await expect(method === 'events' ? f.events() : f.opening()).rejects.toMatchObject(denial)
++  })
++
++  it('closes a queued follow generation on renewal, including when the reader is authorized again', async () => {
++    const f = await fixture()
++    const stream = await f.follow()
++    try {
++      expect((await stream.next()).value).toMatchObject({ type: 'snapshot' })
++      f.append('allowed increment')
++      expect(JSON.stringify((await stream.next()).value)).toContain('allowed increment')
++      f.append('restricted queued increment')
++      f.renew()
++      await expect(stream.next()).rejects.toMatchObject(denial)
++      await expect(stream.next()).resolves.toMatchObject({ done: true })
++    } finally {
++      await stream.return?.()
++    }
++  })
++
++  it('checks a buffered assistant frame even without a durable event', async () => {
++    const f = await fixture()
++    const stream = await f.follow(f.peer, { assistantStream: true })
++    try {
++      expect((await stream.next()).value).toMatchObject({ type: 'snapshot', assistantStream: { revision: 0 } })
++      const attemptId = brandString<LlmAttemptId>('history-attempt')
++      f.ctx.emit('agent/assistant-stream', {
++        agent: f.agent, frame: { type: 'start', attemptId, revision: 1, turn: 1, step: 1 },
++      })
++      expect((await stream.next()).value).toMatchObject({ type: 'assistant-stream', frame: { type: 'start' } })
++      f.ctx.emit('agent/assistant-stream', {
++        agent: f.agent, frame: {
++          type: 'chunk', attemptId, revision: 2, index: 0, time: 1,
++          chunk: { type: 'text-delta', index: 0, text: 'restricted chunk' },
++        },
++      })
++      f.revoke()
++      await expect(stream.next()).rejects.toMatchObject(denial)
++    } finally {
++      await stream.return?.()
++    }
++  })
++
++  it('rejects an old connection before the first pull even if it is renewed', async () => {
++    const f = await fixture()
++    const stream = await f.follow()
++    try {
++      f.renew()
++      await expect(stream.next()).rejects.toMatchObject(denial)
++    } finally {
++      await stream.return?.()
++    }
++  })
++
++  it('requires an invocation, rejects activation and contains policy failures', async () => {
++    const f = await fixture()
++    await expect(f.controller.events({ address }, new AbortController().signal)).rejects.toMatchObject(denial)
++    await expect(f.opening(f.peer, { activate: true })).rejects.toMatchObject(denial)
++    f.authorize.mockImplementation(() => { throw new Error('private grant detail') })
++    await expect(f.events()).rejects.toMatchObject(denial)
++  })
++
++  it.each(['observeEvent', 'observeProjections'] as const)('stops %s before an unauthorized change', async (method) => {
++    const f = await fixture()
++    const request = method === 'observeEvent' ? { address } : { sessionId: target }
++    const source = await f.ctx.typertGateway.stream({ peer: f.peer, namespace: 'session', method, args: { request } })
++    const stream = source[Symbol.asyncIterator]()
++    try {
++      expect((await stream.next()).value).toEqual({ type: 'ready' })
++      f.agent.session.append('session/title', { title: 'restricted change', messageSeqs: [], source: { kind: 'user' } })
++      f.revoke()
++      await expect(stream.next()).rejects.toMatchObject(denial)
++    } finally {
++      await stream.return?.()
++    }
++  })
++
++  it('closes the aggregate control stream in a protected composition', async () => {
++    const f = await fixture()
++    const source = await f.ctx.typertGateway.stream({ peer: f.peer, namespace: 'session', method: 'control', args: {} })
++    const stream = source[Symbol.asyncIterator]()
++    try {
++      await expect(stream.next()).rejects.toMatchObject(denial)
++    } finally {
++      await stream.return?.()
++    }
++  })
++
++  it.each(['events', 'projections'])('rechecks %s after Gateway cleanup before returning the result', async (method) => {
++    const f = await fixture()
++    const request = method === 'events' ? { address } : { sessionId: target }
++    const release = vi.fn(() => {
++      f.renew()
++      return Promise.resolve({ value: undefined, done: true } as const)
++    })
++    const uplink = { [Symbol.asyncIterator]: () => ({ next: release, return: release }) }
++    const read = f.ctx.typertGateway.invoke({ peer: f.peer, namespace: 'session', method, args: { request }, uplink })
++    await expect(read).rejects.toMatchObject(denial)
++    expect(release).toHaveBeenCalledOnce()
++  })
++
++  it('keeps pagination fields out of protected follow openings under SRC dispatch', async () => {
++    const f = await fixture()
++    const page = await f.events()
++    f.append('newer event')
++    f.renew()
++    await expect(f.opening(f.peer, pin(page))).rejects.toMatchObject(denial)
++    await expect(f.opening(f.peer, { beforeSeq: 1 })).rejects.toMatchObject(denial)
++    await expect(f.opening(f.peer, { historyToken: page.historyToken })).rejects.toMatchObject(denial)
++    expect(JSON.stringify(await f.opening())).toContain('newer event')
++  })
++
++  it('drops serialized follow items waiting behind a blocked write when the grant changes', async () => {
++    const f = await fixture()
++    const wire = f.ctx.typertGateway.wireStream
++    const queued = Promise.withResolvers<undefined>()
++    const first = Promise.withResolvers<() => void>()
++    const terminal = Promise.withResolvers<undefined>()
++    const sent: string[] = []
++    const socket = new EventEmitter() as WebSocket
++    Object.assign(socket, {
++      readyState: 1, bufferedAmount: 0, close: () => socket.emit('close'),
++      send(text: string, _options: object, done: () => void) {
++        sent.push(text)
++        if (sent.length === 1) first.resolve(done)
++        else done()
++        const frame: unknown = JSON.parse(text)
++        if (typeof frame === 'object' && frame !== null && 'type' in frame && frame.type === 'error') terminal.resolve(undefined)
++      },
++    })
++    vi.spyOn(WebSocketServer.prototype, 'handleUpgrade').mockImplementationOnce((request, _socket, _head, accept) => {
++      accept(socket, request)
++    })
++    const mux = new RemoteStreamMuxServer(async (endpoint, payload, uplink, peer, control) => {
++      const source = await wire.open(endpoint, payload, uplink, peer, control.signal)
++      const iterator = source[Symbol.asyncIterator]()
++      const next = iterator.next.bind(iterator)
++      let pulls = 0
++      vi.spyOn(iterator, 'next').mockImplementation(() => {
++        // The fourth pull starts only after the mux has enqueued both increments.
++        if (++pulls === 4) queued.resolve(undefined)
++        return next()
++      })
++      return source
++    }, wire.failure, { heartbeatIntervalMs: 60000, streamInboxBytes: 4096, streamOutboxBytes: 65536, compression: false })
++    try {
++      mux.handleUpgrade(Readable.from([]) as IncomingMessage, new PassThrough(), Buffer.alloc(0), f.peer)
++      socket.emit('message', Buffer.from(JSON.stringify({
++        type: 'open', streamId: 'history', endpoint: 'session/follow', payload: { args: { request: { address } } },
++      })), false)
++      const unblock = await first.promise
++      expect(JSON.parse(sent[0]!)).toMatchObject({ type: 'item', value: { type: 'snapshot' } })
++      f.append('restricted queued one')
++      f.append('restricted queued two')
++      await queued.promise
++      expect(sent).toHaveLength(1)
++      f.renew()
++      unblock()
++      await terminal.promise
++      expect(sent.slice(1).map((text): unknown => JSON.parse(text))).toEqual([{ type: 'error', streamId: 'history', error: denial }])
++    } finally {
++      socket.emit('close')
++      await mux.close()
++    }
++  })
++})
+diff --git a/packages/api/session-controller/tests/projection-discovery.host.spec.ts b/packages/api/session-controller/tests/projection-discovery.host.spec.ts
+index 4cd8169743daf663e6b9938daf43bba5ba869c01..a97dc1120697088b3d69a033c0d09e93eddc47b9 100644
+--- a/packages/api/session-controller/tests/projection-discovery.host.spec.ts
++++ b/packages/api/session-controller/tests/projection-discovery.host.spec.ts
+@@ -24,7 +24,9 @@ import Storage from '@deepseek-ai/dsh-storage'
+ import * as StorageDomain from '@deepseek-ai/dsh-storage-domain'
+ import * as StorageJson from '@deepseek-ai/dsh-storage-json'
+ import { subagentCatalogProjectionDefinition } from '@deepseek-ai/dsh-subagent/src/catalog.ts'
+-import { RemoteError } from '@deepseek-ai/dsh-typert-protocol'
++import TypertGatewayService from '@deepseek-ai/dsh-api-gateway'
++import { RemoteError, type PeerId, type PeerScope } from '@deepseek-ai/dsh-typert-protocol'
++import TypertRegistry from '@deepseek-ai/dsh-typert-registry'
+ import { attachStoredSession, createSessionTestController } from './test-remote.ts'
+ import { brandString } from '@deepseek-ai/dsh-brand'
+
+@@ -45,11 +47,12 @@ afterEach(async () => {
+   }
+ })
+
+-async function harness(withPersistence = true) {
++async function harness(withPersistence = true, protectedHistory = false) {
+   const root = await mkdtemp(join(tmpdir(), 'dsh-projection-discovery-'))
+   roots.push(root)
+   const ctx = new Context()
+   contexts.push(ctx)
++  if (protectedHistory) await ctx.plugin(TypertRegistry)
+   await ctx.plugin(SessionStore)
+   await ctx.plugin(PersistedSessionDataService)
+   await ctx.plugin(SessionProjectionRegistry)
+@@ -64,6 +67,7 @@ async function harness(withPersistence = true) {
+     })
+   }
+   const controller = await createSessionTestController(ctx, {
++    protectedHistory,
+     defaultModelSelection: () => ({ provider: 'test', model: 'test' }),
+     cwd: root,
+   })
+@@ -157,6 +161,29 @@ async function seedCache(
+ }
+
+ describe('Session projection discovery', () => {
++  it('ignores migration hints without a viewer generation and denies a revoked cache read', async () => {
++    const fixture = await harness(true, true)
++    const { ctx } = fixture
++    const sessionId = brandString<SessionId>('protected-cache')
++    const parent = await stored(fixture, sessionId, {}, 3)
++    const cache = await seedCache(fixture, parent.header, 'child')
++    expect(ctx.sessionProjections.getProjectionsFromCache(parent.header)?.values.title).toBe('cached title')
++    const cached = vi.spyOn(ctx.sessionProjections, 'getProjectionsFromCache')
++    const grant = new AbortController()
++    const peer: PeerScope = {
++      id: brandString<PeerId>('cache-reader'), ctx, principal: { kind: 'owner' }, interactions: 'answer',
++      signal: new AbortController().signal, dispose: async () => {},
++    }
++    ctx.provide('sessionHistoryAccess', { authorize: () => grant.signal })
++    await ctx.plugin(TypertGatewayService)
++    const read = () => ctx.typertGateway.invoke({ peer, namespace: 'session', method: 'projections', args: { request: { sessionId } } })
++    await expect(read()).resolves.toEqual({ kind: 'migration-required', values: {} })
++    grant.abort()
++    await expect(read()).rejects.toMatchObject({ code: 'session/history-unavailable', details: {} })
++    expect(cached).not.toHaveBeenCalled()
++    expect(await readFile(cache.path, 'utf8')).toBe(cache.bytes)
++  })
++
+   it('defers V3 migration without reading child bodies or publishing a successor', async () => {
+     const fixture = await harness()
+     const parent = await stored(fixture, brandString<SessionId>('parent'), {}, 3)
+diff --git a/packages/api/session-controller/tests/remote-access.host.spec.ts b/packages/api/session-controller/tests/remote-access.host.spec.ts
+index 0da1f79603cc2d83ccfc37459b77107fb5edd5e1..5eb931b2541da58ade256072ae8d6b0356636ebf 100644
+--- a/packages/api/session-controller/tests/remote-access.host.spec.ts
++++ b/packages/api/session-controller/tests/remote-access.host.spec.ts
+@@ -16,7 +16,7 @@ import TypertGatewayService from '@deepseek-ai/dsh-api-gateway'
+ import type { RemoteAccessBinding, RemoteAccessRole } from '@deepseek-ai/dsh-api-remote-access'
+ import { createUserMessage } from '@deepseek-ai/dsh-llm'
+ import type { SessionId } from '@deepseek-ai/dsh-session'
+-import { remoteMethods, type PeerId, type PeerScope, type Principal, type RemoteInvocation } from '@deepseek-ai/dsh-typert-protocol'
++import { remoteMethods, type PeerId, type PeerScope, type Principal, type RemoteInvocation, type TypertResource } from '@deepseek-ai/dsh-typert-protocol'
+ import TypertRegistry from '@deepseek-ai/dsh-typert-registry'
+ import { afterEach, describe, expect, it, vi } from 'vitest'
+ import type SessionController from '../src/index.ts'
+@@ -25,6 +25,9 @@ import type { SessionControlFrame, SessionRequestId, SessionSearchValue } from '
+ import { createSessionTestController } from './test-remote.ts'
+
+ declare module '@deepseek-ai/dsh-typert-protocol' {
++  interface TypertResourceMap {
++    'test-history-group': TypertResource<string>
++  }
+   interface PrincipalMap {
+     /** Test-only non-owner caller shared by the access specs. */
+     'test-guest': { readonly kind: 'test-guest'; readonly guest: string }
+@@ -61,7 +64,7 @@ afterEach(async () => {
+
+ /**
+  * Register the guest policy.
+- * @returns the bindings the policy answers with; edits apply from the next Remote call.
++ * @returns the bindings the policy answers with; edits apply at the next access check.
+  */
+ function guestPolicy(ctx: Context, ...bindings: RemoteAccessBinding[]): RemoteAccessBinding[] {
+   const held = [...bindings]
+@@ -149,27 +152,40 @@ describe('Session Controller access', () => {
+     expect(resource.resolve({ args: { target: SHARED }, parameters: [{ name: 'sessionId', wire: 'target' }] })).toBe(SHARED)
+   })
+
+-  it.each(['events', 'follow'])('authorizes %s by Address and rejects coexisting Session IDs through SRC dispatch', async (method) => {
+-    const { ctx, shared, hidden } = await harness()
+-    shared.inbox.append('next-turn', message('shared history'))
+-    hidden.inbox.append('next-turn', message('private history'))
++  async function historyGuest(ctx: Context, method: string) {
+     await ctx.plugin(TypertGatewayService)
+-    guestPolicy(ctx, {
++    const held = guestPolicy(ctx, {
+       role: { name: 'test:history-reader', resource: 'session', actions: ['session/events', 'session/follow'] },
+       resource: { kind: 'session', id: SHARED },
+     })
+     const abort = new AbortController()
+     const peer: PeerScope = { id: 'history-access-peer' as PeerId, ctx, principal: GUEST, interactions: 'answer', signal: abort.signal, dispose: async () => {} }
++    const call = (request: Record<string, unknown>) => ({ peer, namespace: 'session', method, args: { request }, signal: abort.signal })
++    const follow = async (request: Record<string, unknown>) => (await ctx.typertGateway.stream(call(request)))[Symbol.asyncIterator]()
+     const invoke = async (request: Record<string, unknown>): Promise<unknown> => {
+-      const call = { peer, namespace: 'session', method, args: { request }, signal: abort.signal }
+-      if (method === 'events') return ctx.typertGateway.invoke(call)
+-      const stream = (await ctx.typertGateway.stream(call))[Symbol.asyncIterator]()
++      if (method === 'events') return ctx.typertGateway.invoke(call(request))
++      const stream = await follow(request)
+       try {
+         return (await stream.next()).value
+       } finally {
+         await stream.return?.()
+       }
+     }
++    return { abort, held, invoke, follow }
++  }
++
++  async function expectHistoryUnavailable(read: Promise<unknown>) {
++    await expect(read).rejects.toMatchObject({
++      isDSHRemoteError: true, code: 'session/history-unavailable', message: 'Session unavailable',
++    })
++    await expect(read).rejects.toHaveProperty('details', {})
++  }
++
++  it.each(['events', 'follow'])('authorizes %s by Address and rejects coexisting Session IDs through SRC dispatch', async (method) => {
++    const { ctx, shared, hidden } = await harness()
++    shared.inbox.append('next-turn', message('shared history'))
++    hidden.inbox.append('next-turn', message('private history'))
++    const { abort, invoke } = await historyGuest(ctx, method)
+     const request = (sessionId: SessionId) => ({ address: { kind: 'session', sessionId }, throughSeq: 0 })
+     try {
+       await expect(invoke(request(SHARED))).resolves.toBeDefined()
+@@ -183,6 +199,66 @@ describe('Session Controller access', () => {
+     }
+   })
+
++  it.each(['events', 'follow'])('withholds the %s snapshot when the guest loses access during the read', async (method) => {
++    const { ctx, shared } = await harness()
++    const { abort, held, invoke } = await historyGuest(ctx, method)
++    const event = shared.session.append('user/message', message('restricted history'), { surfaceOp: 'append' })
++    const request = { address: { kind: 'session', sessionId: SHARED }, throughSeq: event.seq }
++    const observe = ctx.sessionQuery.observeSession.bind(ctx.sessionQuery)
++    const read = vi.spyOn(ctx.sessionQuery, 'observeSession')
++    try {
++      const records: unknown = expect.arrayContaining([{ type: 'event', event }])
++      await expect(invoke(request)).resolves.toMatchObject({ records })
++      read.mockImplementationOnce(async (...args) => {
++        const observation = await observe(...args)
++        held.length = 0
++        return observation
++      })
++      await expectHistoryUnavailable(invoke(request))
++      expect(held).toHaveLength(0)
++    } finally {
++      read.mockRestore()
++      abort.abort()
++    }
++  })
++
++  it('withholds a queued follow event when the guest loses access before delivery', async () => {
++    const { ctx, shared } = await harness()
++    const { abort, held, follow } = await historyGuest(ctx, 'follow')
++    const stream = await follow({ address: { kind: 'session', sessionId: SHARED } })
++    try {
++      await expect(stream.next()).resolves.toMatchObject({ done: false, value: { type: 'snapshot' } })
++      const event = shared.session.append('user/message', message('shared event'), { surfaceOp: 'append' })
++      await expect(stream.next()).resolves.toEqual({ done: false, value: { type: 'event', event } })
++      shared.session.append('user/message', message('restricted event'), { surfaceOp: 'append' })
++      held.length = 0
++      await expectHistoryUnavailable(stream.next())
++    } finally {
++      abort.abort()
++      await stream.return?.()
++    }
++  })
++
++  it('rechecks every resource the Gateway resolved for the opening, even when the Session role remains', async () => {
++    const { ctx, shared } = await harness()
++    ctx.typert.resources.register('test-history-group', { resolve: () => 'group' })
++    const { abort, held, follow } = await historyGuest(ctx, 'follow')
++    held.push({
++      role: { name: 'test:group-reader', resource: 'test-history-group', actions: ['session/follow'] },
++      resource: { kind: 'test-history-group', id: 'group' },
++    })
++    const stream = await follow({ address: { kind: 'session', sessionId: SHARED } })
++    try {
++      await expect(stream.next()).resolves.toMatchObject({ value: { type: 'snapshot' } })
++      shared.session.append('user/message', message('group history'), { surfaceOp: 'append' })
++      held.pop()
++      await expectHistoryUnavailable(stream.next())
++    } finally {
++      abort.abort()
++      await stream.return?.()
++    }
++  })
++
+   it('lets a global role call session/list and lists only the Sessions a Session role admits', async () => {
+     const { ctx, as } = await harness()
+     await ctx.plugin(TypertGatewayService)
+diff --git a/packages/api/session-controller/tests/test-remote.ts b/packages/api/session-controller/tests/test-remote.ts
+index 810652f9bf3cf9b35cc13c9bd829da1375d94b13..c9064b20effd104082b59d39e4a1a22ef738a4e3 100644
+--- a/packages/api/session-controller/tests/test-remote.ts
++++ b/packages/api/session-controller/tests/test-remote.ts
+@@ -99,6 +99,7 @@ export interface TestSessionRemoteDefaults {
+   readonly cwd: string
+   readonly saveDefaultModelSelection?: (selection: AgentModelSelection) => void | Promise<void>
+   readonly listWorkSliceMs?: number
++  readonly protectedHistory?: boolean
+ }
+
+ const installed = new WeakMap<Context, SessionController>()
+@@ -399,6 +400,7 @@ async function installControllers(
+       ctx,
+       {
+         ...defaults.listWorkSliceMs === undefined ? {} : { listWorkSliceMs: defaults.listWorkSliceMs },
++        ...defaults.protectedHistory === undefined ? {} : { protectedHistory: defaults.protectedHistory },
+       },
+     )
+     await controller.initialize()
+diff --git a/packages/api/session-controller/tsconfig.host.json b/packages/api/session-controller/tsconfig.host.json
+index 132926d8d5c9c8f68f13dcc57c093d70836b8bb9..850748939aa9e430e17d1a4ad423786dd1663e0c 100644
+--- a/packages/api/session-controller/tsconfig.host.json
++++ b/packages/api/session-controller/tsconfig.host.json
+@@ -17,6 +17,7 @@
+     "src/fork-cut.ts",
+     "src/control.ts",
+     "src/history.ts",
++    "src/history/access.ts",
+     "src/history/controller.ts",
+     "src/history/listener.ts",
+     "src/history/assistant-stream.ts",
+diff --git a/packages/typert/protocol/README.md b/packages/typert/protocol/README.md
+index 7f53cf345e8222ab4cf77352c49296bb70192119..1c620d0fa3dc8c9e15418f46e55e0f595d3954c4 100644
+--- a/packages/typert/protocol/README.md
++++ b/packages/typert/protocol/README.md
+@@ -58,6 +58,10 @@ The invoker takes a caller-owned, mounted, unscoped Client Remote and resolves i
+
+ ### Identifying the caller and admitting non-owner callers
+
++For a non-owner call, `ctx.invocation.recheckAccess?.()` returns the current decision for the validated arguments and the full set of resources originally resolved by Gateway. Require an explicit `true` when relying on this check.
++
++A receiving method can call `ctx.invocation.guardDelivery(guard)` once before returning its result or stream. Bind the guard synchronously when opening a stream, before the first pull. Its synchronous `check()` must throw a public Remote failure if delivery is no longer allowed. A method that requires this protection must refuse a carrier without the hook.
++
+ `PeerScope.principal` is the caller identity that in-process Host code fixes when it creates the Peer; no wire field can set it, and `PeerScope.signal` aborts when the Peer scope ends. `PrincipalMap` is merge-extensible: each driver declares one JSON entry with a unique literal `kind` and no credential, because a principal can be persisted in a Session log; the built-in entry is `owner: { kind: 'owner' }`. A Remote method that records its caller on durable output calls `principalOf(this.ctx.invocation)`, which returns the principal of a non-owner caller and `undefined` for the owner and outside a Remote call, and writes the field only when it is defined.
+
+ Every Remote method is under access control: [`dsh-api-remote-access`](../../api/remote-access/README.md) decides whether a non-owner caller may reach it on the resources the call touches. `TypertResourceMap` is merge-extensible beside `TypertLookupMap`: the package that owns an identity type declares its resource kind as `TypertResource<Id>` (`dsh-session` declares `session: TypertResource<SessionId>`, `dsh-workspace` declares `workspace: TypertResource<WorkspaceId>`). A `RemoteAccessResource` is either the built-in identity-less `{ kind: 'global' }` or one declared kind with its identity; resources are independent, so access to `global` implies nothing about any session. At runtime the domain that owns a kind registers its default extraction through `typert.resources.register(kind, { field })` or `{ resolve }`, which rejects `global`. A default resolver receives `{ args, parameters }`: validated named wire values and ordered parameter descriptions containing `name` and `wire`, before lookup resolution; it returns an identity or `undefined` when absent. This lets a domain distinguish a named identity parameter from an unrelated string; a lookup provider and a Host Context adapter name the kind their wire identity carries through `resource`, so a method with an Agent lookup parameter or an Agent-scoped receiver carries a `session` resource without options. The `resources` option of `@Remote` and `@RemoteScope` maps a kind to a reader that receives the method's wire arguments as its own parameters; their types are inferred from the decorated method, with lookup parameters mapped to their wire types, so `@Remote({ name: 'page', resources: { session: request => request.address.sessionId } })` reads a field the defaults cannot. A call whose readers and defaults name no resource touches `global`; they must name every resource the method accesses, because access control never checks one they omit. A forwarded `emit` entry of `TypertForwardableEventEntry` declares `resources` readers typed by its own event's parameters, and an entry without them touches `global`. Resource resolution belongs to the [API Gateway](../../api/gateway/README.md); decisions and refusal reasons belong to [`dsh-api-remote-access`](../../api/remote-access/README.md).
+diff --git a/packages/typert/protocol/src/types.ts b/packages/typert/protocol/src/types.ts
+index e7ba5398794d4eca6e09d311bc9e648dd97bdacb..719c40105ebdf60a148f3d0aa5e5e172b4be8d5f 100644
+--- a/packages/typert/protocol/src/types.ts
++++ b/packages/typert/protocol/src/types.ts
+@@ -507,6 +507,13 @@ export interface RemoteInvocation {
+   readonly peer: PeerScope
+   /** Carrier cancellation: Client cancel, socket close, or an uplink failure. */
+   readonly signal: AbortSignal
++  /**
++   * Bind one synchronous release check before returning a result or stream.
++   * @param guard - throws a public Remote failure when delivery must stop.
++   */
++  guardDelivery?(guard: { check(): void }): void
++  /** Reevaluate a non-owner call using its validated arguments and resolved resources. */
++  readonly recheckAccess?: (() => boolean) | undefined
+   /** Carrier frame capacity; absent when the carrier imposes no encoded-frame inbox limit. */
+   readonly uplinkWindow?: RemoteUplinkWindow | undefined
+   /**

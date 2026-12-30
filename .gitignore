@@ -14,7 +14,8 @@ node_modules/
 *.tgz
 *.tsbuildinfo
 
-# Generated test reports, coverage and local caches.
+# Generated benchmark datasets and local caches.
+/bench/vaf/.verified-*.parquet
 /coverage/
 /.nyc_output/
 /test-results/
@@ -40,6 +41,9 @@ node_modules/
 .npmrc
 *.log
 /.scratch/
+
+# Isolated git worktrees for feature work.
+/.worktrees/
 
 # OS/editor transient files.
 .DS_Store

@@ -1,0 +1,50 @@
+{
+  "schema": "dsh-atn.vaf.swebench-verified-30.v1",
+  "dataset": {
+    "id": "SWE-bench/SWE-bench_Verified",
+    "revision": "78f471bf655a3137b2e8a75af1501690ec009ec3",
+    "split": "test"
+  },
+  "selection": {
+    "algorithm": "sha256-ascending",
+    "prefix": "dsh-atn-v2-verified-30-v1\n",
+    "count": 30,
+    "tieBreak": "instance_id-ascending"
+  },
+  "harnessCommit": "02e7a74ffd0b707aab73d203fe87bdc7c76afc8e",
+  "taskRepoCommit": "3d07b464b7b311a0cbfb5ed5b2d8a3b96f84a33d",
+  "instanceIds": [
+    "sphinx-doc__sphinx-10466",
+    "django__django-12325",
+    "psf__requests-1142",
+    "sympy__sympy-20438",
+    "sphinx-doc__sphinx-10449",
+    "sympy__sympy-24443",
+    "astropy__astropy-13236",
+    "django__django-16100",
+    "scikit-learn__scikit-learn-25931",
+    "sympy__sympy-14248",
+    "pytest-dev__pytest-6197",
+    "pylint-dev__pylint-6528",
+    "django__django-15161",
+    "django__django-13670",
+    "astropy__astropy-8707",
+    "django__django-12143",
+    "pydata__xarray-3095",
+    "sympy__sympy-16766",
+    "psf__requests-2931",
+    "pydata__xarray-3305",
+    "matplotlib__matplotlib-22871",
+    "django__django-14238",
+    "django__django-15916",
+    "pylint-dev__pylint-6386",
+    "django__django-10097",
+    "django__django-16116",
+    "django__django-16667",
+    "scikit-learn__scikit-learn-25102",
+    "django__django-14771",
+    "django__django-12754"
+  ],
+  "instanceIdsSha256": "0bb67b5d724db0a846c3225b3593d9bea4ed526f9b9f962aa8d0ab5ee4d80947",
+  "hashEncoding": "utf8-json-array"
+}

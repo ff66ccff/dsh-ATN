@@ -1,0 +1,17 @@
+{
+  "run": "reads",
+  "count": 10,
+  "events": [
+    { "seq": 1, "actor": "A", "op": "start", "kind": "schema", "text": "{}" },
+    { "seq": 2, "actor": "A", "op": "start", "kind": "prompt", "text": "查🙂" },
+    { "seq": 3, "actor": "A", "op": "look", "kind": "pointer", "text": "@甲" },
+    { "seq": 4, "actor": "A", "op": "open", "kind": "call" },
+    { "seq": 5, "actor": "A", "op": "open", "kind": "read", "ref": "m@1:0-3", "granted": true, "text": "蓝" },
+    { "seq": 5, "actor": "A", "op": "open", "kind": "read", "ref": "m@1:0-3", "granted": true, "text": "蓝" },
+    { "seq": 6, "actor": "A", "op": "open", "kind": "call" },
+    { "seq": 7, "actor": "A", "op": "open", "kind": "read", "ref": "m@1:0-3", "granted": true, "text": "蓝" },
+    { "seq": 8, "actor": "A", "op": "open", "kind": "read", "ref": "m@1:3-6", "granted": false },
+    { "seq": 9, "actor": "A", "op": "open", "kind": "host", "meta": "host-only" },
+    { "seq": 10, "actor": "A", "op": "open", "kind": "local", "meta": "local-only" }
+  ]
+}

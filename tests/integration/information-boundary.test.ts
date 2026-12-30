@@ -207,7 +207,7 @@ test('BOUNDARY-RED-DISCOVERY: an agent cannot forge its discovery custody', asyn
     }))
     await kernel.atn.refreshCustody(started.networkId)
     const before = (await kernel.atn.network(started.networkId)).nodes[worker.nodeId].knowledgeFingerprint
-    assert.equal(kernel.ctx.tools.schemas(agent.id).some(tool => tool.name === 'atn_board'), false)
+    assert.equal(kernel.ctx.tools.getAll(agent.id).some(tool => tool.name === 'atn_board'), false)
     assert.equal('board' in kernel.atn, false)
     assert.equal('publishKnowledge' in kernel.atn, false)
     kernel.model.enqueue(agent.id, [

@@ -15,6 +15,9 @@ import { Context, type Fiber } from '@deepseek-ai/cordis'
 import Loader from '@deepseek-ai/cordis-plugin-loader'
 import AgentPresets from '@deepseek-ai/dsh-agent-preset-registry'
 import AgentPreset from '@deepseek-ai/dsh-agent-preset'
+import TypertRegistry from '@deepseek-ai/dsh-typert-registry'
+import RemoteAccess from '@deepseek-ai/dsh-api-remote-access'
+import TypertGateway from '@deepseek-ai/dsh-api-gateway'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import LlmRuntime, {
@@ -26,18 +29,21 @@ import LlmRuntime, {
   type LlmResolvedModelInfo,
   type StreamChunk,
 } from '@deepseek-ai/dsh-llm'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import { SessionStore } from '@deepseek-ai/dsh-session-store'
 import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
-import * as NativeExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import Storage from '@deepseek-ai/dsh-storage'
 import * as JsonStorageBackend from '@deepseek-ai/dsh-storage-json'
 import * as StorageDomain from '@deepseek-ai/dsh-storage-domain'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import AtnRuntimePlugin from '../../src/index.ts'
+import CcePlugin from '../../src/cce/plugin.ts'
 import * as AtnTools from '../../src/tools.ts'
 import { AtnRuntime } from '../../src/runtime.ts'
 import { assertConfigRelations, type Config as AtnConfig } from '../../src/config.ts'
@@ -143,7 +149,10 @@ export interface Kernel {
  */
 export async function bootKernel(
   scratch: string,
-  deps: { store?: NetworkStore; clock?: () => number; cleanupTimeoutMs?: number; presets?: boolean; config?: Partial<AtnConfig> } = {},
+  deps: {
+    store?: NetworkStore; clock?: () => number; cleanupTimeoutMs?: number; presets?: boolean
+    config?: Partial<AtnConfig>; sessionData?: typeof PersistedSessionDataService
+  } = {},
 ): Promise<Kernel> {
   const ctx = new Context()
   try {
@@ -153,9 +162,10 @@ export async function bootKernel(
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
-    await ctx.plugin(NativeExecutor)
+    await ctx.plugin(NativeToolRegistry)
     await ctx.plugin(AgentRegistry)
     await ctx.plugin(JsonlSessionPersistence, { root: join(scratch, 'sessions'), compression: 'none' })
+    await ctx.plugin(deps.sessionData ?? PersistedSessionDataService)
     const loop = await ctx.plugin(AgentLoop, { agents: [] })
     const model = new ScriptedModel()
     ctx.llm.registerAdapter(['atn-script'], model)
@@ -181,11 +191,22 @@ export async function bootKernel(
     }
     if (deps.presets) {
       await ctx.plugin(Loader)
+      await ctx.plugin(TypertRegistry)
+      await ctx.plugin(RemoteAccess)
+      await ctx.plugin(TypertGateway)
+      await ctx.plugin(CcePlugin)
       await ctx.plugin(AgentPresets, { default: 'standard' })
       await ctx.plugin(AgentPreset, { id: 'standard', name: 'Standard', plugins: [] })
       await ctx.plugin(AgentPreset, {
         id: 'atn', name: 'ATN', description: 'Adaptive topology network',
         plugins: [{ id: 'atn-tools', name: new URL('../../src/tools.ts', import.meta.url).href }],
+      })
+      await ctx.plugin(AgentPreset, {
+        id: 'cce', name: 'CCE Mesh', description: 'Contract–Capability–Evidence collaboration runtime',
+        plugins: [
+          { id: 'cce-tools', name: new URL('../../src/cce/tools.ts', import.meta.url).href },
+          { id: 'cce-model-guard', name: new URL('../../src/cce/model-guard.ts', import.meta.url).href },
+        ],
       })
     } else {
       // Legacy preset-free assembly remains covered for embedded callers.

@@ -117,7 +117,7 @@ test('ACCESS-04: no board can reveal proof bodies; host discovery still returns 
     const { peers, started, hints } = await setup(kernel, 2)
     const [holder, observer] = peers
     await kernel.atn.rewire(observer.agent, { peers: [] })
-    assert.equal(kernel.ctx.tools.schemas(holder.agent.id).some(tool => tool.name === 'atn_board'), false)
+    assert.equal(kernel.ctx.tools.getAll(holder.agent.id).some(tool => tool.name === 'atn_board'), false)
     await kernel.atn.refreshCustody(started.networkId)
     const discovered = await kernel.atn.status(observer.agent, { query: 'key-0' })
     assert.deepEqual(discovered.candidates, [holder.nodeId])

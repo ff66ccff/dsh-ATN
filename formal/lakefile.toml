@@ -1,0 +1,10 @@
+name = "meshTheory"
+version = "0.1.0"
+defaultTargets = ["Mesh"]
+
+[leanOptions]
+autoImplicit = false
+warningAsError = true
+
+[[lean_lib]]
+name = "Mesh"

@@ -1,0 +1,52 @@
+{
+  "version": 2,
+  "phase": "pilot",
+  "tier": "strong",
+  "protocolSha256": "f13494a59d78a3e16d4448b2b1f0cdefbf7f65fbc3d57567a4a7d8752f95dee7",
+  "orderSeed": 321,
+  "seeds": [
+    17,
+    31,
+    47
+  ],
+  "minPerFamily": 30,
+  "maxMicroUsdPerToken": null,
+  "limits": {
+    "tokens": 120000,
+    "requests": 64,
+    "elapsedMs": 600000,
+    "concurrency": 4,
+    "spawns": 8,
+    "readBytes": 262144
+  },
+  "questions": [
+    {
+      "id": "counterexample-demo",
+      "family": "counterexample",
+      "sha256": "c7780d782f8a93b46436435589da47051519a791c9dd33bdb3c6c00c27a1b770",
+      "clusterId": "counterexample-demo"
+    },
+    {
+      "id": "serial-demo",
+      "family": "serial",
+      "sha256": "45e24d0f2c9bd6b11cc772e84ddbd064b19340aed1ee747b9b33463264a3670e",
+      "clusterId": "serial-demo"
+    },
+    {
+      "id": "parallel-demo",
+      "family": "parallel",
+      "sha256": "ee044f358267809175aaeb76b202fd04f945b486afcb9ecf2e7b8cc8b883f9ae",
+      "clusterId": "parallel-demo"
+    },
+    {
+      "id": "recovery-demo",
+      "family": "recovery",
+      "sha256": "ab847261a77c7d94c4afa88b377c5e69ccadec24627e1b761099ab69a49469c4",
+      "clusterId": "recovery-demo"
+    }
+  ],
+  "counterexampleInjection": {
+    "mode": "external-time",
+    "atMs": 60000
+  }
+}

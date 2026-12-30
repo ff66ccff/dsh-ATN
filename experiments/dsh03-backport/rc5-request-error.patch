@@ -1,0 +1,26 @@
+diff --git a/tests/integration/mesh/custody-plugin.test.ts b/tests/integration/mesh/custody-plugin.test.ts
+--- a/tests/integration/mesh/custody-plugin.test.ts
++++ b/tests/integration/mesh/custody-plugin.test.ts
+@@ -274,9 +274,8 @@
+   const failures: string[] = []
+   k.atn.installMeshCustody('mesh-net', { ...policy, current: () => valid })
+   k.model.stream = async function* () { throw new Error('provider unavailable') }
+-  k.ctx.on('agent/request-finish', async ({ reason }, next) => {
+-    if (reason.kind !== 'error') return next()
+-    failures.push(reason.failure.message)
++  k.ctx.on('agent/request-error', async ({ failure }, next) => {
++    failures.push(failure.message)
+     if (!valid) return next()
+     valid = false
+     return { kind: 'retry' }
+@@ -294,8 +293,8 @@
+   k.atn.installMeshCustody('mesh-net', { ...policy, owns: (_, channel) => channel === 'stream' })
+   k.model.stream = async function* () { throw new Error(secret) }
+   let failures = 0
+-  k.ctx.on('agent/request-finish', ({ reason }, next) => {
+-    if (reason.kind === 'error' || reason.kind === 'aborted') failures++
++  k.ctx.on('agent/request-error', (_, next) => {
++    failures++
+     return next()
+   })
+   await drive(k.agent, 'public')

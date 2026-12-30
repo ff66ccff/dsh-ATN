@@ -5,7 +5,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { SessionId } from '@deepseek-ai/dsh-session'
-import { assertObjectJsonSchema } from '@deepseek-ai/dsh-tools'
+import { assertObjectJsonSchema, projectToolSchema } from '@deepseek-ai/dsh-tools'
 import { SHARED_RULES } from '../../src/tools.ts'
 import { bootKernel, createHostAgent, settle, type Kernel } from '../fixtures/kernel.ts'
 
@@ -29,7 +29,7 @@ test('PEER-VARIANCE-RULES: reviews enumerate locally checkable rejection criteri
 
 test('PEER-VARIANCE-SCHEMA: model rewire exposes peers only and no host evidence ids', async () => {
   await fixture(async kernel => {
-    const schemas = kernel.ctx.tools.schemas().filter(row => row.name.startsWith('atn_'))
+    const schemas = kernel.ctx.tools.getAll().map(definition => projectToolSchema(definition, false)).filter(row => row.name.startsWith('atn_'))
     const status = schemas.find(row => row.name === 'atn_status')!
     assertObjectJsonSchema(status.parameters)
     const rewire = status.parameters.properties!.rewire
@@ -43,7 +43,7 @@ test('PEER-VARIANCE-SCHEMA: model rewire exposes peers only and no host evidence
 
 test('PEER-VARIANCE-DISCOVERY: rules teach status query before its concrete rewire entry', async () => {
   await fixture(async kernel => {
-    const status = kernel.ctx.tools.schemas().find(row => row.name === 'atn_status')!
+    const status = kernel.ctx.tools.getAll().map(definition => projectToolSchema(definition, false)).find(row => row.name === 'atn_status')!
     assert.match(SHARED_RULES, /Query atn_status before rewiring/)
     assert.match(SHARED_RULES, /atn_status rewire=\{peers:\[.*\]\}/)
     assert.match(status.description!, /Discover peers.*rewire=\{peers:\[.*\]\}/)

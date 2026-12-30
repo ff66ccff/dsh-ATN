@@ -1,0 +1,47 @@
+import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import test from 'node:test'
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
+const readJson = async relative => JSON.parse(await readFile(join(root, relative), 'utf8'))
+const FIXED_DSH_VERSION = '0.4.1-alpha.1'
+const FIXED_SIDEBAR_VERSION = '0.37.0'
+
+const project = await readJson('package.json')
+const dshDevDependencies = Object.keys(project.devDependencies ?? {})
+  .filter(name => name.startsWith('@deepseek-ai/dsh-'))
+
+test('manifest follows the fixed latest DSH source package version', () => {
+  const stale = dshDevDependencies.filter(name => project.devDependencies[name] !== FIXED_DSH_VERSION)
+  assert.deepEqual(stale, [], `stale DSH pins remain at ${project.devDependencies[stale[0]] ?? 'unknown'}, expected ${FIXED_DSH_VERSION}`)
+})
+
+test('manifest follows the fixed latest Sidebar source version', () => {
+  assert.equal(project.peerDependencies?.['dsh-better-sidebar'], FIXED_SIDEBAR_VERSION)
+})
+
+test('root and isolated host lockfiles select the same native DSH generation', async () => {
+  assert.equal(project.engines.dsh, '>=0.4.1-alpha.1 <0.5.0')
+  assert.equal(project.engines.node, '^24.22.3 || >=26.13.1')
+  assert.equal(project.dependencies['@deepseek-ai/schemastery'], '3.21.1-alpha.1')
+  for (const [key, range] of Object.entries(project.peerDependencies)) {
+    if (key.startsWith('@deepseek-ai/dsh-')) assert.equal(range, project.engines.dsh, key)
+  }
+  for (const prefix of ['', 'tests/integration/mesh/']) {
+    const lock = await readJson(prefix + 'package-lock.json')
+    const pins = prefix ? lock.packages[''].dependencies : project.devDependencies
+    assert.equal(pins['@deepseek-ai/cordis'], '4.3.1-alpha.1')
+    for (const key of Object.keys(pins).filter(key => key.startsWith('@deepseek-ai/dsh-'))) {
+      assert.equal(pins[key], FIXED_DSH_VERSION, key)
+      assert.equal(lock.packages['node_modules/' + key].version, FIXED_DSH_VERSION, key)
+    }
+  }
+})
+
+test('ATN augments the exported LLM types module', async () => {
+  const messages = await readFile(join(root, 'src/messages.ts'), 'utf8')
+  assert.ok(messages.includes("declare module '@deepseek-ai/dsh-llm/types'"))
+  assert.ok(!messages.includes("declare module '@deepseek-ai/dsh-llm'"))
+})

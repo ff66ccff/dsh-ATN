@@ -1,5 +1,7 @@
 # Host custody conformance (V2)
 
+> The CCE protocol has its own suite: see [cce/README.md](cce/README.md) (`dsh-atn/conformance/cce`, 11 contracts).
+
 This directory ships in the `dsh-atn` npm tarball. It needs only Node 24; it does not import repository internals, the repository's tests, a model provider, or a test runner. Import `runCustodyConformance` from `dsh-atn/conformance`, or run:
 
 ```sh

@@ -1,0 +1,16 @@
+{
+  "run": "relay",
+  "count": 10,
+  "events": [
+    { "seq": 1, "actor": "A", "op": "open", "kind": "read", "ref": "m@1:0-3", "granted": true, "text": "蓝" },
+    { "seq": 2, "actor": "A", "op": "send", "kind": "call" },
+    { "seq": 3, "actor": "A", "op": "send", "kind": "send", "to": "B" },
+    { "seq": 4, "actor": "B", "op": "inbox", "kind": "message", "copy": false, "text": "蓝?" },
+    { "seq": 5, "actor": "B", "op": "inbox", "kind": "message", "copy": true, "text": "蓝" },
+    { "seq": 6, "actor": "B", "op": "inbox", "kind": "pointer", "text": "@甲" },
+    { "seq": 7, "actor": "B", "op": "wait", "kind": "call" },
+    { "seq": 8, "actor": "B", "op": "wait", "kind": "wait", "ms": 11 },
+    { "seq": 9, "actor": "A", "op": "answer", "kind": "firstByte", "ms": 26 },
+    { "seq": 10, "actor": "B", "op": "answer", "kind": "firstByte", "ms": 17 }
+  ]
+}

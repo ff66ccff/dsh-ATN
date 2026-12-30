@@ -1,0 +1,8 @@
+{
+  "name": "mesh-sidebar-036-experiment",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "playwright-core": "1.66.0"
+  }
+}
