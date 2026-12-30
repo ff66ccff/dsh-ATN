@@ -136,7 +136,8 @@ test('DAG rejects missing nodes and cycles, waits for exact evidence and re-bloc
   db.releaseHold('y')
   assert.equal(state('b'), 'blocked')
   assert.equal(db.getArtifact('r', 'patch', 1).invalidated, true)
-  assert.throws(() => admit(y), /work-/)
+  assert.equal(admit(y).state, 'released')
+  assert.throws(() => admit({ ...y, attemptId: 'fresh' }), /work-/)
 })
 
 test('criteria are versioned and frozen, old evidence cannot advance or be overwritten', t => {
