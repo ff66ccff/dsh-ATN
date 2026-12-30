@@ -287,7 +287,7 @@ test('regaining the same preset in one batch cannot revive an earlier grant or c
     }
   })
   assert.ok(h.streams[0].disposed)
-  assert.equal(h.find('确认中止'), undefined)
+  assert.ok(!h.find('确认中止'))
   assert.equal(h.reads.length, 2)
   await act(async () => { await h.removeRemote!() })
   assert.ok(h.streams[1].disposed)
@@ -479,14 +479,14 @@ test('approve requires an explicit read and is invalidated by a newer revision',
   const h = await setup(t, { read: () => s })
   await h.show()
   await h.click('可靠性')
-  assert.equal(h.find('确认批准'), undefined)
+  assert.ok(!h.find('确认批准'))
   await h.click('读取审查')
   assert.equal(h.reads.length, 2)
   assert.match(h.text(), /修订验收清单.*suite-2/)
   assert.ok(h.find('确认批准'))
   s = view('A', 8, 'next')
   await h.push({ ...s, prevCursor: 'end:z' })
-  assert.equal(h.find('确认批准'), undefined)
+  assert.ok(!h.find('确认批准'))
   assert.doesNotMatch(h.text(), /修订验收清单/)
   assert.equal(h.commands.length, 0)
 })
@@ -520,4 +520,103 @@ test('a control denial clears the entire grant', async t => {
   await h.click('暂停')
   assert.doesNotMatch(h.text(), /run-A|暂停|中止/)
   assert.ok(h.streams[0].disposed)
+})
+
+test('an internal tab render rechecks a silent preset change before exposing review details', async t => {
+  const h = await setup(t)
+  await h.show()
+  h.list.byId.A.projectionValues.agentPreset = 'standard'
+  await h.click('可靠性')
+  assert.doesNotMatch(h.text(), /run-A|读取审查|criterion-A/)
+  assert.ok(h.streams[0].disposed)
+})
+
+test('public availability denial invalidates the grant without reading any projected detail', async t => {
+  const h = await setup(t)
+  await h.show()
+  await h.click('可靠性')
+  await h.click('读取审查')
+  const projection = { state: 'ready', values: { [tabId]: { available: false, note: 'not-for-display' } } }
+  await act(async () => {
+    Object.assign(h.list, { projectionsBySession: { A: projection } })
+    h.notify()
+  })
+  assert.equal(h.tab(), undefined)
+  assert.ok(h.streams[0].disposed)
+  assert.doesNotMatch(h.text(), /not-for-display|修订验收清单|run-A/)
+})
+
+test('an acknowledged command stays single-flight until a new frame, with stop still reachable', async t => {
+  const h = await setup(t)
+  await h.show()
+  await h.click('可靠性')
+  await h.click('暂停')
+  await act(async () => h.button('暂停').click())
+  assert.equal(h.commands.length, 1)
+  await h.click('紧急停止')
+  await h.click('确认停止')
+  assert.deepEqual(h.commands.map(c => c.type), ['pause', 'stop'])
+  await h.push({ ...view('A', 8, 'next'), prevCursor: 'end:z' })
+  assert.equal(h.button('暂停').disabled, false)
+  assert.doesNotMatch(h.text(), /等待宿主更新/)
+})
+
+test('a delayed review cannot restore approval after stop has been submitted', async t => {
+  const late = deferred<Snapshot>()
+  let count = 0
+  const h = await setup(t, { read: () => ++count === 1 ? view() : late.promise })
+  await h.show()
+  await h.click('可靠性')
+  await h.click('读取审查')
+  await h.click('紧急停止')
+  await h.click('确认停止')
+  await act(async () => late.resolve(view()))
+  assert.ok(!h.find('确认批准'))
+  assert.doesNotMatch(h.text(), /修订验收清单/)
+  assert.deepEqual(h.commands.map(c => c.type), ['stop'])
+})
+
+test('an approval read observing a higher epoch cannot refresh back to the older epoch', async t => {
+  let count = 0
+  const h = await setup(t, { read: () => ++count === 2 ? { ...view(), epoch: 4 } : view() })
+  await h.show()
+  await h.click('可靠性')
+  await h.click('读取审查')
+  assert.doesNotMatch(h.text(), /run-A|criterion-A|确认批准/)
+  assert.equal(h.subscriptions.length, 1)
+  assert.equal(h.commands.length, 0)
+})
+
+test('server cost coverage differing from Y forbids cost and equivalent rates', async t => {
+  const s = view()
+  Object.assign(s.summary, { costCoverage: 0.6 })
+  const h = await setup(t, { read: () => s })
+  await h.show()
+  await h.click('效率')
+  assert.match(h.text(), /25,?000/)
+  assert.match(h.text(), /费用覆盖率.*60%/)
+  assert.match(h.text(), /Y\/Tₑq.*N\/A.*Y\/C.*N\/A/)
+})
+
+test('foreign session frame is denied even when its scope and cursor match', async t => {
+  const h = await setup(t)
+  await h.show()
+  await h.push({ ...view('B', 8, 'frame'), scopeId: 'scope-A', sessionId: 'B', prevCursor: 'end:z' })
+  assert.doesNotMatch(h.text(), /criterion-A|criterion-B/)
+  assert.ok(h.streams[0].disposed)
+})
+
+test('Escape cancels destructive confirmation, arrow navigation focuses one selected tab', async t => {
+  const h = await setup(t)
+  await h.show()
+  const key = (el: Element, value: string) => act(async () => {
+    el.dispatchEvent(new window.KeyboardEvent('keydown', { key: value, bubbles: true }))
+  })
+  await key(h.button('交付'), 'ArrowLeft')
+  assert.ok(document.activeElement === h.button('可靠性'))
+  assert.equal(h.main.querySelectorAll('[role=tab][aria-selected=true]').length, 1)
+  await h.click('中止')
+  await key(h.button('确认中止'), 'Escape')
+  assert.ok(!h.find('确认中止'))
+  assert.equal(h.commands.length, 0)
 })
